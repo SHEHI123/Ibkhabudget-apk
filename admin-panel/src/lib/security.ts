@@ -1,0 +1,279 @@
+import crypto from "crypto";
+import { NextResponse } from "next/server";
+import { getSupabaseAdmin } from "./supabase-admin";
+import {
+  AdminPermission,
+  AdminProfile,
+  AdminRoleCode,
+  PRIVILEGED_MFA_ROLES,
+  ROLE_PERMISSIONS
+} from "./types";
+
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function getSessionSecret(): string {
+  return (process.env.ADMIN_SESSION_SECRET ?? "").trim() || EPHEMERAL_FALLBACK_SECRET;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || !storedHash.startsWith("scrypt$")) return false;
+  const parts = storedHash.split("$");
+  if (parts.length !== 3) return false;
+  const [, salt, hexDigest] = parts;
+  const expected = Buffer.from(hexDigest, "hex");
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+// --- RFC 6238 TOTP MFA ---
+
+export function generateTotpSecret(bytesLength = 20): string {
+  const buf = crypto.randomBytes(bytesLength);
+  let bits = 0;
+  let value = 0;
+  let output = "";
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(secret: string): Buffer {
+  const clean = secret.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function hotp(key: Buffer, counter: number): string {
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac("sha1", key).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(code % 1_000_000).padStart(6, "0");
+}
+
+export function verifyTotpCode(secret: string, code: string, windowSteps = 1): boolean {
+  const cleanCode = code.replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(cleanCode)) return false;
+  const key = decodeBase32(secret);
+  if (key.length < 10) return false;
+  const currentCounter = Math.floor(Date.now() / 1000 / 30);
+  const codeBuf = Buffer.from(cleanCode, "utf8");
+  for (let step = -windowSteps; step <= windowSteps; step++) {
+    const expected = Buffer.from(hotp(key, currentCounter + step), "utf8");
+    if (expected.length === codeBuf.length && crypto.timingSafeEqual(expected, codeBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildOtpAuthUri(email: string, secret: string): string {
+  const issuer = encodeURIComponent("IBKHABUDGET Admin");
+  const account = encodeURIComponent(email);
+  return `otpauth://totp/${issuer}:${account}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+}
+
+// --- Signed Session Tokens (Bearer) ---
+
+export interface SignedSessionPayload {
+  sub: string;
+  email: string;
+  roleCode: AdminRoleCode;
+  mfaVerified: boolean;
+  iat: number;
+  exp: number;
+}
+
+export function signSessionToken(
+  payload: Omit<SignedSessionPayload, "iat" | "exp">,
+  ttlSeconds = 8 * 60 * 60
+): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const full: SignedSessionPayload = {
+    ...payload,
+    iat: nowSec,
+    exp: nowSec + ttlSeconds
+  };
+  const body = Buffer.from(JSON.stringify(full)).toString("base64url");
+  const sig = crypto.createHmac("sha256", getSessionSecret()).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export function verifySessionToken(token: string): SignedSessionPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(body).digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as SignedSessionPayload;
+    if (!decoded.sub || !decoded.exp || decoded.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export interface AuthGuardSuccess {
+  ok: true;
+  admin: AdminProfile;
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>["client"]>;
+}
+
+export interface AuthGuardFailure {
+  ok: false;
+  response: NextResponse;
+}
+
+export async function requireAdminSession(
+  req: Request,
+  requiredPermission?: AdminPermission,
+  options: { allowPendingMfa?: boolean } = {}
+): Promise<AuthGuardSuccess | AuthGuardFailure> {
+  const conn = getSupabaseAdmin();
+  if (!conn.configured || !conn.client) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Supabase database credentials are not configured on the server." },
+        { status: 503 }
+      )
+    };
+  }
+
+  const authHeader = req.headers.get("authorization") ?? "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Authentication required" }, { status: 401 })
+    };
+  }
+
+  const parsed = verifySessionToken(token);
+  if (!parsed) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Session expired or invalid" }, { status: 401 })
+    };
+  }
+
+  const { data: row, error } = await conn.client
+    .from("admin_users")
+    .select("id, email, full_name, role_code, mfa_enabled, is_active, last_login_at")
+    .eq("id", parsed.sub)
+    .single();
+
+  if (error || !row || !row.is_active) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Administrator account is inactive or missing" }, { status: 403 })
+    };
+  }
+
+  const roleCode = row.role_code as AdminRoleCode;
+  const mfaRequired = PRIVILEGED_MFA_ROLES.has(roleCode);
+  if (mfaRequired && !parsed.mfaVerified && !options.allowPendingMfa) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Multi-factor authentication verification is required for this privileged role." },
+        { status: 403 }
+      )
+    };
+  }
+
+  const permissions = ROLE_PERMISSIONS[roleCode] ?? [];
+  if (requiredPermission && !permissions.includes(requiredPermission)) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: `Permission denied: requires ${requiredPermission}` },
+        { status: 403 }
+      )
+    };
+  }
+
+  return {
+    ok: true,
+    supabase: conn.client,
+    admin: {
+      id: row.id,
+      email: row.email,
+      fullName: row.full_name,
+      roleCode,
+      permissions,
+      mfaEnabled: Boolean(row.mfa_enabled),
+      mfaRequired,
+      mfaVerified: parsed.mfaVerified,
+      lastLoginAt: row.last_login_at ?? null
+    }
+  };
+}
+
+export async function writeAdminAuditLog(params: {
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>["client"]>;
+  admin: Pick<AdminProfile, "id" | "email" | "roleCode">;
+  action: string;
+  resourceType: string;
+  resourceId?: string;
+  justification?: string;
+  req?: Request;
+  metadata?: Record<string, unknown>;
+}) {
+  const ip =
+    params.req?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    params.req?.headers.get("x-real-ip") ??
+    "";
+  const ua = params.req?.headers.get("user-agent") ?? "";
+
+  await params.supabase.from("admin_audit_logs").insert({
+    admin_user_id: params.admin.id,
+    admin_email: params.admin.email,
+    admin_role: params.admin.roleCode,
+    action: params.action,
+    resource_type: params.resourceType,
+    resource_id: params.resourceId ?? "",
+    justification: params.justification ?? "",
+    ip_address: ip,
+    user_agent: ua.slice(0, 250),
+    metadata: params.metadata ?? {}
+  });
+}

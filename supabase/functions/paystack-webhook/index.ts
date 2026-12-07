@@ -144,7 +144,9 @@ serve(async (req) => {
       amount_minor: verifiedAmountMinor,
       provider: "PAYSTACK",
       reference,
-      verification_status: "VERIFIED"
+      provider_transaction_id: String(verifyJson.data?.id ?? reference),
+      verification_status: "VERIFIED",
+      verified_at: now.toISOString()
     }, { onConflict: "reference" });
 
   if (payErr) {
@@ -153,6 +155,13 @@ serve(async (req) => {
       headers: { "Content-Type": "application/json" }
     });
   }
+
+  await supabase.from("system_logs").insert({
+    level: "INFO",
+    service: "PAYSTACK_WEBHOOK",
+    message: `Verified Paystack payment ${reference} for ${planCode} (${billingCycle})`,
+    metadata: { userId, reference, verifiedAmountMinor }
+  });
 
   return new Response(JSON.stringify({ status: "verified", subscription_id: subRow.id }), {
     status: 200,
