@@ -1,0 +1,635 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.IbKhaBudgetApp
+import com.example.core.finance.FinanceEngine
+import com.example.core.finance.FinancialSummary
+import com.example.data.local.AppPreferences
+import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BranchEntity
+import com.example.data.local.entity.BusinessEntity
+import com.example.data.local.entity.BusinessMemberEntity
+import com.example.data.local.entity.BusinessSettingsEntity
+import com.example.data.local.entity.CashTransactionEntity
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.CustomerDebtEntity
+import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.DebtPaymentEntity
+import com.example.data.local.entity.ExpenseCategoryEntity
+import com.example.data.local.entity.ExpenseEntity
+import com.example.data.local.entity.NotificationEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.PurchaseEntity
+import com.example.data.local.entity.SaleEntity
+import com.example.data.local.entity.SaleItemEntity
+import com.example.data.local.entity.SalePaymentEntity
+import com.example.data.local.entity.StockMovementEntity
+import com.example.data.local.entity.SubscriptionEntity
+import com.example.data.local.entity.SubscriptionPaymentEntity
+import com.example.data.local.entity.SubscriptionPlanEntity
+import com.example.data.local.entity.SupplierEntity
+import com.example.data.local.entity.SupplierPaymentEntity
+import com.example.data.local.entity.UserEntity
+import com.example.data.repository.CartLineRequest
+import com.example.data.repository.PurchaseLineRequest
+import com.example.worker.SyncWorker
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+enum class DateRangeFilter(val label: String) {
+    TODAY("Today"),
+    YESTERDAY("Yesterday"),
+    THIS_WEEK("This Week"),
+    THIS_MONTH("This Month"),
+    LAST_MONTH("Last Month"),
+    CUSTOM("Custom Range")
+}
+
+data class CartItemUi(
+    val product: ProductEntity,
+    val quantity: Double,
+    val useWholesalePrice: Boolean = false
+) {
+    val unitPriceMinor: Long
+        get() = if (useWholesalePrice && product.wholesalePriceMinor > 0L) product.wholesalePriceMinor else product.sellingPriceMinor
+    val lineTotalMinor: Long
+        get() = FinanceEngine.computeLineTotalMinor(unitPriceMinor, quantity)
+}
+
+data class DebtWithBalance(
+    val debt: CustomerDebtEntity,
+    val paidMinor: Long,
+    val outstandingMinor: Long,
+    val isOverdue: Boolean
+)
+
+data class DashboardMetrics(
+    val periodSummary: FinancialSummary = FinancialSummary(),
+    val monthlySummary: FinancialSummary = FinancialSummary(),
+    val totalProducts: Int = 0,
+    val totalStockUnits: Double = 0.0,
+    val lowStockCount: Int = 0,
+    val outOfStockCount: Int = 0,
+    val chartPoints: List<Pair<String, Long>> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as IbKhaBudgetApp
+    private val prefsStore = app.container.preferencesStore
+    val authRepo = app.container.authBusinessRepository
+    val opsRepo = app.container.operationsRepository
+
+    val preferences: StateFlow<AppPreferences> = prefsStore.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
+    private val _pinUnlocked = MutableStateFlow(false)
+    val pinUnlocked: StateFlow<Boolean> = _pinUnlocked
+
+    private val _selectedFilter = MutableStateFlow(DateRangeFilter.TODAY)
+    val selectedFilter: StateFlow<DateRangeFilter> = _selectedFilter
+
+    private val _customRange = MutableStateFlow(Pair(0L, Long.MAX_VALUE))
+    val customRange: StateFlow<Pair<Long, Long>> = _customRange
+
+    private val _cart = MutableStateFlow<List<CartItemUi>>(emptyList())
+    val cart: StateFlow<List<CartItemUi>> = _cart
+
+    private val _scannedBarcode = MutableStateFlow<String?>(null)
+    val scannedBarcode: StateFlow<String?> = _scannedBarcode
+
+    private val _uiMessage = MutableStateFlow<String?>(null)
+    val uiMessage: StateFlow<String?> = _uiMessage
+
+    init {
+        viewModelScope.launch {
+            authRepo.seedReferenceDataIfNeeded()
+        }
+    }
+
+    val currentUser: StateFlow<UserEntity?> = preferences
+        .flatMapLatest { pref ->
+            val uid = pref.currentUserId
+            if (uid == null) flowOf(null) else authRepo.observeUser(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val userBusinesses: StateFlow<List<BusinessEntity>> = preferences
+        .flatMapLatest { pref ->
+            val uid = pref.currentUserId
+            if (uid == null) flowOf(emptyList()) else authRepo.observeBusinesses(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeBusiness: StateFlow<BusinessEntity?> = preferences
+        .flatMapLatest { pref ->
+            val bid = pref.activeBusinessId
+            if (bid == null) flowOf(null) else authRepo.observeBusiness(bid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeBusinessSettings: StateFlow<BusinessSettingsEntity?> = preferences
+        .flatMapLatest { pref ->
+            val bid = pref.activeBusinessId
+            if (bid == null) flowOf(null) else authRepo.observeSettings(bid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val branches: StateFlow<List<BranchEntity>> = forActiveBusiness { authRepo.observeBranches(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductEntity>> = forActiveBusiness { opsRepo.observeActiveProducts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allProductsIncludingArchived: StateFlow<List<ProductEntity>> = forActiveBusiness { opsRepo.observeAllProducts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val categories: StateFlow<List<CategoryEntity>> = forActiveBusiness { opsRepo.observeCategories(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val stockMovements: StateFlow<List<StockMovementEntity>> = forActiveBusiness { opsRepo.observeStockMovements(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sales: StateFlow<List<SaleEntity>> = forActiveBusiness { opsRepo.observeSales(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allSaleItems: StateFlow<List<SaleItemEntity>> = forActiveBusiness { opsRepo.observeAllSaleItems(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val salePayments: StateFlow<List<SalePaymentEntity>> = forActiveBusiness { opsRepo.observeAllSalePayments(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchases: StateFlow<List<PurchaseEntity>> = forActiveBusiness { opsRepo.observePurchases(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val customers: StateFlow<List<CustomerEntity>> = forActiveBusiness { opsRepo.observeCustomers(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val customerDebts: StateFlow<List<CustomerDebtEntity>> = forActiveBusiness { opsRepo.observeCustomerDebts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val debtPayments: StateFlow<List<DebtPaymentEntity>> = forActiveBusiness { opsRepo.observeDebtPayments(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suppliers: StateFlow<List<SupplierEntity>> = forActiveBusiness { opsRepo.observeSuppliers(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val supplierPayments: StateFlow<List<SupplierPaymentEntity>> = forActiveBusiness { opsRepo.observeSupplierPayments(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val expenses: StateFlow<List<ExpenseEntity>> = forActiveBusiness { opsRepo.observeExpenses(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val expenseCategories: StateFlow<List<ExpenseCategoryEntity>> = forActiveBusiness { opsRepo.observeExpenseCategories(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cashTransactions: StateFlow<List<CashTransactionEntity>> = forActiveBusiness { opsRepo.observeCashTransactions(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val staffMembers: StateFlow<List<BusinessMemberEntity>> = forActiveBusiness { authRepo.observeMembers(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notifications: StateFlow<List<NotificationEntity>> = forActiveBusiness { authRepo.observeNotifications(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unreadNotificationCount: StateFlow<Int> = preferences
+        .flatMapLatest { pref ->
+            val bid = pref.activeBusinessId
+            if (bid == null) flowOf(0) else authRepo.observeUnreadCount(bid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val auditLogs: StateFlow<List<AuditLogEntity>> = forActiveBusiness { authRepo.observeAuditLogs(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendingSyncCount: StateFlow<Int> = preferences
+        .flatMapLatest { pref ->
+            val bid = pref.activeBusinessId
+            if (bid == null) flowOf(0) else authRepo.observePendingSyncCount(bid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val subscriptionPlans: StateFlow<List<SubscriptionPlanEntity>> = authRepo.observePlans()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeSubscription: StateFlow<SubscriptionEntity?> = preferences
+        .flatMapLatest { pref ->
+            val uid = pref.currentUserId
+            if (uid == null) flowOf(null) else authRepo.observeSubscription(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val subscriptionPayments: StateFlow<List<SubscriptionPaymentEntity>> = preferences
+        .flatMapLatest { pref ->
+            val uid = pref.currentUserId
+            if (uid == null) flowOf(emptyList()) else authRepo.observeSubscriptionPayments(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val debtsWithBalances: StateFlow<List<DebtWithBalance>> = combine(customerDebts, debtPayments) { debts, payments ->
+        val now = System.currentTimeMillis()
+        val payByDebt = payments.groupBy { it.debtId }
+        debts.map { debt ->
+            val paid = payByDebt[debt.id]?.sumOf { it.amountMinor } ?: 0L
+            val outstanding = (debt.originalAmountMinor - paid - debt.adjustmentsMinor).coerceAtLeast(0L)
+            val overdue = outstanding > 0L && debt.dueDate != null && debt.dueDate < now
+            DebtWithBalance(debt, paid, outstanding, overdue)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dashboardMetrics: StateFlow<DashboardMetrics> = combine(
+        products,
+        sales,
+        expenses,
+        cashTransactions,
+        customerDebts,
+        debtPayments,
+        purchases,
+        supplierPayments,
+        selectedFilter,
+        customRange
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val prods = values[0] as List<ProductEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allSales = values[1] as List<SaleEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allExpenses = values[2] as List<ExpenseEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allCash = values[3] as List<CashTransactionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val debts = values[4] as List<CustomerDebtEntity>
+        @Suppress("UNCHECKED_CAST")
+        val debtPays = values[5] as List<DebtPaymentEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allPurchases = values[6] as List<PurchaseEntity>
+        @Suppress("UNCHECKED_CAST")
+        val supPays = values[7] as List<SupplierPaymentEntity>
+        val filter = values[8] as DateRangeFilter
+        @Suppress("UNCHECKED_CAST")
+        val custom = values[9] as Pair<Long, Long>
+
+        val (startMs, endMs) = resolveBounds(filter, custom)
+        val (monthStart, monthEnd) = resolveBounds(DateRangeFilter.THIS_MONTH, custom)
+
+        val stockValuation = prods.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity) }
+        val totalStockUnits = prods.sumOf { it.quantity }
+        val lowStockCount = prods.count { it.quantity > 0.0 && it.quantity <= it.minStockLevel }
+        val outOfStockCount = prods.count { it.quantity <= 0.0 }
+
+        val periodSummary = buildSummaryForRange(
+            startMs, endMs, allSales, allExpenses, allCash,
+            stockValuation, debts, debtPays, allPurchases, supPays
+        )
+        val monthlySummary = buildSummaryForRange(
+            monthStart, monthEnd, allSales, allExpenses, allCash,
+            stockValuation, debts, debtPays, allPurchases, supPays
+        )
+
+        val chart = buildLast7DaysSalesSeries(allSales)
+
+        DashboardMetrics(
+            periodSummary = periodSummary,
+            monthlySummary = monthlySummary,
+            totalProducts = prods.size,
+            totalStockUnits = totalStockUnits,
+            lowStockCount = lowStockCount,
+            outOfStockCount = outOfStockCount,
+            chartPoints = chart
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
+
+    private fun buildSummaryForRange(
+        startMs: Long,
+        endMs: Long,
+        allSales: List<SaleEntity>,
+        allExpenses: List<ExpenseEntity>,
+        allCash: List<CashTransactionEntity>,
+        stockValuation: Long,
+        debts: List<CustomerDebtEntity>,
+        debtPays: List<DebtPaymentEntity>,
+        allPurchases: List<PurchaseEntity>,
+        supPays: List<SupplierPaymentEntity>
+    ): FinancialSummary {
+        val periodSales = allSales.filter { it.createdAt in startMs..endMs }
+        val activeSales = periodSales.filter { it.status != "REVERSED" }
+        val reversedSales = periodSales.filter { it.status == "REVERSED" }
+
+        val grossSales = periodSales.sumOf { it.subtotalMinor + it.taxMinor }
+        val discounts = activeSales.sumOf { it.discountMinor }
+        val refunds = reversedSales.sumOf { it.totalMinor }
+        val cogs = activeSales.sumOf { it.totalCostMinor }
+
+        val opExpenses = allExpenses
+            .filter { it.transactionDate in startMs..endMs }
+            .sumOf { it.amountMinor }
+
+        val periodCash = allCash.filter { it.createdAt in startMs..endMs }
+        val transferIn = periodCash.filter { it.direction == "INFLOW" && it.paymentMethod == "TRANSFER" }.sumOf { it.amountMinor }
+        val cardIn = periodCash.filter { it.direction == "INFLOW" && it.paymentMethod == "CARD" }.sumOf { it.amountMinor }
+        val cashIn = periodCash.filter {
+            it.direction == "INFLOW" && it.paymentMethod != "TRANSFER" && it.paymentMethod != "CARD"
+        }.sumOf { it.amountMinor }
+        val cashOut = periodCash.filter { it.direction == "OUTFLOW" }.sumOf { it.amountMinor }
+
+        val custCharges = debts.sumOf { it.originalAmountMinor }
+        val custPaid = debtPays.sumOf { it.amountMinor }
+        val custAdj = debts.sumOf { it.adjustmentsMinor }
+
+        val registeredPurchases = allPurchases.filter { it.status != "RETURNED" && !it.supplierId.isNullOrBlank() }
+        val walkInSupplierUnpaid = allPurchases.filter { it.status != "RETURNED" && it.supplierId.isNullOrBlank() }.sumOf { it.balanceDueMinor }
+        val supTotal = registeredPurchases.sumOf { it.totalMinor } + walkInSupplierUnpaid
+        val supPaid = supPays.sumOf { it.amountMinor }
+
+        return FinanceEngine.computeSummary(
+            grossSalesMinor = grossSales,
+            discountsMinor = discounts,
+            refundsMinor = refunds,
+            cogsMinor = cogs,
+            operatingExpensesMinor = opExpenses,
+            cashReceivedMinor = cashIn,
+            transferReceivedMinor = transferIn,
+            cardReceivedMinor = cardIn,
+            cashOutflowMinor = cashOut,
+            stockValuationMinor = stockValuation,
+            customerCreditChargesMinor = custCharges,
+            customerDebtPaymentsMinor = custPaid,
+            customerAdjustmentsMinor = custAdj,
+            supplierCreditPurchasesMinor = supTotal,
+            supplierPaymentsMinor = supPaid,
+            supplierAdjustmentsMinor = 0L
+        )
+    }
+
+    private fun buildLast7DaysSalesSeries(sales: List<SaleEntity>): List<Pair<String, Long>> {
+        val cal = Calendar.getInstance()
+        val labels = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        val result = mutableListOf<Pair<String, Long>>()
+        for (offset in 6 downTo 0) {
+            val dayCal = Calendar.getInstance().apply {
+                timeInMillis = cal.timeInMillis
+                add(Calendar.DAY_OF_YEAR, -offset)
+            }
+            val start = startOfDay(dayCal.timeInMillis)
+            val end = endOfDay(dayCal.timeInMillis)
+            val total = sales
+                .filter { it.status != "REVERSED" && it.createdAt in start..end }
+                .sumOf { it.totalMinor }
+            val dayLabel = labels[(dayCal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)]
+            result.add(dayLabel to total)
+        }
+        return result
+    }
+
+    fun resolveBounds(filter: DateRangeFilter, custom: Pair<Long, Long>): Pair<Long, Long> {
+        val now = System.currentTimeMillis()
+        return when (filter) {
+            DateRangeFilter.TODAY -> startOfDay(now) to endOfDay(now)
+            DateRangeFilter.YESTERDAY -> {
+                val y = now - 86_400_000L
+                startOfDay(y) to endOfDay(y)
+            }
+            DateRangeFilter.THIS_WEEK -> {
+                val cal = Calendar.getInstance().apply {
+                    set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+                }
+                startOfDay(cal.timeInMillis) to endOfDay(now)
+            }
+            DateRangeFilter.THIS_MONTH -> {
+                val cal = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1) }
+                startOfDay(cal.timeInMillis) to endOfDay(now)
+            }
+            DateRangeFilter.LAST_MONTH -> {
+                val startCal = Calendar.getInstance().apply {
+                    add(Calendar.MONTH, -1)
+                    set(Calendar.DAY_OF_MONTH, 1)
+                }
+                val endCal = Calendar.getInstance().apply {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.DAY_OF_YEAR, -1)
+                }
+                startOfDay(startCal.timeInMillis) to endOfDay(endCal.timeInMillis)
+            }
+            DateRangeFilter.CUSTOM -> minOf(custom.first, custom.second) to maxOf(custom.first, custom.second)
+        }
+    }
+
+    private fun startOfDay(ms: Long): Long {
+        val c = Calendar.getInstance().apply {
+            timeInMillis = ms
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return c.timeInMillis
+    }
+
+    private fun endOfDay(ms: Long): Long {
+        val c = Calendar.getInstance().apply {
+            timeInMillis = ms
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }
+        return c.timeInMillis
+    }
+
+    private fun <T> forActiveBusiness(block: (String) -> Flow<List<T>>): Flow<List<T>> =
+        preferences.flatMapLatest { pref ->
+            val bid = pref.activeBusinessId
+            if (bid == null) flowOf(emptyList()) else block(bid)
+        }
+
+    // --- UI ACTIONS ---
+
+    fun setDateFilter(filter: DateRangeFilter) {
+        _selectedFilter.value = filter
+    }
+
+    fun setCustomDateRange(startMs: Long, endMs: Long) {
+        _customRange.value = minOf(startMs, endMs) to maxOf(startMs, endMs)
+        _selectedFilter.value = DateRangeFilter.CUSTOM
+    }
+
+    fun markPinUnlocked() {
+        _pinUnlocked.value = true
+    }
+
+    fun clearMessage() {
+        _uiMessage.value = null
+    }
+
+    fun showMessage(msg: String) {
+        _uiMessage.value = msg
+    }
+
+    fun setScannedBarcode(code: String?) {
+        _scannedBarcode.value = code
+    }
+
+    // Cart management
+    fun addToCart(product: ProductEntity, useWholesale: Boolean = false) {
+        val current = _cart.value.toMutableList()
+        val idx = current.indexOfFirst { it.product.id == product.id }
+        if (idx >= 0) {
+            val existing = current[idx]
+            current[idx] = existing.copy(quantity = existing.quantity + 1.0, useWholesalePrice = useWholesale)
+        } else {
+            current.add(CartItemUi(product = product, quantity = 1.0, useWholesalePrice = useWholesale))
+        }
+        _cart.value = current
+    }
+
+    fun updateCartQuantity(productId: String, newQty: Double) {
+        if (newQty <= 0.0) {
+            removeFromCart(productId)
+            return
+        }
+        _cart.value = _cart.value.map {
+            if (it.product.id == productId) it.copy(quantity = newQty) else it
+        }
+    }
+
+    fun toggleCartWholesale(productId: String) {
+        _cart.value = _cart.value.map {
+            if (it.product.id == productId) it.copy(useWholesalePrice = !it.useWholesalePrice) else it
+        }
+    }
+
+    fun removeFromCart(productId: String) {
+        _cart.value = _cart.value.filterNot { it.product.id == productId }
+    }
+
+    fun clearCart() {
+        _cart.value = emptyList()
+    }
+
+    fun addBarcodeProductToCart(barcode: String): Boolean {
+        val match = products.value.firstOrNull {
+            it.barcode.equals(barcode.trim(), ignoreCase = true) ||
+                it.sku.equals(barcode.trim(), ignoreCase = true)
+        } ?: return false
+        addToCart(match)
+        return true
+    }
+
+    fun completeCartSale(
+        discountMinor: Long,
+        customerId: String?,
+        customerName: String,
+        paymentMethod: String,
+        amountPaidMinor: Long,
+        dueDateMillis: Long?,
+        notes: String,
+        onSuccess: (SaleEntity) -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        val cashier = currentUser.value?.fullName ?: biz.ownerName
+        val lines = _cart.value.map {
+            CartLineRequest(it.product.id, it.quantity, it.unitPriceMinor)
+        }
+        viewModelScope.launch {
+            val res = opsRepo.completeSale(
+                businessId = biz.id,
+                branchId = branchId,
+                lines = lines,
+                discountMinor = discountMinor,
+                taxRatePercent = if (biz.taxEnabled) biz.taxRatePercent else 0.0,
+                customerId = customerId,
+                customerName = customerName,
+                paymentMethod = paymentMethod,
+                amountPaidMinor = amountPaidMinor,
+                dueDateMillis = dueDateMillis,
+                notes = notes,
+                cashierName = cashier
+            )
+            res.onSuccess { sale ->
+                clearCart()
+                SyncWorker.enqueueImmediateSync(app)
+                onSuccess(sale)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not complete sale"
+            }
+        }
+    }
+
+    fun recordPurchase(
+        supplierId: String?,
+        supplierName: String,
+        lines: List<PurchaseLineRequest>,
+        discountMinor: Long,
+        taxMinor: Long,
+        amountPaidMinor: Long,
+        paymentMethod: String,
+        notes: String,
+        onDone: () -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        val actor = currentUser.value?.fullName ?: biz.ownerName
+        viewModelScope.launch {
+            val res = opsRepo.completePurchase(
+                businessId = biz.id,
+                branchId = branchId,
+                supplierId = supplierId,
+                supplierName = supplierName,
+                lines = lines,
+                discountMinor = discountMinor,
+                taxMinor = taxMinor,
+                amountPaidMinor = amountPaidMinor,
+                paymentMethod = paymentMethod,
+                notes = notes,
+                recordedBy = actor
+            )
+            res.onSuccess {
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Purchase ${it.invoiceNumber} confirmed & stock updated"
+                onDone()
+            }.onFailure {
+                _uiMessage.value = it.message ?: "Purchase failed"
+            }
+        }
+    }
+
+    fun triggerManualSync() {
+        SyncWorker.enqueueImmediateSync(app)
+        _uiMessage.value = "Background cloud sync scheduled"
+    }
+
+    fun setOnboardingDone() = viewModelScope.launch { prefsStore.setOnboardingCompleted(true) }
+    fun setDarkMode(mode: String) = viewModelScope.launch { prefsStore.setDarkMode(mode) }
+    fun setLanguage(code: String) = viewModelScope.launch { prefsStore.setLanguage(code) }
+    fun setNotificationPrefs(low: Boolean, debt: Boolean, sync: Boolean) = viewModelScope.launch {
+        prefsStore.setNotificationPrefs(low, debt, sync)
+    }
+
+    fun logout(onLoggedOut: () -> Unit) = viewModelScope.launch {
+        authRepo.logout()
+        _pinUnlocked.value = false
+        clearCart()
+        onLoggedOut()
+    }
+
+    class Factory(private val application: Application) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(application) as T
+        }
+    }
+}

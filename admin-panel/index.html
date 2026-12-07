@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IBKHABUDGET Admin Panel</title>
+  <style>
+    :root { --deep-green:#123C2D; --emerald:#16A36A; --bg:#F4F7F5; --card:#FFFFFF; --text:#18231D; --muted:#5A6B62; }
+    * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); }
+    header { background:var(--deep-green); color:#fff; padding:18px 28px; display:flex; justify-content:space-between; align-items:center; }
+    .badge { background:var(--emerald); color:#fff; padding:4px 10px; border-radius:99px; font-size:12px; font-weight:600; }
+    main { max-width:1180px; margin:24px auto; padding:0 20px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:24px; }
+    .card { background:var(--card); border-radius:16px; padding:20px; box-shadow:0 2px 10px rgba(18,60,45,0.06); }
+    .metric { font-size:28px; font-weight:700; color:var(--deep-green); margin-top:6px; }
+    .label { font-size:13px; color:var(--muted); font-weight:600; text-transform:uppercase; }
+    input, select, button { padding:10px 12px; border-radius:10px; border:1px solid #d5e0da; font-size:14px; }
+    button { background:var(--deep-green); color:#fff; border:none; cursor:pointer; font-weight:600; }
+    button.secondary { background:var(--emerald); }
+    table { width:100%; border-collapse:collapse; margin-top:12px; }
+    th, td { text-align:left; padding:10px 12px; border-bottom:1px solid #e8efeb; font-size:14px; }
+    th { color:var(--muted); font-weight:600; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>IBKHABUDGET</strong> <span style="opacity:.8;font-size:13px;">Platform Administration</span>
+    </div>
+    <span class="badge">SMART BUSINESS. BETTER CONTROL.</span>
+  </header>
+
+  <main>
+    <section id="loginCard" class="card" style="max-width:460px;margin:40px auto;">
+      <h2>Administrator Sign In</h2>
+      <p style="color:var(--muted);font-size:14px;">Connect with your Supabase Project URL and Admin account. Private business transaction rows remain protected by Row Level Security.</p>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <input id="sbUrl" placeholder="https://YOUR_PROJECT.supabase.co" />
+        <input id="sbKey" placeholder="Supabase Anon Key" />
+        <input id="adminEmail" type="email" placeholder="Admin Email" />
+        <input id="adminPass" type="password" placeholder="Password" />
+        <button onclick="adminLogin()">Sign In to Admin Panel</button>
+        <div id="loginMsg" style="color:#b91c1c;font-size:13px;"></div>
+      </div>
+    </section>
+
+    <section id="dashboard" class="hidden">
+      <div class="grid">
+        <div class="card"><div class="label">Total Users</div><div class="metric" id="mUsers">-</div></div>
+        <div class="card"><div class="label">Registered Businesses</div><div class="metric" id="mBusinesses">-</div></div>
+        <div class="card"><div class="label">Active Subscriptions</div><div class="metric" id="mActiveSubs">-</div></div>
+        <div class="card"><div class="label">Expired Subscriptions</div><div class="metric" id="mExpiredSubs">-</div></div>
+        <div class="card"><div class="label">Subscription Revenue</div><div class="metric" id="mRevenue">₦0</div></div>
+      </div>
+
+      <div class="card" style="margin-bottom:20px;">
+        <h3>Subscription Plans &amp; Broadcast Announcement</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <input id="announceText" style="flex:1;min-width:240px;" placeholder="Platform announcement for SME owners..." />
+          <button class="secondary" onclick="publishAnnouncement()">Publish Announcement</button>
+        </div>
+        <div id="announceMsg" style="margin-top:8px;font-size:13px;color:var(--muted);"></div>
+      </div>
+
+      <div class="card">
+        <h3>Registered Businesses &amp; Subscription Health</h3>
+        <div id="dashStatus" style="font-size:13px;color:#b91c1c;margin-top:6px;"></div>
+        <table>
+          <thead><tr><th>Business</th><th>Category</th><th>Country</th><th>Currency</th><th>Created</th></tr></thead>
+          <tbody id="bizRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+    let client = null;
+    let adminUserId = null;
+
+    window.adminLogin = async () => {
+      const url = document.getElementById('sbUrl').value.trim();
+      const key = document.getElementById('sbKey').value.trim();
+      const email = document.getElementById('adminEmail').value.trim();
+      const password = document.getElementById('adminPass').value;
+      const msg = document.getElementById('loginMsg');
+      msg.textContent = '';
+      try {
+        client = createClient(url, key);
+        const { data, error } = await client.auth.signInWithPassword({ email, password });
+        if (error) { msg.textContent = error.message; return; }
+        adminUserId = data.user?.id ?? null;
+        document.getElementById('loginCard').classList.add('hidden');
+        document.getElementById('dashboard').classList.remove('hidden');
+        await loadAdminOverview();
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+    };
+
+    window.publishAnnouncement = async () => {
+      const input = document.getElementById('announceText');
+      const statusEl = document.getElementById('announceMsg');
+      const message = input.value.trim();
+      if (!client || !message) {
+        statusEl.textContent = 'Enter an announcement message first.';
+        return;
+      }
+      const { error } = await client.from('admin_announcements').insert({
+        title: 'Platform Announcement',
+        message,
+        created_by: adminUserId
+      });
+      if (error) {
+        statusEl.textContent = 'Could not publish: ' + error.message;
+      } else {
+        input.value = '';
+        statusEl.textContent = 'Announcement published.';
+      }
+    };
+
+    async function loadAdminOverview() {
+      const statusEl = document.getElementById('dashStatus');
+      statusEl.textContent = '';
+      const [usersRes, bizRes, subsRes, payRes] = await Promise.all([
+        client.from('users').select('*', { count: 'exact', head: true }),
+        client.from('businesses').select('name,category,country,currency_code,created_at').limit(50),
+        client.from('subscriptions').select('status'),
+        client.from('subscription_payments').select('amount_minor,verification_status')
+      ]);
+      const errors = [usersRes.error, bizRes.error, subsRes.error, payRes.error].filter(Boolean);
+      if (errors.length > 0) {
+        statusEl.textContent = errors.map(e => e.message).join(' | ');
+      }
+      const businesses = bizRes.data ?? [];
+      const subs = subsRes.data ?? [];
+      const payments = payRes.data ?? [];
+
+      document.getElementById('mUsers').textContent = usersRes.count ?? 0;
+      document.getElementById('mBusinesses').textContent = businesses.length;
+      document.getElementById('mActiveSubs').textContent = subs.filter(s => s.status === 'ACTIVE').length;
+      document.getElementById('mExpiredSubs').textContent = subs.filter(s => s.status === 'EXPIRED').length;
+      const rev = payments.filter(p => p.verification_status === 'VERIFIED').reduce((a, b) => a + (b.amount_minor || 0), 0) / 100;
+      document.getElementById('mRevenue').textContent = '₦' + rev.toLocaleString();
+
+      const tbody = document.getElementById('bizRows');
+      tbody.replaceChildren();
+      for (const b of businesses) {
+        const tr = document.createElement('tr');
+        for (const val of [
+          b.name ?? '',
+          b.category ?? '',
+          b.country ?? '',
+          b.currency_code ?? '',
+          b.created_at ? new Date(b.created_at).toLocaleDateString() : ''
+        ]) {
+          const td = document.createElement('td');
+          td.textContent = val;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+  </script>
+</body>
+</html>

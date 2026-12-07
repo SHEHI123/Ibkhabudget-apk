@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ibkha_deep_green">#123C2D</color>
+    <color name="ibkha_emerald">#16A36A</color>
+    <color name="ibkha_bg_light">#F4F7F5</color>
+    <color name="ibkha_text_dark">#18231D</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

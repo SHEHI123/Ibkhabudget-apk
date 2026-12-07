@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">IBKHABUDGET</string>
+    <string name="brand_tagline">KASUWANCI MAI WAYO. IKON SARRAFAWA.</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Gida</string>
+    <string name="nav_stock">Kaya</string>
+    <string name="nav_sales">Ciniki</string>
+    <string name="nav_reports">Rahotanni</string>
+    <string name="nav_profile">Bayani</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title_1">Sayar Da Sauri Da POS Mai Wayo</string>
+    <string name="onboarding_desc_1">Duba barcode, sarrafa kwandon kaya, raba biya, sannan ka aika rasit ta WhatsApp ko babu intanet.</string>
+    <string name="onboarding_title_2">Kula Da Duk Motsin Kaya</string>
+    <string name="onboarding_desc_2">Kula da farashin saye, farashin sari, ranar karewa, canja kaya tsakanin rassa, da sanarwar karancin kaya.</string>
+    <string name="onboarding_title_3">Cikakken Lissafin Riba Da Bashi</string>
+    <string name="onboarding_desc_3">Raba tsabar kudi da ribar lissafi, bibiyi bashin abokan ciniki da masu kaya, da fitar da rahoton PDF ko CSV.</string>
+    <string name="action_get_started">Fara Yanzu</string>
+    <string name="action_next">Gaba</string>
+    <string name="action_skip">Tsallake</string>
+
+    <!-- Auth -->
+    <string name="auth_welcome_back">Barka Da Dawowa</string>
+    <string name="auth_sign_in_subtitle">Shiga domin sarrafa kasuwancinka ba tare da intanet ba ko ta girgije.</string>
+    <string name="auth_create_account">Bude Asusu</string>
+    <string name="auth_register_subtitle">Fara sarrafa kaya, ciniki, bashi, da riba cikin mintuna.</string>
+    <string name="auth_email">Adireshin Imel</string>
+    <string name="auth_phone">Lambar Waya</string>
+    <string name="auth_password">Kalmar Sirri</string>
+    <string name="auth_full_name">Cikakken Suna</string>
+    <string name="auth_login">Shiga</string>
+    <string name="auth_register">Yi Rajista</string>
+    <string name="auth_forgot_password">Ka Manta Kalmar Sirri?</string>
+    <string name="auth_reset_password">Sake Saita Kalmar Sirri</string>
+    <string name="auth_logout">Fita</string>
+    <string name="auth_biometric_unlock">Bude Da Yatsa Ko Fuska</string>
+    <string name="auth_enter_pin">Shigar Da Lambar Tsaro (PIN)</string>
+
+    <!-- Business Setup -->
+    <string name="biz_register_title">Yi Rajistar Kasuwancinka</string>
+    <string name="biz_select_title">Zabi Kasuwanci</string>
+    <string name="biz_name">Sunan Kasuwanci</string>
+    <string name="biz_category">Nau\'in Kasuwanci</string>
+    <string name="biz_currency">Kudin Kasuwanci</string>
+    <string name="biz_country">Kasa</string>
+    <string name="biz_address">Adireshin Kasuwanci</string>
+    <string name="biz_tax_rate">Harajin VAT (%)</string>
+
+    <!-- Dashboard -->
+    <string name="dash_today_sales">Cinikin Yau</string>
+    <string name="dash_today_expenses">Kashewar Yau</string>
+    <string name="dash_gross_profit">Babbar Riba</string>
+    <string name="dash_net_profit">Tsantsar Riba</string>
+    <string name="dash_stock_value">Darajar Kaya</string>
+    <string name="dash_customer_debts">Bashin Abokan Ciniki</string>
+    <string name="dash_supplier_debts">Bashin Masu Kaya</string>
+    <string name="dash_cash_received">Kudin Da Aka Karba</string>
+    <string name="dash_low_stock">Kaya Sun Kusa Karewa</string>
+    <string name="dash_out_of_stock">Kaya Sun Kare</string>
+    <string name="dash_quick_actions">Ayyuka Masu Sauri</string>
+    <string name="dash_recent_activity">Cinikayyar Kwanan Nan</string>
+
+    <!-- Modules -->
+    <string name="mod_pos">Kantin POS</string>
+    <string name="mod_inventory">Kayan Ajiya</string>
+    <string name="mod_purchases">Saye-Saye</string>
+    <string name="mod_customers">Abokan Ciniki</string>
+    <string name="mod_debts">Basussuka</string>
+    <string name="mod_suppliers">Masu Kaya</string>
+    <string name="mod_expenses">Kashe Kudi</string>
+    <string name="mod_reports">Rahoton Kudi</string>
+    <string name="mod_staff">Ma\'aikata</string>
+    <string name="mod_subscriptions">Tsarin Biya</string>
+    <string name="mod_notifications">Sanarwa</string>
+    <string name="mod_settings">Saitin Kasuwanci</string>
+    <string name="mod_language">Harshe</string>
+    <string name="mod_support">Taimako</string>
+
+    <!-- Common Actions -->
+    <string name="action_save">Ajiye</string>
+    <string name="action_cancel">Soke</string>
+    <string name="action_delete">Goge</string>
+    <string name="action_edit">Gyara</string>
+    <string name="action_search">Nema</string>
+    <string name="action_export_pdf">Fitar Da PDF</string>
+    <string name="action_export_csv">Fitar Da CSV / Excel</string>
+    <string name="action_share_whatsapp">Aika Ta WhatsApp</string>
+    <string name="action_sync_now">Daidaita Yanzu</string>
+    <string name="sync_offline_ready">Aiki Babu Intanet</string>
+    <string name="sync_pending_items">%1$d suna jiran daidaitawa</string>
+    <string name="sync_all_synced">An Daidaita Duka</string>
+</resources>

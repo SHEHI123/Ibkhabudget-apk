@@ -1,0 +1,6 @@
+{
+  "name": "IBKHABUDGET",
+  "description": "Offline-first native Android business management, POS, inventory, accounting, and financial analytics platform for SMEs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

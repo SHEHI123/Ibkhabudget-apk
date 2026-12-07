@@ -1,0 +1,732 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShoppingCartCheckout
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.export.ReportExporter
+import com.example.core.finance.FinanceEngine
+import com.example.core.finance.FinancialSummary
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.IbkhaTopBar
+import com.example.ui.components.StatusPill
+import com.example.ui.navigation.AppRoute
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.DangerRedContainer
+import com.example.ui.theme.DeepGreen
+import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.OnEmeraldContainer
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberContainer
+import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun PosScreen(
+    viewModel: MainViewModel,
+    onNavigate: (AppRoute) -> Unit
+) {
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val cart by viewModel.cart.collectAsStateWithLifecycle()
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val scannedCode by viewModel.scannedBarcode.collectAsStateWithLifecycle()
+    val currency = business?.currencyCode ?: "NGN"
+
+    var search by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("ALL") }
+
+    LaunchedEffect(scannedCode) {
+        if (!scannedCode.isNullOrBlank()) {
+            val found = viewModel.addBarcodeProductToCart(scannedCode!!)
+            viewModel.showMessage(if (found) "Added scanned item to cart" else "No product matched barcode $scannedCode")
+            viewModel.setScannedBarcode(null)
+        }
+    }
+
+    val filtered = remember(products, search, selectedCategory) {
+        products.filter { p ->
+            val q = search.isBlank() || p.name.contains(search, true) || p.sku.contains(search, true) || p.barcode.contains(search, true)
+            val c = selectedCategory == "ALL" || p.categoryName == selectedCategory
+            q && c
+        }
+    }
+
+    val cartTotalMinor = cart.sumOf { it.lineTotalMinor }
+    val cartUnits = cart.sumOf { it.quantity }
+
+    Scaffold(
+        bottomBar = {
+            if (cart.isNotEmpty()) {
+                Surface(
+                    color = DeepGreen,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("${cart.size} items (${cartUnits.toInt()} units)", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA7F3D0))
+                            Text(
+                                FinanceEngine.formatMoney(cartTotalMinor, currency),
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                color = Color.White
+                            )
+                        }
+                        Button(
+                            onClick = { onNavigate(AppRoute.CartCheckout) },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("pos_checkout_button")
+                        ) {
+                            Icon(Icons.Default.ShoppingCartCheckout, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Checkout")
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Point of Sale", style = MaterialTheme.typography.headlineSmall)
+                Row {
+                    IconButton(onClick = { onNavigate(AppRoute.SalesHistory) }) {
+                        Icon(Icons.Default.History, contentDescription = "Sales history")
+                    }
+                    IconButton(onClick = { onNavigate(AppRoute.BarcodeScanner("POS")) }) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan barcode")
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search products or scan SKU...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(selected = selectedCategory == "ALL", onClick = { selectedCategory = "ALL" }, label = { Text("All") })
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat.name,
+                        onClick = { selectedCategory = if (selectedCategory == cat.name) "ALL" else cat.name },
+                        label = { Text(cat.name) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (filtered.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.PointOfSale,
+                    title = "No Sellable Products",
+                    description = "Add products to your inventory first so cashiers can tap or scan them into the POS cart.",
+                    actionLabel = "Add Product",
+                    onAction = { onNavigate(AppRoute.AddEditProduct(null)) }
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(filtered, key = { it.id }) { p ->
+                        val inCart = cart.firstOrNull { it.product.id == p.id }
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.addToCart(p) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (inCart != null) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surface
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Stock: ${p.quantity} ${p.unit} • ${p.sku}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(
+                                    FinanceEngine.formatMoney(p.sellingPriceMinor, currency),
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Default.AddShoppingCart,
+                                    contentDescription = "Add to cart",
+                                    tint = EmeraldGreen
+                                )
+                                if (inCart != null) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    StatusPill(
+                                        text = "${inCart.quantity.toInt()}",
+                                        containerColor = DeepGreen,
+                                        contentColor = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CartCheckoutScreen(
+    viewModel: MainViewModel,
+    onSaleCompleted: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val cart by viewModel.cart.collectAsStateWithLifecycle()
+    val customers by viewModel.customers.collectAsStateWithLifecycle()
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currency = business?.currencyCode ?: "NGN"
+
+    var discountText by remember { mutableStateOf("") }
+    var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    var selectedCustomerName by remember { mutableStateOf("Walk-in Customer") }
+    var custExpanded by remember { mutableStateOf(false) }
+
+    val methods = listOf("CASH", "TRANSFER", "CARD", "CREDIT", "SPLIT")
+    var paymentMethod by remember { mutableStateOf("CASH") }
+
+    val subtotal = cart.sumOf { it.lineTotalMinor }
+    val discountMinor = FinanceEngine.parseMajorToMinor(discountText).coerceIn(0L, subtotal)
+    val taxable = (subtotal - discountMinor).coerceAtLeast(0L)
+    val taxMinor = if (business?.taxEnabled == true) FinanceEngine.computeTaxMinor(taxable, business?.taxRatePercent ?: 0.0) else 0L
+    val grandTotal = taxable + taxMinor
+
+    var amountPaidText by remember(grandTotal, paymentMethod) {
+        mutableStateOf(
+            if (paymentMethod == "CREDIT") "0"
+            else FinanceEngine.minorToEditableString(grandTotal)
+        )
+    }
+    var dueDaysText by remember { mutableStateOf("14") }
+    var notes by remember { mutableStateOf("") }
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Cart & Checkout", onBack = onBack) }) { innerPadding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            cart.forEach { item ->
+                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.product.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${FinanceEngine.formatMoney(item.unitPriceMinor, currency)} x ${item.quantity}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (item.product.wholesalePriceMinor > 0L) {
+                                TextButton(
+                                    onClick = { viewModel.toggleCartWholesale(item.product.id) },
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(if (item.useWholesalePrice) "Using Wholesale • Switch Retail" else "Switch to Wholesale")
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { viewModel.updateCartQuantity(item.product.id, item.quantity - 1.0) }) {
+                                Icon(Icons.Default.Remove, contentDescription = "Decrease")
+                            }
+                            Text("${item.quantity.toInt()}", fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { viewModel.updateCartQuantity(item.product.id, item.quantity + 1.0) }) {
+                                Icon(Icons.Default.Add, contentDescription = "Increase")
+                            }
+                            IconButton(onClick = { viewModel.removeFromCart(item.product.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = DangerRed)
+                            }
+                        }
+                    }
+                }
+            }
+
+            ExposedDropdownMenuBox(expanded = custExpanded, onExpandedChange = { custExpanded = !custExpanded }) {
+                OutlinedTextField(
+                    value = selectedCustomerName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Customer") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = custExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = custExpanded, onDismissRequest = { custExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Walk-in Customer") },
+                        onClick = { selectedCustomerId = null; selectedCustomerName = "Walk-in Customer"; custExpanded = false }
+                    )
+                    customers.forEach { c ->
+                        DropdownMenuItem(
+                            text = { Text("${c.fullName} (${c.phone})") },
+                            onClick = { selectedCustomerId = c.id; selectedCustomerName = c.fullName; custExpanded = false }
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = discountText,
+                onValueChange = { discountText = it },
+                label = { Text("Discount ($currency)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("Payment Method", style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                methods.forEach { m ->
+                    FilterChip(selected = paymentMethod == m, onClick = { paymentMethod = m }, label = { Text(m) })
+                }
+            }
+
+            if (paymentMethod != "CREDIT") {
+                OutlinedTextField(
+                    value = amountPaidText,
+                    onValueChange = { amountPaidText = it },
+                    label = { Text("Amount Paid ($currency) — leave lower for partial credit") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                OutlinedTextField(
+                    value = dueDaysText,
+                    onValueChange = { dueDaysText = it },
+                    label = { Text("Credit Due In (Days)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Sale Notes (Optional)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Subtotal"); Text(FinanceEngine.formatMoney(subtotal, currency), fontFamily = MonoFontFamily)
+                    }
+                    if (discountMinor > 0L) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Discount"); Text("-${FinanceEngine.formatMoney(discountMinor, currency)}", fontFamily = MonoFontFamily)
+                        }
+                    }
+                    if (taxMinor > 0L) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("VAT / Tax"); Text(FinanceEngine.formatMoney(taxMinor, currency), fontFamily = MonoFontFamily)
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Total", style = MaterialTheme.typography.titleMedium)
+                        Text(FinanceEngine.formatMoney(grandTotal, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val paidMinor = if (paymentMethod == "CREDIT") 0L else FinanceEngine.parseMajorToMinor(amountPaidText)
+                    val dueMs = System.currentTimeMillis() + (dueDaysText.toLongOrNull() ?: 14L) * 86_400_000L
+                    viewModel.completeCartSale(
+                        discountMinor = discountMinor,
+                        customerId = selectedCustomerId,
+                        customerName = selectedCustomerName,
+                        paymentMethod = paymentMethod,
+                        amountPaidMinor = paidMinor,
+                        dueDateMillis = dueMs,
+                        notes = notes
+                    ) { sale ->
+                        onSaleCompleted(sale.id)
+                    }
+                },
+                enabled = cart.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag("confirm_sale_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Confirm Sale & Generate Receipt")
+            }
+        }
+    }
+}
+
+@Composable
+fun SalesHistoryScreen(
+    viewModel: MainViewModel,
+    onNavigate: (AppRoute) -> Unit,
+    onBack: () -> Unit
+) {
+    val sales by viewModel.sales.collectAsStateWithLifecycle()
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currency = business?.currencyCode ?: "NGN"
+    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    var search by remember { mutableStateOf("") }
+
+    val filtered = remember(sales, search) {
+        sales.filter { search.isBlank() || it.invoiceNumber.contains(search, true) || it.customerName.contains(search, true) }
+    }
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Sales History", onBack = onBack) }) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search invoice or customer...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filtered, key = { it.id }) { sale ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.SaleDetail(sale.id)) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${sale.invoiceNumber} • ${sale.customerName}", style = MaterialTheme.typography.titleMedium)
+                                Text("${sale.paymentMethod} • ${fmt.format(Date(sale.createdAt))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                StatusPill(
+                                    text = sale.status,
+                                    containerColor = when (sale.status) {
+                                        "REVERSED" -> DangerRedContainer
+                                        "CREDIT", "PARTIAL" -> WarningAmberContainer
+                                        else -> EmeraldContainer
+                                    },
+                                    contentColor = when (sale.status) {
+                                        "REVERSED" -> DangerRed
+                                        "CREDIT", "PARTIAL" -> WarningAmber
+                                        else -> OnEmeraldContainer
+                                    }
+                                )
+                            }
+                            Text(
+                                FinanceEngine.formatMoney(sale.totalMinor, currency),
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SaleDetailScreen(
+    viewModel: MainViewModel,
+    saleId: String,
+    onNavigateReceipt: () -> Unit,
+    onBack: () -> Unit
+) {
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val bizId = business?.id ?: return
+    val currency = business?.currencyCode ?: "NGN"
+
+    val sale by viewModel.opsRepo.observeSale(saleId, bizId).collectAsStateWithLifecycle(initialValue = null)
+    val items by viewModel.opsRepo.observeSaleItems(saleId, bizId).collectAsStateWithLifecycle(initialValue = emptyList())
+    var showReverseDialog by remember { mutableStateOf(false) }
+    var reverseReason by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    Scaffold(topBar = { IbkhaTopBar(title = sale?.invoiceNumber ?: "Sale Details", onBack = onBack) }) { innerPadding ->
+        val s = sale ?: return@Scaffold
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Customer: ${s.customerName}", style = MaterialTheme.typography.titleMedium)
+                        Text("Payment: ${s.paymentMethod} • Status: ${s.status}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Total: ${FinanceEngine.formatMoney(s.totalMinor, currency)}", fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                        Text("Paid: ${FinanceEngine.formatMoney(s.amountPaidMinor, currency)} • Balance: ${FinanceEngine.formatMoney(s.balanceDueMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                        val profit = (s.totalMinor - s.taxMinor) - s.totalCostMinor
+                        Text("Historical Gross Profit: ${FinanceEngine.formatMoney(profit, currency)}", color = EmeraldGreen, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onNavigateReceipt, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Receipt")
+                            }
+                            if (s.status != "REVERSED") {
+                                OutlinedButton(onClick = { showReverseDialog = true }, modifier = Modifier.weight(1f)) {
+                                    Text("Reverse / Refund", color = DangerRed)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Text("Line Items (Historical Snapshot)", style = MaterialTheme.typography.titleMedium) }
+            items(items, key = { it.id }) { line ->
+                Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column {
+                            Text(line.productName, style = MaterialTheme.typography.titleMedium)
+                            Text("${line.quantity} x ${FinanceEngine.formatMoney(line.unitSellingPriceMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text(FinanceEngine.formatMoney(line.lineTotalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showReverseDialog) {
+        AlertDialog(
+            onDismissRequest = { showReverseDialog = false },
+            title = { Text("Authorize Sale Reversal") },
+            text = {
+                OutlinedTextField(
+                    value = reverseReason,
+                    onValueChange = { reverseReason = it },
+                    label = { Text("Reason for refund/reversal") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        viewModel.opsRepo.reverseSale(bizId, saleId, reverseReason, user?.fullName ?: "Owner")
+                        showReverseDialog = false
+                    }
+                }) { Text("Confirm Reversal") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReverseDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun DigitalReceiptScreen(
+    viewModel: MainViewModel,
+    saleId: String,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val settings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
+    val bizId = business?.id ?: return
+    val currency = business?.currencyCode ?: "NGN"
+
+    val sale by viewModel.opsRepo.observeSale(saleId, bizId).collectAsStateWithLifecycle(initialValue = null)
+    val items by viewModel.opsRepo.observeSaleItems(saleId, bizId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val fmt = SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Digital Receipt", onBack = onBack) }) { innerPadding ->
+        val s = sale ?: return@Scaffold
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(business?.name ?: "IBKHABUDGET", style = MaterialTheme.typography.headlineSmall)
+                    if (!business?.address.isNullOrBlank()) Text(business!!.address, style = MaterialTheme.typography.bodyMedium)
+                    Text("Receipt #: ${s.invoiceNumber}", style = MaterialTheme.typography.labelLarge)
+                    Text("Date: ${fmt.format(Date(s.createdAt))}", style = MaterialTheme.typography.labelSmall)
+                    Text("Customer: ${s.customerName} • Cashier: ${s.cashierName}", style = MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    items.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${item.productName} x${item.quantity.toInt()}", modifier = Modifier.weight(1f))
+                            Text(FinanceEngine.formatMoney(item.lineTotalMinor, currency), fontFamily = MonoFontFamily)
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("TOTAL", fontWeight = FontWeight.Bold)
+                        Text(FinanceEngine.formatMoney(s.totalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Paid (${s.paymentMethod})")
+                        Text(FinanceEngine.formatMoney(s.amountPaidMinor, currency), fontFamily = MonoFontFamily)
+                    }
+                    if (s.balanceDueMinor > 0L) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Balance Due", color = DangerRed)
+                            Text(FinanceEngine.formatMoney(s.balanceDueMinor, currency), fontFamily = MonoFontFamily, color = DangerRed)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(settings?.receiptFooter ?: "Thank you for your patronage!", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        val text = buildString {
+                            appendLine("*${business?.name ?: "IBKHABUDGET"} RECEIPT*")
+                            appendLine("Invoice: ${s.invoiceNumber}")
+                            appendLine("Customer: ${s.customerName}")
+                            items.forEach { appendLine("- ${it.productName} x${it.quantity.toInt()}: ${FinanceEngine.formatMoney(it.lineTotalMinor, currency)}") }
+                            appendLine("*Total: ${FinanceEngine.formatMoney(s.totalMinor, currency)}*")
+                            appendLine("Paid: ${FinanceEngine.formatMoney(s.amountPaidMinor, currency)}")
+                            if (s.balanceDueMinor > 0L) appendLine("Balance Due: ${FinanceEngine.formatMoney(s.balanceDueMinor, currency)}")
+                        }
+                        ReportExporter.shareTextOnWhatsAppOrChooser(context, text)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("WhatsApp")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val rows = items.map { "${it.productName} x${it.quantity.toInt()}" to FinanceEngine.formatMoney(it.lineTotalMinor, currency) }
+                        val file = ReportExporter.exportFinancialReportPdf(
+                            context = context,
+                            businessName = business?.name ?: "IBKHABUDGET",
+                            periodLabel = "Receipt ${s.invoiceNumber}",
+                            currencyCode = currency,
+                            summary = FinancialSummary(
+                                grossSalesMinor = s.subtotalMinor,
+                                discountsMinor = s.discountMinor,
+                                netSalesMinor = s.totalMinor,
+                                totalCashInflowMinor = s.amountPaidMinor
+                            ),
+                            rows = rows
+                        )
+                        ReportExporter.shareFile(context, file, "application/pdf", "Receipt ${s.invoiceNumber}")
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Print, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("PDF / Print")
+                }
+            }
+        }
+    }
+}

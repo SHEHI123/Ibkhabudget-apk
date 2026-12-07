@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">IBKHABUDGET</string>
+    <string name="brand_tagline">SMART BUSINESS. BETTER CONTROL.</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_stock">Stock</string>
+    <string name="nav_sales">Sales</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_profile">Profile</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title_1">Sell Faster With Smart POS</string>
+    <string name="onboarding_desc_1">Scan barcodes, manage carts, split payments, and share branded digital receipts on WhatsApp even offline.</string>
+    <string name="onboarding_title_2">Control Every Stock Movement</string>
+    <string name="onboarding_desc_2">Track purchase prices, wholesale tiers, expiry dates, branch transfers, and low-stock alerts automatically.</string>
+    <string name="onboarding_title_3">Real Profit &amp; Debt Clarity</string>
+    <string name="onboarding_desc_3">Separate cash flow from accounting profit, track customer and supplier balances, and export PDF or CSV statements.</string>
+    <string name="action_get_started">Get Started</string>
+    <string name="action_next">Next</string>
+    <string name="action_skip">Skip</string>
+
+    <!-- Auth -->
+    <string name="auth_welcome_back">Welcome Back</string>
+    <string name="auth_sign_in_subtitle">Sign in to manage your business offline or synced to the cloud.</string>
+    <string name="auth_create_account">Create Account</string>
+    <string name="auth_register_subtitle">Start managing inventory, sales, debts, and profits in minutes.</string>
+    <string name="auth_email">Email Address</string>
+    <string name="auth_phone">Phone Number</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_full_name">Full Name</string>
+    <string name="auth_login">Sign In</string>
+    <string name="auth_register">Register</string>
+    <string name="auth_forgot_password">Forgot Password?</string>
+    <string name="auth_reset_password">Reset Password</string>
+    <string name="auth_logout">Log Out</string>
+    <string name="auth_biometric_unlock">Unlock with Biometrics</string>
+    <string name="auth_enter_pin">Enter Security PIN</string>
+
+    <!-- Business Setup -->
+    <string name="biz_register_title">Register Your Business</string>
+    <string name="biz_select_title">Select Business</string>
+    <string name="biz_name">Business Name</string>
+    <string name="biz_category">Business Category</string>
+    <string name="biz_currency">Currency</string>
+    <string name="biz_country">Country</string>
+    <string name="biz_address">Business Address</string>
+    <string name="biz_tax_rate">Default VAT / Tax (%)</string>
+
+    <!-- Dashboard -->
+    <string name="dash_today_sales">Today\'s Sales</string>
+    <string name="dash_today_expenses">Today\'s Expenses</string>
+    <string name="dash_gross_profit">Gross Profit</string>
+    <string name="dash_net_profit">Net Profit</string>
+    <string name="dash_stock_value">Stock Valuation</string>
+    <string name="dash_customer_debts">Customer Debts</string>
+    <string name="dash_supplier_debts">Supplier Debts</string>
+    <string name="dash_cash_received">Cash Received</string>
+    <string name="dash_low_stock">Low Stock</string>
+    <string name="dash_out_of_stock">Out of Stock</string>
+    <string name="dash_quick_actions">Quick Actions</string>
+    <string name="dash_recent_activity">Recent Transactions</string>
+
+    <!-- Modules -->
+    <string name="mod_pos">POS Checkout</string>
+    <string name="mod_inventory">Inventory</string>
+    <string name="mod_purchases">Purchases</string>
+    <string name="mod_customers">Customers</string>
+    <string name="mod_debts">Debts</string>
+    <string name="mod_suppliers">Suppliers</string>
+    <string name="mod_expenses">Expenses</string>
+    <string name="mod_reports">Financial Reports</string>
+    <string name="mod_staff">Staff &amp; Roles</string>
+    <string name="mod_subscriptions">Plans &amp; Billing</string>
+    <string name="mod_notifications">Notifications</string>
+    <string name="mod_settings">Business Settings</string>
+    <string name="mod_language">Language</string>
+    <string name="mod_support">Help &amp; Support</string>
+
+    <!-- Common Actions -->
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_search">Search</string>
+    <string name="action_export_pdf">Export PDF</string>
+    <string name="action_export_csv">Export CSV / Excel</string>
+    <string name="action_share_whatsapp">Share on WhatsApp</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="sync_offline_ready">Offline Ready</string>
+    <string name="sync_pending_items">%1$d pending sync</string>
+    <string name="sync_all_synced">All Synced</string>
+</resources>

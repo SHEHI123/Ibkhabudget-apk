@@ -1,0 +1,966 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.core.finance.FinanceEngine
+import com.example.core.security.SecurityUtils
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.StockMovementEntity
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.IbkhaTopBar
+import com.example.ui.components.StatusPill
+import com.example.ui.navigation.AppRoute
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.DangerRedContainer
+import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.OnEmeraldContainer
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberContainer
+import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ProductListScreen(
+    viewModel: MainViewModel,
+    onNavigate: (AppRoute) -> Unit
+) {
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currency = business?.currencyCode ?: "NGN"
+
+    var search by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("ALL") }
+    var stockFilter by remember { mutableStateOf("ALL") }
+
+    val filtered = remember(products, search, selectedCategory, stockFilter) {
+        products.filter { p ->
+            val matchesQuery = search.isBlank() ||
+                p.name.contains(search, true) ||
+                p.sku.contains(search, true) ||
+                p.barcode.contains(search, true)
+            val matchesCat = selectedCategory == "ALL" || p.categoryName == selectedCategory
+            val matchesStock = when (stockFilter) {
+                "LOW" -> p.quantity > 0.0 && p.quantity <= p.minStockLevel
+                "OUT" -> p.quantity <= 0.0
+                else -> true
+            }
+            matchesQuery && matchesCat && matchesStock
+        }
+    }
+
+    Scaffold(
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { onNavigate(AppRoute.AddEditProduct(null)) },
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = Color.White,
+                modifier = Modifier.testTag("add_product_fab")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Add product")
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Inventory & Stock", style = MaterialTheme.typography.headlineSmall)
+                Row {
+                    IconButton(onClick = { onNavigate(AppRoute.Categories) }) {
+                        Icon(Icons.Default.Category, contentDescription = "Categories")
+                    }
+                    IconButton(onClick = { onNavigate(AppRoute.StockHistory) }) {
+                        Icon(Icons.Default.History, contentDescription = "Stock history")
+                    }
+                    IconButton(onClick = { onNavigate(AppRoute.BarcodeScanner("INVENTORY")) }) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan barcode")
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search name, SKU, or barcode...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(selected = stockFilter == "ALL", onClick = { stockFilter = "ALL" }, label = { Text("All (${products.size})") })
+                FilterChip(selected = stockFilter == "LOW", onClick = { stockFilter = "LOW" }, label = { Text("Low Stock") })
+                FilterChip(selected = stockFilter == "OUT", onClick = { stockFilter = "OUT" }, label = { Text("Out of Stock") })
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat.name,
+                        onClick = { selectedCategory = if (selectedCategory == cat.name) "ALL" else cat.name },
+                        label = { Text(cat.name) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (filtered.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.Inventory2,
+                    title = "No Products Found",
+                    description = "Add products with cost, retail & wholesale prices to track stock levels and margins.",
+                    actionLabel = "Add Product",
+                    onAction = { onNavigate(AppRoute.AddEditProduct(null)) }
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 84.dp)
+                ) {
+                    items(filtered, key = { it.id }) { p ->
+                        ProductRowCard(product = p, currency = currency) {
+                            onNavigate(AppRoute.ProductDetail(p.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductRowCard(product: ProductEntity, currency: String, onClick: () -> Unit) {
+    val isOut = product.quantity <= 0.0
+    val isLow = !isOut && product.quantity <= product.minStockLevel
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!product.imageUri.isNullOrBlank()) {
+                    AsyncImage(
+                        model = product.imageUri,
+                        contentDescription = product.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(Icons.Default.Inventory2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(product.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${product.categoryName} • ${product.sku}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill(
+                        text = "${product.quantity} ${product.unit}",
+                        containerColor = when {
+                            isOut -> DangerRedContainer
+                            isLow -> WarningAmberContainer
+                            else -> EmeraldContainer
+                        },
+                        contentColor = when {
+                            isOut -> DangerRed
+                            isLow -> WarningAmber
+                            else -> OnEmeraldContainer
+                        }
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = FinanceEngine.formatMoney(product.sellingPriceMinor, currency),
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Cost: ${FinanceEngine.formatMoney(product.purchasePriceMinor, currency)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddEditProductScreen(
+    viewModel: MainViewModel,
+    productId: String?,
+    onScanBarcode: () -> Unit,
+    onSaved: () -> Unit,
+    onBack: () -> Unit
+) {
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val scannedCode by viewModel.scannedBarcode.collectAsStateWithLifecycle()
+
+    val allProducts by viewModel.allProductsIncludingArchived.collectAsStateWithLifecycle()
+
+    val isEdit = productId != null
+    val existingProduct = remember(productId, allProducts) {
+        allProducts.firstOrNull { it.id == productId }
+    }
+
+    var name by remember(existingProduct) { mutableStateOf(existingProduct?.name ?: "") }
+    var categoryName by remember(existingProduct) { mutableStateOf(existingProduct?.categoryName ?: "General") }
+    var catExpanded by remember { mutableStateOf(false) }
+    var sku by remember(existingProduct) { mutableStateOf(existingProduct?.sku ?: SecurityUtils.generateSku()) }
+    var barcode by remember(existingProduct) { mutableStateOf(existingProduct?.barcode ?: "") }
+    var purchasePrice by remember(existingProduct) { mutableStateOf(existingProduct?.let { FinanceEngine.minorToEditableString(it.purchasePriceMinor) } ?: "") }
+    var sellingPrice by remember(existingProduct) { mutableStateOf(existingProduct?.let { FinanceEngine.minorToEditableString(it.sellingPriceMinor) } ?: "") }
+    var wholesalePrice by remember(existingProduct) { mutableStateOf(existingProduct?.let { FinanceEngine.minorToEditableString(it.wholesalePriceMinor) } ?: "") }
+    var initialQty by remember { mutableStateOf("0") }
+    var minStock by remember(existingProduct) { mutableStateOf(existingProduct?.minStockLevel?.toString() ?: "5") }
+    var unit by remember(existingProduct) { mutableStateOf(existingProduct?.unit ?: "pcs") }
+    var expiryDaysText by remember { mutableStateOf("") }
+    var imageUri by remember(existingProduct) { mutableStateOf<Uri?>(existingProduct?.imageUri?.toUri()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(scannedCode) {
+        if (!scannedCode.isNullOrBlank()) {
+            barcode = scannedCode!!
+            viewModel.setScannedBarcode(null)
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) imageUri = uri
+    }
+
+    Scaffold(
+        topBar = { IbkhaTopBar(title = if (isEdit) "Edit Product" else "Add Product", onBack = onBack) }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .clickable {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (imageUri != null) {
+                        AsyncImage(model = imageUri, contentDescription = "Product Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Icon(Icons.Default.Image, contentDescription = "Upload photo", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text("Tap to select product image (Photo Picker)", style = MaterialTheme.typography.bodyMedium)
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it; error = null },
+                label = { Text("Product Name *") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("product_name_input")
+            )
+
+            ExposedDropdownMenuBox(expanded = catExpanded, onExpandedChange = { catExpanded = !catExpanded }) {
+                OutlinedTextField(
+                    value = categoryName,
+                    onValueChange = { categoryName = it },
+                    label = { Text("Category") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryEditable, enabled = true).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = catExpanded, onDismissRequest = { catExpanded = false }) {
+                    val catList = categories.map { it.name }.ifEmpty { listOf("General", "Provisions", "Beverages", "Pharmacy", "Electronics") }
+                    catList.forEach { cat ->
+                        DropdownMenuItem(text = { Text(cat) }, onClick = { categoryName = cat; catExpanded = false })
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = sku,
+                    onValueChange = { sku = it },
+                    label = { Text("SKU") },
+                    enabled = !isEdit,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isEdit) {
+                    TextButton(onClick = { sku = SecurityUtils.generateSku() }) { Text("New SKU") }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = barcode,
+                    onValueChange = { barcode = it },
+                    label = { Text("Barcode (EAN/UPC)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onScanBarcode) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan barcode")
+                }
+                TextButton(onClick = { barcode = SecurityUtils.generateEan13Barcode() }) {
+                    Text("Gen")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = purchasePrice,
+                    onValueChange = { purchasePrice = it },
+                    label = { Text("Cost Price") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("product_cost_input")
+                )
+                OutlinedTextField(
+                    value = sellingPrice,
+                    onValueChange = { sellingPrice = it },
+                    label = { Text("Selling Price *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("product_sell_input")
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = wholesalePrice,
+                    onValueChange = { wholesalePrice = it },
+                    label = { Text("Wholesale Price") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { unit = it },
+                    label = { Text("Unit (pcs/kg/carton)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!isEdit) {
+                    OutlinedTextField(
+                        value = initialQty,
+                        onValueChange = { initialQty = it },
+                        label = { Text("Opening Stock") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("product_qty_input")
+                    )
+                }
+                OutlinedTextField(
+                    value = minStock,
+                    onValueChange = { minStock = it },
+                    label = { Text("Min Alert Level") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (isEdit) {
+                Text(
+                    "Note: Stock quantity is locked during metadata edits to protect the stock movement ledger. Use Stock Adjustment or Purchases to change stock.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            OutlinedTextField(
+                value = expiryDaysText,
+                onValueChange = { expiryDaysText = it },
+                label = { Text("Days until expiry (optional)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
+
+            Button(
+                onClick = {
+                    val biz = business ?: return@Button
+                    val uid = user?.id ?: biz.ownerUserId
+                    val branchId = viewModel.preferences.value.activeBranchId ?: branches.firstOrNull()?.id ?: ""
+                    val costMinor = FinanceEngine.parseMajorToMinor(purchasePrice)
+                    val sellMinor = FinanceEngine.parseMajorToMinor(sellingPrice)
+                    val wholesaleMinor = FinanceEngine.parseMajorToMinor(wholesalePrice)
+                    val expiryMs = expiryDaysText.toLongOrNull()?.let { System.currentTimeMillis() + it * 86_400_000L }
+
+                    scope.launch {
+                        val res = if (!isEdit) {
+                            viewModel.opsRepo.addProduct(
+                                userId = uid,
+                                businessId = biz.id,
+                                branchId = branchId,
+                                name = name,
+                                categoryName = categoryName,
+                                sku = sku,
+                                barcode = barcode,
+                                purchasePriceMinor = costMinor,
+                                sellingPriceMinor = sellMinor,
+                                wholesalePriceMinor = wholesaleMinor,
+                                initialQuantity = initialQty.toDoubleOrNull() ?: 0.0,
+                                minStockLevel = minStock.toDoubleOrNull() ?: 5.0,
+                                unit = unit,
+                                expiryDate = expiryMs,
+                                imageUri = imageUri?.toString(),
+                                performedBy = user?.fullName ?: biz.ownerName
+                            ).map { Unit }
+                        } else {
+                            viewModel.opsRepo.updateProductMetadata(
+                                businessId = biz.id,
+                                productId = productId,
+                                name = name,
+                                categoryName = categoryName,
+                                barcode = barcode,
+                                purchasePriceMinor = costMinor,
+                                sellingPriceMinor = sellMinor,
+                                wholesalePriceMinor = wholesaleMinor,
+                                minStockLevel = minStock.toDoubleOrNull() ?: 5.0,
+                                unit = unit,
+                                expiryDate = expiryMs ?: existingProduct?.expiryDate,
+                                imageUri = imageUri?.toString(),
+                                performedBy = user?.fullName ?: biz.ownerName
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            res.onSuccess { onSaved() }.onFailure { error = it.message }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save_product_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(if (isEdit) "Save Changes" else "Create Product")
+            }
+        }
+    }
+}
+
+@Composable
+fun ProductDetailScreen(
+    viewModel: MainViewModel,
+    productId: String,
+    onNavigate: (AppRoute) -> Unit,
+    onBack: () -> Unit
+) {
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val currency = business?.currencyCode ?: "NGN"
+    val bizId = business?.id ?: return
+
+    val product by viewModel.opsRepo.observeProduct(productId, bizId).collectAsStateWithLifecycle(initialValue = null)
+    val movements by viewModel.opsRepo.observeProductMovements(bizId, productId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+
+    Scaffold(
+        topBar = {
+            IbkhaTopBar(
+                title = product?.name ?: "Product Details",
+                onBack = onBack,
+                actions = {
+                    if (product != null) {
+                        IconButton(onClick = { onNavigate(AppRoute.AddEditProduct(productId)) }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit product")
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                viewModel.opsRepo.archiveProduct(bizId, productId, !(product!!.isArchived), user?.fullName ?: "Owner")
+                                withContext(Dispatchers.Main) { onBack() }
+                            }
+                        }) {
+                            Icon(Icons.Default.Archive, contentDescription = "Archive product")
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        val p = product ?: return@Scaffold
+        val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${p.categoryName} • SKU: ${p.sku}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                        if (p.barcode.isNotBlank()) Text("Barcode: ${p.barcode}", style = MaterialTheme.typography.bodyMedium)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Available Stock", style = MaterialTheme.typography.labelSmall)
+                                Text("${p.quantity} ${p.unit}", style = MaterialTheme.typography.headlineSmall, fontFamily = MonoFontFamily)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Selling Price", style = MaterialTheme.typography.labelSmall)
+                                Text(FinanceEngine.formatMoney(p.sellingPriceMinor, currency), style = MaterialTheme.typography.headlineSmall, fontFamily = MonoFontFamily, color = EmeraldGreen)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Cost: ${FinanceEngine.formatMoney(p.purchasePriceMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                            Text("Wholesale: ${FinanceEngine.formatMoney(p.wholesalePriceMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Button(
+                            onClick = { onNavigate(AppRoute.StockAdjust(p.id)) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Adjust Stock / Damage / Transfer")
+                        }
+                    }
+                }
+            }
+            item { Text("Stock Movement Ledger", style = MaterialTheme.typography.titleMedium) }
+            items(movements, key = { it.id }) { mov ->
+                StockMovementRow(mov, fmt)
+            }
+        }
+    }
+}
+
+@Composable
+fun CategoriesScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    var name by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Product Categories", onBack = onBack) }) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("New category name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    val bizId = business?.id ?: return@Button
+                    scope.launch {
+                        viewModel.opsRepo.createCategory(bizId, name)
+                        name = ""
+                    }
+                }) { Text("Add") }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(categories, key = { it.id }) { cat: CategoryEntity ->
+                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(cat.name, style = MaterialTheme.typography.titleMedium)
+                            IconButton(onClick = {
+                                val bizId = business?.id ?: return@IconButton
+                                scope.launch { viewModel.opsRepo.deleteCategory(bizId, cat.id) }
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete category", tint = DangerRed)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StockHistoryScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val movements by viewModel.stockMovements.collectAsStateWithLifecycle()
+    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    Scaffold(topBar = { IbkhaTopBar(title = "Stock Movement History", onBack = onBack) }) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(movements, key = { it.id }) { mov -> StockMovementRow(mov, fmt) }
+        }
+    }
+}
+
+@Composable
+private fun StockMovementRow(mov: StockMovementEntity, fmt: SimpleDateFormat) {
+    val positive = mov.quantityDelta >= 0
+    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(mov.productName, style = MaterialTheme.typography.titleMedium)
+                Text("${mov.movementType} • ${mov.reason}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${mov.performedBy} • ${fmt.format(Date(mov.createdAt))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${if (positive) "+" else ""}${mov.quantityDelta}",
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = if (positive) EmeraldGreen else DangerRed
+                )
+                Text("Bal: ${mov.quantityAfter}", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StockAdjustScreen(
+    viewModel: MainViewModel,
+    initialProductId: String?,
+    onDone: () -> Unit,
+    onBack: () -> Unit
+) {
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+
+    var selectedProduct by remember(products, initialProductId) {
+        mutableStateOf(products.firstOrNull { it.id == initialProductId } ?: products.firstOrNull())
+    }
+    var prodExpanded by remember { mutableStateOf(false) }
+    val types = listOf("ADJUSTMENT", "DAMAGE", "RETURN_IN", "RETURN_OUT", "TRANSFER_OUT")
+    var movementType by remember { mutableStateOf("ADJUSTMENT") }
+    var qtyText by remember { mutableStateOf("") }
+    var reason by remember { mutableStateOf("") }
+    var destBranch by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Adjust Stock / Transfer", onBack = onBack) }) { innerPadding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ExposedDropdownMenuBox(expanded = prodExpanded, onExpandedChange = { prodExpanded = !prodExpanded }) {
+                OutlinedTextField(
+                    value = selectedProduct?.let { "${it.name} (${it.quantity} ${it.unit})" } ?: "Select Product",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Product") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = prodExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = prodExpanded, onDismissRequest = { prodExpanded = false }) {
+                    products.forEach { prod ->
+                        DropdownMenuItem(
+                            text = { Text("${prod.name} (${prod.quantity} ${prod.unit})") },
+                            onClick = { selectedProduct = prod; prodExpanded = false }
+                        )
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                types.forEach { t ->
+                    FilterChip(selected = movementType == t, onClick = { movementType = t }, label = { Text(t) })
+                }
+            }
+
+            OutlinedTextField(
+                value = qtyText,
+                onValueChange = { qtyText = it },
+                label = { Text(if (movementType == "ADJUSTMENT") "Quantity Delta (use - for reduction)" else "Quantity") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (movementType == "TRANSFER_OUT") {
+                OutlinedTextField(
+                    value = destBranch,
+                    onValueChange = { destBranch = it },
+                    label = { Text("Destination Branch Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                label = { Text("Reason / Audit Note *") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
+
+            Button(
+                onClick = {
+                    val prod = selectedProduct ?: return@Button
+                    val biz = business ?: return@Button
+                    val branchId = viewModel.preferences.value.activeBranchId ?: branches.firstOrNull()?.id ?: ""
+                    val raw = qtyText.toDoubleOrNull() ?: 0.0
+                    val delta = when (movementType) {
+                        "DAMAGE", "RETURN_OUT", "TRANSFER_OUT" -> -kotlin.math.abs(raw)
+                        "RETURN_IN" -> kotlin.math.abs(raw)
+                        else -> raw
+                    }
+                    scope.launch {
+                        val res = viewModel.opsRepo.adjustStock(
+                            businessId = biz.id,
+                            branchId = branchId,
+                            productId = prod.id,
+                            movementType = movementType,
+                            quantityDelta = delta,
+                            reason = reason,
+                            performedBy = user?.fullName ?: biz.ownerName,
+                            destinationBranchName = destBranch.takeIf { it.isNotBlank() }
+                        )
+                        withContext(Dispatchers.Main) {
+                            res.onSuccess { onDone() }.onFailure { error = it.message }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Record Stock Movement")
+            }
+        }
+    }
+}
+
+@Composable
+fun BarcodeScannerScreen(
+    viewModel: MainViewModel,
+    returnTarget: String,
+    onResult: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasCameraPermission = it
+    }
+    var manualCode by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Barcode Scanner ($returnTarget)", onBack = onBack) }) { innerPadding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().height(260.dp)
+            ) {
+                if (hasCameraPermission) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                val providerFuture = ProcessCameraProvider.getInstance(ctx)
+                                providerFuture.addListener({
+                                    try {
+                                        val provider = providerFuture.get()
+                                        val preview = Preview.Builder().build().also {
+                                            it.surfaceProvider = surfaceProvider
+                                        }
+                                        provider.unbindAll()
+                                        provider.bindToLifecycle(
+                                            lifecycleOwner,
+                                            CameraSelector.DEFAULT_BACK_CAMERA,
+                                            preview
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }, ContextCompat.getMainExecutor(ctx))
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Camera permission needed for live barcode preview")
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                                Text("Grant Camera Permission")
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = manualCode,
+                onValueChange = { manualCode = it },
+                label = { Text("Enter or scan barcode / SKU") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = {
+                    if (manualCode.isNotBlank()) {
+                        viewModel.setScannedBarcode(manualCode.trim())
+                        onResult(manualCode.trim())
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Use Barcode")
+            }
+            OutlinedButton(
+                onClick = {
+                    val sample = viewModel.products.value.firstOrNull { it.barcode.isNotBlank() }?.barcode
+                        ?: SecurityUtils.generateEan13Barcode()
+                    manualCode = sample
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Fill From Catalog / Generate EAN-13")
+            }
+        }
+    }
+}

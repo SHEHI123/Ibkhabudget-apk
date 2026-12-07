@@ -1,0 +1,606 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.ui.components.IbkhaBottomNavBar
+import com.example.ui.components.IbkhaNavigationRail
+import com.example.ui.navigation.AppRoute
+import com.example.ui.screens.AddCustomerScreen
+import com.example.ui.screens.AddEditProductScreen
+import com.example.ui.screens.AddExpenseScreen
+import com.example.ui.screens.BarcodeScannerScreen
+import com.example.ui.screens.BusinessRegisterScreen
+import com.example.ui.screens.BusinessSelectScreen
+import com.example.ui.screens.BusinessSettingsScreen
+import com.example.ui.screens.CartCheckoutScreen
+import com.example.ui.screens.CashFlowScreen
+import com.example.ui.screens.CategoriesScreen
+import com.example.ui.screens.CustomerDebtsScreen
+import com.example.ui.screens.CustomerDetailScreen
+import com.example.ui.screens.CustomerListScreen
+import com.example.ui.screens.CustomerStatementScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DebtPaymentScreen
+import com.example.ui.screens.DigitalReceiptScreen
+import com.example.ui.screens.ExpenseDetailScreen
+import com.example.ui.screens.ExpenseListScreen
+import com.example.ui.screens.HelpSupportScreen
+import com.example.ui.screens.LanguageSettingsScreen
+import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.PasswordRecoveryScreen
+import com.example.ui.screens.PaymentHistoryScreen
+import com.example.ui.screens.PinLockScreen
+import com.example.ui.screens.PosScreen
+import com.example.ui.screens.ProductDetailScreen
+import com.example.ui.screens.ProductListScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ProfitLossScreen
+import com.example.ui.screens.PurchaseDetailScreen
+import com.example.ui.screens.PurchasesScreen
+import com.example.ui.screens.RegisterScreen
+import com.example.ui.screens.ReportsHubScreen
+import com.example.ui.screens.SaleDetailScreen
+import com.example.ui.screens.SalesHistoryScreen
+import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.StaffManagementScreen
+import com.example.ui.screens.StockAdjustScreen
+import com.example.ui.screens.StockHistoryScreen
+import com.example.ui.screens.StockValuationScreen
+import com.example.ui.screens.SubscriptionCheckoutScreen
+import com.example.ui.screens.SubscriptionsScreen
+import com.example.ui.screens.SupplierDetailScreen
+import com.example.ui.screens.SupplierListScreen
+import com.example.ui.screens.UserProfileEditScreen
+import com.example.ui.theme.IbkhabudgetTheme
+import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : AppCompatActivity() {
+
+    private val viewModel: MainViewModel by viewModels {
+        MainViewModel.Factory(application)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        runCatching { com.example.worker.SyncWorker.schedulePeriodicSync(applicationContext) }
+        setContent {
+            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val darkTheme = when (prefs.darkMode) {
+                "DARK" -> true
+                "LIGHT" -> false
+                else -> isSystemInDarkTheme()
+            }
+            IbkhabudgetTheme(darkTheme = darkTheme) {
+                IbKhaBudgetRoot(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val pinUnlocked by viewModel.pinUnlocked.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val businesses by viewModel.userBusinesses.collectAsStateWithLifecycle()
+    val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
+    val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val unreadNotifications by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val sales by viewModel.sales.collectAsStateWithLifecycle()
+    val expenses by viewModel.expenses.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uiMessage) {
+        val msg = uiMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearMessage()
+        }
+    }
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = backStackEntry?.destination
+    val activeBottomTab: AppRoute? = when {
+        currentDest?.hasRoute<AppRoute.Dashboard>() == true -> AppRoute.Dashboard
+        currentDest?.hasRoute<AppRoute.ProductList>() == true -> AppRoute.ProductList
+        currentDest?.hasRoute<AppRoute.Pos>() == true -> AppRoute.Pos
+        currentDest?.hasRoute<AppRoute.Reports>() == true -> AppRoute.Reports
+        currentDest?.hasRoute<AppRoute.Profile>() == true -> AppRoute.Profile
+        else -> null
+    }
+
+    val navigateTab: (AppRoute) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo<AppRoute.Dashboard> { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (activeBottomTab != null && !useRail) {
+                    IbkhaBottomNavBar(currentRoute = activeBottomTab, onNavigate = navigateTab)
+                }
+            }
+        ) { innerPadding ->
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                if (activeBottomTab != null && useRail) {
+                    IbkhaNavigationRail(currentRoute = activeBottomTab, onNavigate = navigateTab)
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = AppRoute.Splash,
+                    modifier = Modifier.weight(1f).fillMaxSize()
+                ) {
+                    composable<AppRoute.Splash> {
+                        SplashScreen(
+                            onFinished = {
+                                val next: AppRoute = when {
+                                    !prefs.onboardingCompleted -> AppRoute.Onboarding
+                                    prefs.currentUserId == null -> AppRoute.Login
+                                    prefs.pinLockEnabled && !pinUnlocked -> AppRoute.PinLock
+                                    prefs.activeBusinessId == null -> AppRoute.BusinessRegister
+                                    else -> AppRoute.Dashboard
+                                }
+                                navController.navigate(next) {
+                                    popUpTo<AppRoute.Splash> { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.Onboarding> {
+                        OnboardingScreen(
+                            onComplete = {
+                                viewModel.setOnboardingDone()
+                                navController.navigate(AppRoute.Login) {
+                                    popUpTo<AppRoute.Onboarding> { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.Login> {
+                        LoginScreen(
+                            viewModel = viewModel,
+                            onLoginSuccess = { hasBusiness ->
+                                val dest = if (hasBusiness) AppRoute.Dashboard else AppRoute.BusinessRegister
+                                navController.navigate(dest) {
+                                    popUpTo<AppRoute.Login> { inclusive = true }
+                                }
+                            },
+                            onNavigateRegister = { navController.navigate(AppRoute.Register) },
+                            onNavigateRecovery = { navController.navigate(AppRoute.PasswordRecovery) }
+                        )
+                    }
+
+                    composable<AppRoute.Register> {
+                        RegisterScreen(
+                            viewModel = viewModel,
+                            onRegistered = {
+                                navController.navigate(AppRoute.BusinessRegister) {
+                                    popUpTo<AppRoute.Login> { inclusive = true }
+                                }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.PasswordRecovery> {
+                        PasswordRecoveryScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.PinLock> {
+                        PinLockScreen(
+                            viewModel = viewModel,
+                            userId = prefs.currentUserId ?: "",
+                            biometricEnabled = prefs.biometricLockEnabled,
+                            onUnlocked = {
+                                val dest = if (prefs.activeBusinessId != null) AppRoute.Dashboard else AppRoute.BusinessRegister
+                                navController.navigate(dest) {
+                                    popUpTo<AppRoute.PinLock> { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.BusinessRegister> {
+                        BusinessRegisterScreen(
+                            viewModel = viewModel,
+                            userId = prefs.currentUserId ?: currentUser?.id ?: "",
+                            defaultOwnerName = currentUser?.fullName ?: "",
+                            defaultEmail = currentUser?.email ?: "",
+                            defaultPhone = currentUser?.phone ?: "",
+                            onRegistered = {
+                                navController.navigate(AppRoute.Dashboard) {
+                                    popUpTo<AppRoute.BusinessRegister> { inclusive = true }
+                                }
+                            },
+                            onBack = if (businesses.isNotEmpty()) { { navController.popBackStack() } } else null
+                        )
+                    }
+
+                    composable<AppRoute.BusinessSelect> {
+                        BusinessSelectScreen(
+                            businesses = businesses,
+                            activeBusinessId = prefs.activeBusinessId,
+                            onSelect = { bizId ->
+                                scope.launch {
+                                    viewModel.authRepo.switchBusiness(bizId)
+                                    withContext(Dispatchers.Main) {
+                                        navController.popBackStack()
+                                    }
+                                }
+                            },
+                            onAddBusiness = { navController.navigate(AppRoute.BusinessRegister) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    // 5 Main Tabs
+                    composable<AppRoute.Dashboard> {
+                        DashboardScreen(
+                            business = activeBusiness,
+                            metrics = metrics,
+                            selectedFilter = filter,
+                            unreadNotifications = unreadNotifications,
+                            pendingSyncCount = pendingSyncCount,
+                            recentSales = sales,
+                            recentExpenses = expenses,
+                            onSelectFilter = viewModel::setDateFilter,
+                            onSelectCustomRange = viewModel::setCustomDateRange,
+                            onSyncNow = viewModel::triggerManualSync,
+                            onNavigate = { route ->
+                                if (route in listOf(AppRoute.Dashboard, AppRoute.ProductList, AppRoute.Pos, AppRoute.Reports, AppRoute.Profile)) {
+                                    navigateTab(route)
+                                } else {
+                                    navController.navigate(route)
+                                }
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.ProductList> {
+                        ProductListScreen(viewModel = viewModel, onNavigate = { navController.navigate(it) })
+                    }
+
+                    composable<AppRoute.Pos> {
+                        PosScreen(viewModel = viewModel, onNavigate = { navController.navigate(it) })
+                    }
+
+                    composable<AppRoute.Reports> {
+                        ReportsHubScreen(viewModel = viewModel, onNavigate = { navController.navigate(it) })
+                    }
+
+                    composable<AppRoute.Profile> {
+                        ProfileScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onLoggedOut = {
+                                navController.navigate(AppRoute.Login) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    // Inventory & Stock
+                    composable<AppRoute.AddEditProduct> { entry ->
+                        val args = entry.toRoute<AppRoute.AddEditProduct>()
+                        AddEditProductScreen(
+                            viewModel = viewModel,
+                            productId = args.productId,
+                            onScanBarcode = { navController.navigate(AppRoute.BarcodeScanner("PRODUCT")) },
+                            onSaved = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.ProductDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.ProductDetail>()
+                        ProductDetailScreen(
+                            viewModel = viewModel,
+                            productId = args.productId,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.Categories> {
+                        CategoriesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.StockHistory> {
+                        StockHistoryScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.StockAdjust> { entry ->
+                        val args = entry.toRoute<AppRoute.StockAdjust>()
+                        StockAdjustScreen(
+                            viewModel = viewModel,
+                            initialProductId = args.productId,
+                            onDone = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.BarcodeScanner> { entry ->
+                        val args = entry.toRoute<AppRoute.BarcodeScanner>()
+                        BarcodeScannerScreen(
+                            viewModel = viewModel,
+                            returnTarget = args.returnTarget,
+                            onResult = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    // Sales & Receipts
+                    composable<AppRoute.CartCheckout> {
+                        CartCheckoutScreen(
+                            viewModel = viewModel,
+                            onSaleCompleted = { saleId ->
+                                navController.navigate(AppRoute.DigitalReceipt(saleId)) {
+                                    popUpTo<AppRoute.Pos> { inclusive = false }
+                                }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.SalesHistory> {
+                        SalesHistoryScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.SaleDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.SaleDetail>()
+                        SaleDetailScreen(
+                            viewModel = viewModel,
+                            saleId = args.saleId,
+                            onNavigateReceipt = { navController.navigate(AppRoute.DigitalReceipt(args.saleId)) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.DigitalReceipt> { entry ->
+                        val args = entry.toRoute<AppRoute.DigitalReceipt>()
+                        DigitalReceiptScreen(
+                            viewModel = viewModel,
+                            saleId = args.saleId,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    // Purchases & Suppliers
+                    composable<AppRoute.Purchases> {
+                        PurchasesScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.PurchaseDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.PurchaseDetail>()
+                        PurchaseDetailScreen(
+                            viewModel = viewModel,
+                            purchaseId = args.purchaseId,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.SupplierList> {
+                        SupplierListScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.SupplierDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.SupplierDetail>()
+                        SupplierDetailScreen(
+                            viewModel = viewModel,
+                            supplierId = args.supplierId,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    // Customers & Debts
+                    composable<AppRoute.CustomerList> {
+                        CustomerListScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.AddCustomer> {
+                        AddCustomerScreen(
+                            viewModel = viewModel,
+                            onSaved = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.CustomerDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.CustomerDetail>()
+                        CustomerDetailScreen(
+                            viewModel = viewModel,
+                            customerId = args.customerId,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.CustomerDebts> {
+                        CustomerDebtsScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.DebtPayment> { entry ->
+                        val args = entry.toRoute<AppRoute.DebtPayment>()
+                        DebtPaymentScreen(
+                            viewModel = viewModel,
+                            debtId = args.debtId,
+                            onDone = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.CustomerStatement> { entry ->
+                        val args = entry.toRoute<AppRoute.CustomerStatement>()
+                        CustomerStatementScreen(
+                            viewModel = viewModel,
+                            customerId = args.customerId,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    // Expenses & Statements
+                    composable<AppRoute.ExpenseList> {
+                        ExpenseListScreen(
+                            viewModel = viewModel,
+                            onNavigate = { navController.navigate(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.AddExpense> {
+                        AddExpenseScreen(
+                            viewModel = viewModel,
+                            onSaved = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.ExpenseDetail> { entry ->
+                        val args = entry.toRoute<AppRoute.ExpenseDetail>()
+                        ExpenseDetailScreen(
+                            viewModel = viewModel,
+                            expenseId = args.expenseId,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.ProfitLoss> {
+                        ProfitLossScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.StockValuation> {
+                        StockValuationScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.CashFlow> {
+                        CashFlowScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    // Governance & Settings
+                    composable<AppRoute.StaffManagement> {
+                        StaffManagementScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.Notifications> {
+                        NotificationsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.Subscriptions> {
+                        SubscriptionsScreen(
+                            viewModel = viewModel,
+                            onSelectPlan = { code, cycle ->
+                                navController.navigate(AppRoute.SubscriptionCheckout(code, cycle))
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.SubscriptionCheckout> { entry ->
+                        val args = entry.toRoute<AppRoute.SubscriptionCheckout>()
+                        SubscriptionCheckoutScreen(
+                            viewModel = viewModel,
+                            planCode = args.planCode,
+                            billingCycle = args.billingCycle,
+                            onCompleted = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.PaymentHistory> {
+                        PaymentHistoryScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.BusinessSettings> {
+                        BusinessSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.UserProfileEdit> {
+                        UserProfileEditScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.LanguageSettings> {
+                        LanguageSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+
+                    composable<AppRoute.HelpSupport> {
+                        HelpSupportScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    }
+                }
+            }
+        }
+    }
+}
