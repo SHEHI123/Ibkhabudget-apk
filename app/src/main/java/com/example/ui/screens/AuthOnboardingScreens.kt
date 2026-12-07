@@ -913,8 +913,10 @@ fun BusinessRegisterScreen(
                             )
                             withContext(Dispatchers.Main) {
                                 loading = false
-                                res.onSuccess { onRegistered() }
-                                    .onFailure { error = it.message ?: "Failed to create business" }
+                                res.onSuccess {
+                                    viewModel.triggerManualSync()
+                                    onRegistered()
+                                }.onFailure { error = it.message ?: "Failed to create business" }
                             }
                         }
                     },

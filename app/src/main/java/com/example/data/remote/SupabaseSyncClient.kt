@@ -3,7 +3,11 @@ package com.example.data.remote
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,6 +25,12 @@ sealed class SyncOutcome {
     data class Failure(val reason: String) : SyncOutcome()
 }
 
+data class SupabaseAuthSession(
+    val userId: String,
+    val accessToken: String?,
+    val emailVerified: Boolean
+)
+
 class SupabaseSyncClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -28,6 +38,7 @@ class SupabaseSyncClient {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val jsonParser = Json { ignoreUnknownKeys = true }
 
     fun isConfigured(): Boolean {
         val url = BuildConfig.SUPABASE_URL
@@ -104,7 +115,46 @@ class SupabaseSyncClient {
         }
     }
 
-    suspend fun signUpAuth(email: String, password: String, fullName: String): Result<String?> =
+    suspend fun signUpAuth(
+        email: String,
+        password: String,
+        fullName: String,
+        phone: String = ""
+    ): Result<SupabaseAuthSession?> = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext Result.success(null)
+        val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+        val anonKey = BuildConfig.SUPABASE_ANON_KEY
+        val body = buildJsonObject {
+            put("email", email.trim())
+            put("password", password)
+            put("data", buildJsonObject {
+                put("full_name", fullName.trim())
+                put("phone", phone.trim())
+            })
+        }.toString()
+        val request = Request.Builder()
+            .url("$baseUrl/auth/v1/signup")
+            .addHeader("apikey", anonKey)
+            .addHeader("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (response.isSuccessful && raw.isNotBlank()) {
+                    parseAuthSession(raw)?.let { return@withContext Result.success(it) }
+                }
+                if (response.code == 400 || response.code == 422) {
+                    return@withContext signInAuth(email, password)
+                }
+                Result.failure(IllegalStateException("Supabase signup ${response.code}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun signInAuth(email: String, password: String): Result<SupabaseAuthSession?> =
         withContext(Dispatchers.IO) {
             if (!isConfigured()) return@withContext Result.success(null)
             val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
@@ -112,23 +162,99 @@ class SupabaseSyncClient {
             val body = buildJsonObject {
                 put("email", email.trim())
                 put("password", password)
-                put("data", buildJsonObject { put("full_name", fullName.trim()) })
             }.toString()
             val request = Request.Builder()
-                .url("$baseUrl/auth/v1/signup")
+                .url("$baseUrl/auth/v1/token?grant_type=password")
                 .addHeader("apikey", anonKey)
                 .addHeader("Content-Type", "application/json")
                 .post(body.toRequestBody(jsonMediaType))
                 .build()
             try {
                 client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) Result.success(response.body?.string())
-                    else Result.failure(IllegalStateException("Supabase signup ${response.code}"))
+                    val raw = response.body?.string().orEmpty()
+                    if (response.isSuccessful && raw.isNotBlank()) {
+                        parseAuthSession(raw)?.let { return@withContext Result.success(it) }
+                    }
+                    Result.failure(IllegalStateException("Supabase login ${response.code}"))
                 }
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
+
+    suspend fun recoverPasswordAuth(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext Result.success(Unit)
+        val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+        val anonKey = BuildConfig.SUPABASE_ANON_KEY
+        val body = buildJsonObject { put("email", email.trim()) }.toString()
+        val request = Request.Builder()
+            .url("$baseUrl/auth/v1/recover")
+            .addHeader("apikey", anonKey)
+            .addHeader("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) Result.success(Unit)
+                else Result.failure(IllegalStateException("Recovery request failed (${response.code})"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertUserProfile(
+        userId: String,
+        fullName: String,
+        email: String,
+        phone: String,
+        emailVerified: Boolean,
+        accessToken: String?
+    ): Result<Unit> {
+        val payload = buildJsonObject {
+            put("id", userId)
+            put("full_name", fullName)
+            put("email", email)
+            put("phone", phone)
+            put("email_verified", emailVerified)
+            put("is_suspended", false)
+        }.toString()
+        return upsertRecord("users", payload, accessToken)
+    }
+
+    suspend fun upsertFreeSubscription(
+        subscriptionId: String,
+        userId: String,
+        renewsAtMillis: Long,
+        accessToken: String?
+    ): Result<Unit> {
+        val payload = buildJsonObject {
+            put("id", subscriptionId)
+            put("user_id", userId)
+            put("plan_code", "FREE")
+            put("billing_cycle", "MONTHLY")
+            put("status", "ACTIVE")
+            put("renews_at", isoTimestamp(renewsAtMillis))
+        }.toString()
+        return upsertRecord("subscriptions", payload, accessToken)
+    }
+
+    private fun parseAuthSession(rawJson: String): SupabaseAuthSession? {
+        return runCatching {
+            val root = jsonParser.parseToJsonElement(rawJson).jsonObject
+            val accessToken = root["access_token"]?.jsonPrimitive?.content
+            val userObj = root["user"]?.jsonObject ?: root
+            val userId = userObj["id"]?.jsonPrimitive?.content ?: return null
+            val emailConfirmed = userObj["email_confirmed_at"]?.jsonPrimitive?.content?.isNotBlank() == true ||
+                userObj["confirmed_at"]?.jsonPrimitive?.content?.isNotBlank() == true ||
+                userObj["email_verified"]?.jsonPrimitive?.booleanOrNull == true
+            SupabaseAuthSession(
+                userId = userId,
+                accessToken = accessToken,
+                emailVerified = emailConfirmed
+            )
+        }.getOrNull()
+    }
 
     companion object {
         fun isoTimestamp(epochMillis: Long): String {

@@ -19,13 +19,15 @@ import com.example.data.local.entity.SubscriptionPaymentEntity
 import com.example.data.local.entity.SubscriptionPlanEntity
 import com.example.data.local.entity.SyncQueueEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.remote.SupabaseSyncClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 class AuthBusinessRepository(
     private val db: IbKhaDatabase,
-    private val prefs: UserPreferencesStore
+    private val prefs: UserPreferencesStore,
+    private val syncClient: SupabaseSyncClient = SupabaseSyncClient()
 ) {
     private val authDao = db.authBusinessDao()
     private val govDao = db.governanceSyncDao()
@@ -116,16 +118,24 @@ class AuthBusinessRepository(
         val existing = authDao.getUserByEmail(normalizedEmail)
         if (existing != null) return Result.failure(IllegalStateException("An account with this email already exists"))
 
+        val remoteSession = runCatching {
+            if (syncClient.isConfigured()) {
+                syncClient.signUpAuth(normalizedEmail, password, fullName.trim(), phone.trim()).getOrNull()
+            } else null
+        }.getOrNull()
+
+        val userId = remoteSession?.userId?.takeIf { it.isNotBlank() } ?: SecurityUtils.newUuid()
         val user = UserEntity(
-            id = SecurityUtils.newUuid(),
+            id = userId,
             fullName = fullName.trim(),
             email = normalizedEmail,
             phone = phone.trim(),
             passwordHash = SecurityUtils.hashSecret(password),
-            emailVerified = false
+            emailVerified = remoteSession?.emailVerified == true
         )
 
         val now = System.currentTimeMillis()
+        val renewsAt = now + 365L * 24 * 60 * 60 * 1000
         val freeSub = SubscriptionEntity(
             id = SecurityUtils.newUuid(),
             userId = user.id,
@@ -133,7 +143,7 @@ class AuthBusinessRepository(
             billingCycle = "MONTHLY",
             status = "ACTIVE",
             startedAt = now,
-            renewsAt = now + 365L * 24 * 60 * 60 * 1000
+            renewsAt = renewsAt
         )
 
         db.withTransaction {
@@ -141,25 +151,105 @@ class AuthBusinessRepository(
             authDao.insertUser(user)
             govDao.insertSubscription(freeSub)
         }
-        prefs.setSession(user.id)
+        prefs.setSession(user.id, remoteSession?.accessToken)
+
+        val token = remoteSession?.accessToken
+        if (!token.isNullOrBlank()) {
+            runCatching {
+                syncClient.upsertUserProfile(
+                    userId = user.id,
+                    fullName = user.fullName,
+                    email = user.email,
+                    phone = user.phone,
+                    emailVerified = user.emailVerified,
+                    accessToken = token
+                )
+                syncClient.upsertFreeSubscription(
+                    subscriptionId = freeSub.id,
+                    userId = user.id,
+                    renewsAtMillis = renewsAt,
+                    accessToken = token
+                )
+            }
+        }
         return Result.success(user)
     }
 
     suspend fun loginUser(email: String, password: String): Result<UserEntity> {
         val normalizedEmail = email.trim().lowercase()
-        val user = authDao.getUserByEmail(normalizedEmail)
-            ?: return Result.failure(IllegalArgumentException("No account found for $normalizedEmail"))
-        if (!SecurityUtils.verifySecret(password, user.passwordHash)) {
-            return Result.failure(IllegalArgumentException("Incorrect password"))
+        var user = authDao.getUserByEmail(normalizedEmail)
+        var accessToken: String? = null
+
+        if (user == null) {
+            if (syncClient.isConfigured()) {
+                val remote = runCatching { syncClient.signInAuth(normalizedEmail, password).getOrNull() }.getOrNull()
+                    ?: return Result.failure(IllegalArgumentException("No account found for $normalizedEmail"))
+                val now = System.currentTimeMillis()
+                val hydrated = UserEntity(
+                    id = remote.userId,
+                    fullName = normalizedEmail.substringBefore("@"),
+                    email = normalizedEmail,
+                    phone = "",
+                    passwordHash = SecurityUtils.hashSecret(password),
+                    emailVerified = remote.emailVerified
+                )
+                db.withTransaction {
+                    seedReferenceDataIfNeeded()
+                    authDao.insertUser(hydrated)
+                    if (govDao.getSubscriptionForUser(hydrated.id) == null) {
+                        govDao.insertSubscription(
+                            SubscriptionEntity(
+                                id = SecurityUtils.newUuid(),
+                                userId = hydrated.id,
+                                planCode = "FREE",
+                                billingCycle = "MONTHLY",
+                                status = "ACTIVE",
+                                startedAt = now,
+                                renewsAt = now + 365L * 24 * 60 * 60 * 1000
+                            )
+                        )
+                    }
+                }
+                user = hydrated
+                accessToken = remote.accessToken
+            } else {
+                return Result.failure(IllegalArgumentException("No account found for $normalizedEmail"))
+            }
+        } else {
+            if (!SecurityUtils.verifySecret(password, user.passwordHash)) {
+                return Result.failure(IllegalArgumentException("Incorrect password"))
+            }
+            if (syncClient.isConfigured()) {
+                val remote = runCatching {
+                    syncClient.signInAuth(normalizedEmail, password).getOrNull()
+                        ?: syncClient.signUpAuth(normalizedEmail, password, user.fullName, user.phone).getOrNull()
+                }.getOrNull()
+                val remoteToken = remote?.accessToken
+                accessToken = remoteToken
+                if (remote != null && !remoteToken.isNullOrBlank()) {
+                    runCatching {
+                        syncClient.upsertUserProfile(
+                            userId = remote.userId,
+                            fullName = user.fullName,
+                            email = user.email,
+                            phone = user.phone,
+                            emailVerified = user.emailVerified || remote.emailVerified,
+                            accessToken = remoteToken
+                        )
+                    }
+                }
+            }
         }
-        prefs.setSession(user.id)
-        val businesses = authDao.getBusinessesForOwner(user.id)
+
+        val activeUser = user
+        prefs.setSession(activeUser.id, accessToken)
+        val businesses = authDao.getBusinessesForOwner(activeUser.id)
         if (businesses.isNotEmpty()) {
             val first = businesses.first()
             val branch = authDao.getDefaultBranch(first.id)
             prefs.setActiveBusiness(first.id, branch?.id)
         }
-        return Result.success(user)
+        return Result.success(activeUser)
     }
 
     suspend fun hasBusinessesForUser(userId: String): Boolean {
@@ -178,6 +268,9 @@ class AuthBusinessRepository(
                 syncStatus = "PENDING"
             )
         )
+        runCatching {
+            if (syncClient.isConfigured()) syncClient.recoverPasswordAuth(normalized)
+        }
         return Result.success(Unit)
     }
 
