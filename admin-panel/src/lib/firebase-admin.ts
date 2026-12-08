@@ -30,8 +30,15 @@ const globalForFirebase = globalThis as unknown as {
 };
 
 function cleanPrivateKey(raw: string): string {
-  const unquoted = raw.trim().replace(/^["']|["']$/g, "");
-  return unquoted.includes("\\n") ? unquoted.replace(/\\n/g, "\n") : unquoted;
+  let cleaned = raw.trim().replace(/^["']|["']$/g, "").trim();
+  if (cleaned && !cleaned.includes("BEGIN PRIVATE KEY") && /^[A-Za-z0-9+/=\r\n]+$/.test(cleaned)) {
+    const decoded = Buffer.from(cleaned.replace(/\s+/g, ""), "base64").toString("utf8");
+    if (decoded.includes("BEGIN PRIVATE KEY")) {
+      cleaned = decoded;
+    }
+  }
+  cleaned = cleaned.replace(/\\\\n/g, "\n").replace(/\\n/g, "\n").trim();
+  return cleaned;
 }
 
 function parseServiceAccountFromEnv(): {
@@ -39,28 +46,33 @@ function parseServiceAccountFromEnv(): {
   error?: string;
 } {
   const jsonEnv = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? "").trim();
-  if (jsonEnv) {
+  const rawPrivateKeyEnv = (process.env.FIREBASE_PRIVATE_KEY ?? "").trim();
+  const candidateJson = jsonEnv || (rawPrivateKeyEnv.startsWith("{") ? rawPrivateKeyEnv : "");
+
+  if (candidateJson) {
     try {
-      const normalized = jsonEnv.startsWith("{")
-        ? jsonEnv
-        : Buffer.from(jsonEnv, "base64").toString("utf8");
+      const normalized = candidateJson.startsWith("{")
+        ? candidateJson
+        : Buffer.from(candidateJson, "base64").toString("utf8");
       const parsed = JSON.parse(normalized) as Record<string, unknown>;
       const projectId = String(
         parsed.project_id ?? process.env.FIREBASE_PROJECT_ID ?? DEFAULT_FIREBASE_PROJECT_ID
       ).trim();
-      const clientEmail = String(parsed.client_email ?? "").trim();
+      const clientEmail = String(
+        parsed.client_email ?? process.env.FIREBASE_CLIENT_EMAIL ?? ""
+      ).trim();
       const privateKey = cleanPrivateKey(String(parsed.private_key ?? ""));
-      if (!clientEmail || !privateKey) {
+      if (!clientEmail || !privateKey.includes("BEGIN PRIVATE KEY")) {
         return {
           creds: null,
-          error: "FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key."
+          error: "Service account JSON is missing a valid client_email or PEM private_key."
         };
       }
       return { creds: { projectId, clientEmail, privateKey } };
     } catch (err) {
       return {
         creds: null,
-        error: `Invalid FIREBASE_SERVICE_ACCOUNT_JSON: ${
+        error: `Invalid Firebase service account JSON: ${
           err instanceof Error ? err.message : "parse error"
         }`
       };
@@ -69,17 +81,17 @@ function parseServiceAccountFromEnv(): {
 
   const projectId = (process.env.FIREBASE_PROJECT_ID ?? DEFAULT_FIREBASE_PROJECT_ID).trim();
   const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL ?? "").trim();
-  const rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY ?? "").trim();
 
-  if (!clientEmail || !rawPrivateKey) {
+  if (!clientEmail || !rawPrivateKeyEnv) {
     return { creds: null };
   }
 
-  const privateKey = cleanPrivateKey(rawPrivateKey);
+  const privateKey = cleanPrivateKey(rawPrivateKeyEnv);
   if (!privateKey.includes("BEGIN PRIVATE KEY")) {
     return {
       creds: null,
-      error: "FIREBASE_PRIVATE_KEY must contain a valid PEM private key."
+      error:
+        "FIREBASE_PRIVATE_KEY must be the full PEM private_key starting with -----BEGIN PRIVATE KEY----- (not private_key_id)."
     };
   }
 
