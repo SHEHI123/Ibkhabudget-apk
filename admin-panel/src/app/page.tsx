@@ -18,12 +18,13 @@ export default function HomePage() {
     try {
       const res = await apiFetch<HealthStatus>("/api/health");
       setHealth(res);
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : "Network or server error";
       setHealth({
         firebaseConfigured: false,
         schemaReady: false,
         bootstrapNeeded: false,
-        message: "Unable to reach the admin backend API."
+        message: `Unable to reach the admin backend API (${detail}).`
       });
     } finally {
       setLoading(false);

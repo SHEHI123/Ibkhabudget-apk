@@ -1,21 +1,23 @@
 import { NextResponse } from "next/server";
 import { ensureCoreSeedData, getFirebaseAdmin } from "@/lib/firebase-admin";
 
-export async function GET() {
-  const conn = getFirebaseAdmin();
-  if (!conn.configured || !conn.db) {
-    return NextResponse.json({
-      firebaseConfigured: false,
-      schemaReady: false,
-      bootstrapNeeded: false,
-      passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
-      message:
-        conn.configError ??
-        "Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in server environment variables."
-    });
-  }
+export const dynamic = "force-dynamic";
 
+export async function GET() {
   try {
+    const conn = getFirebaseAdmin();
+    if (!conn.configured || !conn.db) {
+      return NextResponse.json({
+        firebaseConfigured: false,
+        schemaReady: false,
+        bootstrapNeeded: false,
+        passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
+        message:
+          conn.configError ??
+          "Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in server environment variables."
+      });
+    }
+
     await ensureCoreSeedData(conn.db);
     const superAdmins = await conn.db
       .collection("admin_users")
@@ -33,7 +35,7 @@ export async function GET() {
     });
   } catch (err) {
     return NextResponse.json({
-      firebaseConfigured: true,
+      firebaseConfigured: false,
       schemaReady: false,
       bootstrapNeeded: false,
       passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),

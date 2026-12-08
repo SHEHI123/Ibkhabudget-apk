@@ -21,10 +21,24 @@ export async function apiFetch<T>(
     cache: "no-store"
   });
 
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text().catch(() => "");
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      // non-JSON response
+    }
+  }
   if (!res.ok) {
     const message =
-      typeof data?.error === "string" ? data.error : `Request failed (${res.status})`;
+      typeof data?.error === "string"
+        ? data.error
+        : typeof data?.message === "string"
+          ? data.message
+          : rawText
+            ? `Request failed (${res.status}): ${rawText.slice(0, 140)}`
+            : `Request failed (${res.status})`;
     throw new Error(message);
   }
   return data as T;

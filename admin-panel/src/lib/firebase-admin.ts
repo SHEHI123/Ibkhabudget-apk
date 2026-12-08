@@ -37,8 +37,35 @@ function cleanPrivateKey(raw: string): string {
       cleaned = decoded;
     }
   }
-  cleaned = cleaned.replace(/\\\\n/g, "\n").replace(/\\n/g, "\n").trim();
+  cleaned = cleaned
+    .replace(/\\\\r\\\\n/g, "\n")
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .trim();
+
+  const pemMatch = cleaned.match(
+    /-----BEGIN ([A-Z ]*PRIVATE KEY)-----([\s\S]*?)-----END ([A-Z ]*PRIVATE KEY)-----/
+  );
+  if (pemMatch) {
+    const label = pemMatch[1];
+    const body = pemMatch[2].replace(/\s+/g, "");
+    const lines = body.match(/.{1,64}/g)?.join("\n") ?? body;
+    return `-----BEGIN ${label}-----\n${lines}\n-----END ${label}-----\n`;
+  }
+
   return cleaned;
+}
+
+function tryParseJsonLoose(raw: string): Record<string, unknown> {
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    // Handle service account JSON pasted with unescaped newlines inside quoted strings
+    const escapedNewlines = raw.replace(/\r?\n/g, "\\n");
+    return JSON.parse(escapedNewlines) as Record<string, unknown>;
+  }
 }
 
 function parseServiceAccountFromEnv(): {
@@ -54,7 +81,7 @@ function parseServiceAccountFromEnv(): {
       const normalized = candidateJson.startsWith("{")
         ? candidateJson
         : Buffer.from(candidateJson, "base64").toString("utf8");
-      const parsed = JSON.parse(normalized) as Record<string, unknown>;
+      const parsed = tryParseJsonLoose(normalized);
       const projectId = String(
         parsed.project_id ?? process.env.FIREBASE_PROJECT_ID ?? DEFAULT_FIREBASE_PROJECT_ID
       ).trim();
@@ -87,11 +114,11 @@ function parseServiceAccountFromEnv(): {
   }
 
   const privateKey = cleanPrivateKey(rawPrivateKeyEnv);
-  if (!privateKey.includes("BEGIN PRIVATE KEY")) {
+  if (!privateKey.includes("BEGIN PRIVATE KEY") || !privateKey.includes("END PRIVATE KEY")) {
     return {
       creds: null,
       error:
-        "FIREBASE_PRIVATE_KEY must be the full PEM private_key starting with -----BEGIN PRIVATE KEY----- (not private_key_id)."
+        "FIREBASE_PRIVATE_KEY must be the full PEM private_key starting with -----BEGIN PRIVATE KEY----- and ending with -----END PRIVATE KEY-----."
     };
   }
 
@@ -138,47 +165,62 @@ export function getFirebaseAdmin(): FirebaseAdminState {
     creds?.projectId ??
     (process.env.FIREBASE_PROJECT_ID ?? DEFAULT_FIREBASE_PROJECT_ID).trim();
 
-  let app = globalForFirebase.__ibkhaFirebaseApp ?? getApps().find((a) => a.name === "ibkhabudget-admin");
-  if (!app) {
-    app = creds
-      ? initializeApp(
-          {
-            credential: cert({
-              projectId: creds.projectId,
-              clientEmail: creds.clientEmail,
-              privateKey: creds.privateKey
-            }),
-            projectId: creds.projectId
-          },
-          "ibkhabudget-admin"
-        )
-      : initializeApp({ projectId }, "ibkhabudget-admin");
-    globalForFirebase.__ibkhaFirebaseApp = app;
-  }
-
-  if (!globalForFirebase.__ibkhaFirestoreMap) {
-    globalForFirebase.__ibkhaFirestoreMap = new Map<string, Firestore>();
-  }
-
-  let db = globalForFirebase.__ibkhaFirestoreMap.get(databaseId);
-  if (!db) {
-    db = getFirestore(app, databaseId);
-    try {
-      db.settings({ ignoreUndefinedProperties: true });
-    } catch {
-      // ignore if already configured
+  try {
+    let app = globalForFirebase.__ibkhaFirebaseApp ?? getApps().find((a) => a.name === "ibkhabudget-admin");
+    if (!app) {
+      app = creds
+        ? initializeApp(
+            {
+              credential: cert({
+                projectId: creds.projectId,
+                clientEmail: creds.clientEmail,
+                privateKey: creds.privateKey
+              }),
+              projectId: creds.projectId
+            },
+            "ibkhabudget-admin"
+          )
+        : initializeApp({ projectId }, "ibkhabudget-admin");
+      globalForFirebase.__ibkhaFirebaseApp = app;
     }
-    globalForFirebase.__ibkhaFirestoreMap.set(databaseId, db);
-  }
 
-  return {
-    configured: true,
-    projectId,
-    databaseId,
-    db,
-    auth: getAuth(app),
-    messaging: getMessaging(app)
-  };
+    if (!globalForFirebase.__ibkhaFirestoreMap) {
+      globalForFirebase.__ibkhaFirestoreMap = new Map<string, Firestore>();
+    }
+
+    let db = globalForFirebase.__ibkhaFirestoreMap.get(databaseId);
+    if (!db) {
+      db = getFirestore(app, databaseId);
+      try {
+        db.settings({ ignoreUndefinedProperties: true, preferRest: true });
+      } catch {
+        // ignore if already configured
+      }
+      globalForFirebase.__ibkhaFirestoreMap.set(databaseId, db);
+    }
+
+    return {
+      configured: true,
+      projectId,
+      databaseId,
+      db,
+      auth: getAuth(app),
+      messaging: getMessaging(app)
+    };
+  } catch (err) {
+    return {
+      configured: false,
+      projectId,
+      databaseId,
+      db: null,
+      auth: null,
+      messaging: null,
+      configError:
+        err instanceof Error
+          ? `Firebase Admin initialization error: ${err.message}`
+          : "Firebase Admin initialization failed."
+    };
+  }
 }
 
 export function toIso(value: unknown, fallback?: string): string {
