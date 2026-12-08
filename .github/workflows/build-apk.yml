@@ -53,11 +53,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Prepare debug keystore
         shell: bash
         run: |
           if [ -f "./debug.keystore" ]; then
-            echo "Temporary ./debug.keystore already exists."
+            echo "./debug.keystore already exists."
+          elif [ -f "./debug.keystore.base64" ]; then
+            base64 -d ./debug.keystore.base64 > ./debug.keystore
+            echo "Decoded ./debug.keystore from ./debug.keystore.base64 (matches Firebase SHA-1)."
           else
             KEYTOOL_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
             if ! command -v "$KEYTOOL_BIN" >/dev/null 2>&1; then
@@ -77,10 +80,10 @@ jobs:
               }
           fi
           if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
-            echo "::error::Temporary ./debug.keystore is missing or empty."
+            echo "::error::./debug.keystore is missing or empty."
             exit 1
           fi
-          echo "Temporary ./debug.keystore is verified."
+          echo "./debug.keystore is verified."
 
       - name: Build debug APK
         shell: bash
