@@ -77,7 +77,7 @@ export function OverviewSection({ token }: { token: string }) {
     load();
   }, [load]);
 
-  if (loading) return <LoadingState label="Querying real-time PostgreSQL KPIs..." />;
+  if (loading) return <LoadingState label="Querying real-time Cloud Firestore KPIs..." />;
   if (error) return <ErrorBanner message={error} onDismiss={() => setError(null)} />;
   if (!data) return null;
 
@@ -96,7 +96,7 @@ export function OverviewSection({ token }: { token: string }) {
         <StatCard
           title="Registered Businesses"
           value={kpis.totalBusinesses.toLocaleString()}
-          subtitle="Strict RLS tenant isolation active"
+          subtitle="Strict Firestore tenant isolation active"
           icon={Building2}
           accent="emerald"
         />

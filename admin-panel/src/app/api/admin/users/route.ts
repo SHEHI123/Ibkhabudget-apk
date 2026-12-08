@@ -1,4 +1,6 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -6,66 +8,94 @@ export async function GET(req: Request) {
   if (!guard.ok) return guard.response;
 
   const url = new URL(req.url);
-  const search = (url.searchParams.get("search") ?? "").trim();
+  const search = (url.searchParams.get("search") ?? "").trim().toLowerCase();
   const status = (url.searchParams.get("status") ?? "ALL").toUpperCase();
   const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
   const pageSize = Math.min(50, Math.max(5, Number(url.searchParams.get("pageSize") ?? 15)));
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
 
-  let query = guard.supabase
-    .from("users")
-    .select("id, full_name, email, phone, email_verified, is_suspended, created_at, updated_at", {
-      count: "exact"
+  const [usersSnap, bizSnap, subsSnap] = await Promise.all([
+    guard.db.collection("users").get(),
+    guard.db.collection("businesses").get(),
+    guard.db.collection("subscriptions").get()
+  ]);
+
+  const bizByOwner = new Map<
+    string,
+    Array<{ id: string; name: string; category: string; country: string; currency_code: string }>
+  >();
+  for (const doc of bizSnap.docs) {
+    const b = doc.data() as Record<string, unknown>;
+    const ownerId = String(b.ownerUserId ?? b.owner_user_id ?? "");
+    if (!ownerId) continue;
+    const arr = bizByOwner.get(ownerId) ?? [];
+    arr.push({
+      id: doc.id,
+      name: String(b.name ?? ""),
+      category: String(b.category ?? "General"),
+      country: String(b.country ?? "Nigeria"),
+      currency_code: String(b.currencyCode ?? b.currency_code ?? "NGN")
     });
+    bizByOwner.set(ownerId, arr);
+  }
+
+  const subByUser = new Map<
+    string,
+    { plan_code: string; status: string; renews_at: string }
+  >();
+  for (const doc of subsSnap.docs) {
+    const s = doc.data() as Record<string, unknown>;
+    const uid = String(s.userId ?? s.user_id ?? doc.id);
+    if (!uid) continue;
+    subByUser.set(uid, {
+      plan_code: String(s.planCode ?? s.plan_code ?? "FREE"),
+      status: String(s.status ?? "ACTIVE"),
+      renews_at: toIso(s.renewsAt ?? s.renews_at)
+    });
+  }
+
+  let mapped = usersSnap.docs
+    .map((doc) => {
+      const u = doc.data() as Record<string, unknown>;
+      const isSuspended = Boolean(u.suspended ?? u.is_suspended ?? false);
+      const emailVerified = Boolean(u.emailVerified ?? u.email_verified ?? false);
+      const fullName = String(u.fullName ?? u.full_name ?? "Owner");
+      const email = String(u.email ?? "");
+      const phone = String(u.phone ?? "");
+      return {
+        id: doc.id,
+        full_name: fullName,
+        email,
+        phone,
+        email_verified: emailVerified,
+        is_suspended: isSuspended,
+        created_at: toIso(u.createdAt ?? u.created_at),
+        businesses: bizByOwner.get(doc.id) ?? [],
+        subscription: subByUser.get(doc.id) ?? null,
+        _sortMs: toEpochMs(u.createdAt ?? u.created_at, 0)
+      };
+    })
+    .sort((a, b) => b._sortMs - a._sortMs);
 
   if (search) {
-    const escaped = search.replace(/[%_,()]/g, "");
-    query = query.or(`full_name.ilike.%${escaped}%,email.ilike.%${escaped}%,phone.ilike.%${escaped}%`);
+    mapped = mapped.filter(
+      (u) =>
+        u.full_name.toLowerCase().includes(search) ||
+        u.email.toLowerCase().includes(search) ||
+        u.phone.toLowerCase().includes(search)
+    );
   }
-  if (status === "SUSPENDED") query = query.eq("is_suspended", true);
-  if (status === "ACTIVE") query = query.eq("is_suspended", false);
-  if (status === "VERIFIED") query = query.eq("email_verified", true);
-  if (status === "UNVERIFIED") query = query.eq("email_verified", false);
+  if (status === "SUSPENDED") mapped = mapped.filter((u) => u.is_suspended);
+  if (status === "ACTIVE") mapped = mapped.filter((u) => !u.is_suspended);
+  if (status === "VERIFIED") mapped = mapped.filter((u) => u.email_verified);
+  if (status === "UNVERIFIED") mapped = mapped.filter((u) => !u.email_verified);
 
-  const { data: users, count, error } = await query
-    .order("created_at", { ascending: false })
-    .range(from, to);
+  const total = mapped.length;
+  const from = (page - 1) * pageSize;
+  const items = mapped
+    .slice(from, from + pageSize)
+    .map(({ _sortMs: _ignored, ...rest }) => rest);
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
-
-  const userIds = (users ?? []).map((u) => u.id);
-  const [bizRes, subsRes] =
-    userIds.length > 0
-      ? await Promise.all([
-          guard.supabase
-            .from("businesses")
-            .select("id, owner_user_id, name, category, country, currency_code")
-            .in("owner_user_id", userIds),
-          guard.supabase
-            .from("subscriptions")
-            .select("user_id, plan_code, status, renews_at")
-            .in("user_id", userIds)
-        ])
-      : [{ data: [] }, { data: [] }];
-
-  const bizByOwner = new Map<string, typeof bizRes.data>();
-  for (const b of bizRes.data ?? []) {
-    const arr = bizByOwner.get(b.owner_user_id) ?? [];
-    arr.push(b);
-    bizByOwner.set(b.owner_user_id, arr);
-  }
-  const subByUser = new Map((subsRes.data ?? []).map((s) => [s.user_id, s]));
-
-  const items = (users ?? []).map((u) => ({
-    ...u,
-    businesses: bizByOwner.get(u.id) ?? [],
-    subscription: subByUser.get(u.id) ?? null
-  }));
-
-  return NextResponse.json({ items, total: count ?? 0, page, pageSize });
+  return NextResponse.json({ items, total, page, pageSize });
 }
 
 export async function PATCH(req: Request) {
@@ -87,16 +117,25 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "userId and action are required." }, { status: 400 });
   }
 
+  const userRef = guard.db.collection("users").doc(userId);
+  const userSnap = await userRef.get();
+  if (!userSnap.exists) {
+    return NextResponse.json({ error: "User record not found." }, { status: 404 });
+  }
+
   if (action === "SUSPEND" || action === "ACTIVATE") {
     const suspend = action === "SUSPEND";
-    const { error } = await guard.supabase
-      .from("users")
-      .update({ is_suspended: suspend, updated_at: new Date().toISOString() })
-      .eq("id", userId);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await userRef.update({
+      suspended: suspend,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+
+    if (guard.auth) {
+      await guard.auth.updateUser(userId, { disabled: suspend }).catch(() => {});
+    }
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: suspend ? "USER_SUSPENDED" : "USER_REACTIVATED",
       resourceType: "USER",
@@ -108,14 +147,17 @@ export async function PATCH(req: Request) {
   }
 
   if (action === "VERIFY_EMAIL") {
-    const { error } = await guard.supabase
-      .from("users")
-      .update({ email_verified: true, updated_at: new Date().toISOString() })
-      .eq("id", userId);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await userRef.update({
+      emailVerified: true,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+
+    if (guard.auth) {
+      await guard.auth.updateUser(userId, { emailVerified: true }).catch(() => {});
+    }
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: "USER_EMAIL_VERIFIED",
       resourceType: "USER",
@@ -127,13 +169,16 @@ export async function PATCH(req: Request) {
   }
 
   if (action === "REVOKE_SESSIONS") {
-    const { error } = await guard.supabase.auth.admin.signOut(userId);
-    if (error) {
-      // Non-fatal if user registered locally before syncing to Supabase Auth
-      return NextResponse.json({ ok: true, warning: error.message });
+    let warning: string | undefined;
+    if (guard.auth) {
+      try {
+        await guard.auth.revokeRefreshTokens(userId);
+      } catch (err) {
+        warning = err instanceof Error ? err.message : "Could not revoke Firebase Auth refresh tokens";
+      }
     }
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: "USER_SESSIONS_REVOKED",
       resourceType: "USER",
@@ -141,7 +186,7 @@ export async function PATCH(req: Request) {
       justification: reason,
       req
     });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, ...(warning ? { warning } : {}) });
   }
 
   return NextResponse.json({ error: `Unsupported user action: ${action}` }, { status: 400 });

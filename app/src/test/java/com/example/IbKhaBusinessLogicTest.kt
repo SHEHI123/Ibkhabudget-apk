@@ -81,7 +81,7 @@ class IbKhaBusinessLogicTest {
 
     @Test
     fun `end to end business isolation, pos stock reduction, debt payment, and reversal`() = runTest {
-        val userRes = authRepo.registerUser("Amina Bello", "amina@store.ng", "08012345678", "secret123")
+        val userRes = authRepo.upsertLocalUserAccount("uid-amina-1", "Amina Bello", "amina@store.ng", "08012345678")
         assertTrue(userRes.isSuccess)
         val user = userRes.getOrThrow()
 
@@ -182,27 +182,25 @@ class IbKhaBusinessLogicTest {
     }
 
     @Test
-    fun `authentication security, duplicate email rejection, reset password, and pin verification work`() = runTest {
-        val u1 = authRepo.registerUser("Ibrahim Sani", "ibrahim@shop.ng", "08030000001", "pass1234")
+    fun `google account upsert validation, pin verification, and suspension toggle work`() = runTest {
+        val u1 = authRepo.upsertLocalUserAccount("uid-ibrahim-1", "Ibrahim Sani", "ibrahim@shop.ng", "08030000001")
         assertTrue(u1.isSuccess)
         val user = u1.getOrThrow()
 
-        // Duplicate email must fail
-        val dup = authRepo.registerUser("Another Person", "IBRAHIM@SHOP.NG", "08030000002", "pass1234")
-        assertTrue(dup.isFailure)
-
-        // Wrong password login must fail; correct password succeeds
-        assertTrue(authRepo.loginUser("ibrahim@shop.ng", "wrongpass").isFailure)
-        assertTrue(authRepo.loginUser("ibrahim@shop.ng", "pass1234").isSuccess)
-
-        // Reset password updates hash and allows login with new password
-        assertTrue(authRepo.resetPassword("ibrahim@shop.ng", "newpass99").isSuccess)
-        assertTrue(authRepo.loginUser("ibrahim@shop.ng", "newpass99").isSuccess)
+        // Invalid email must fail
+        val badEmail = authRepo.upsertLocalUserAccount("uid-bad-email", "Bad Person", "not-an-email", "08030000002")
+        assertTrue(badEmail.isFailure)
 
         // PIN setup and verification
         assertTrue(authRepo.setUserPin(user.id, "2580", enableBiometric = true).isSuccess)
         assertTrue(authRepo.verifyUserPin(user.id, "2580"))
         assertTrue(!authRepo.verifyUserPin(user.id, "1111"))
+
+        // Suspension preference updates cleanly
+        authRepo.setAccountSuspended(true)
+        assertTrue(prefs.preferencesFlow.first().accountSuspended)
+        authRepo.setAccountSuspended(false)
+        assertTrue(!prefs.preferencesFlow.first().accountSuspended)
     }
 
     @Test
@@ -220,7 +218,7 @@ class IbKhaBusinessLogicTest {
             val fileOps = OperationsRepository(db1)
 
             fileAuth.seedReferenceDataIfNeeded()
-            val user = fileAuth.registerUser("Zainab Musa", "zainab@persist.ng", "08044445555", "secret123").getOrThrow()
+            val user = fileAuth.upsertLocalUserAccount("uid-zainab-1", "Zainab Musa", "zainab@persist.ng", "08044445555").getOrThrow()
             val biz = fileAuth.registerBusiness(
                 ownerUserId = user.id,
                 name = "Zainab Pharmacy",
@@ -333,9 +331,16 @@ class IbKhaBusinessLogicTest {
     }
 
     @Test
-    fun `multi business isolation, debt overpayment, reversal adjustment, supplier PO sync, and Postgres payload schemas`() = runTest {
+    fun `multi business isolation, debt overpayment, reversal adjustment, supplier PO sync, and Firestore payload schemas`() = runTest {
         authRepo.seedReferenceDataIfNeeded()
-        val owner = authRepo.registerUser("Tunde Ade", "tunde@multi.ng", "08011122233", "secret123").getOrThrow()
+        val owner = authRepo.upsertLocalUserAccount("uid-tunde-1", "Tunde Ade", "tunde@multi.ng", "08011122233").getOrThrow()
+
+        val blockedBlank = authRepo.registerBusiness(
+            ownerUserId = owner.id, name = "   ", category = "Retail", ownerName = owner.fullName,
+            phone = "0801", email = "a@b.ng", address = "Lagos", country = "Nigeria", currencyCode = "NGN",
+            taxRatePercent = 0.0, logoUri = null
+        )
+        assertTrue(blockedBlank.isFailure)
 
         val biz1 = authRepo.registerBusiness(
             ownerUserId = owner.id, name = "Biz Alpha", category = "Retail", ownerName = owner.fullName,
@@ -350,7 +355,7 @@ class IbKhaBusinessLogicTest {
         assertTrue(blockedSecond.isFailure)
 
         // Upgrade subscription to PROFESSIONAL so multiple businesses are permitted
-        authRepo.confirmServerVerifiedSubscription(
+        authRepo.activateSubscriptionLocalForTesting(
             userId = owner.id,
             businessId = biz1.id,
             reference = "SUB-TEST-PRO-1",
@@ -430,18 +435,18 @@ class IbKhaBusinessLogicTest {
         assertTrue(opsRepo.observeCustomerDebts(biz2.id).first().isEmpty())
         assertEquals(5.0, db.inventorySalesDao().getProductById(p2.id, biz2.id)!!.quantity, 0.001)
 
-        // Verify SyncQueue JSON payloads contain Postgres NOT NULL snake_case fields
+        // Verify SyncQueue JSON payloads contain camelCase Firestore fields
         val queue = db.governanceSyncDao().getPendingSyncItems()
         val bizPayload = queue.first { it.tableName == "businesses" && it.recordId == biz1.id }.payloadJson
-        assertTrue(bizPayload.contains("\"owner_name\""))
-        assertTrue(bizPayload.contains("\"opening_date\""))
+        assertTrue(bizPayload.contains("\"ownerName\""))
+        assertTrue(bizPayload.contains("\"openingDate\""))
         val prodPayload = queue.first { it.tableName == "products" && it.recordId == p1.id }.payloadJson
-        assertTrue(prodPayload.contains("\"branch_id\""))
-        assertTrue(prodPayload.contains("\"category_name\""))
+        assertTrue(prodPayload.contains("\"branchId\""))
+        assertTrue(prodPayload.contains("\"categoryName\""))
         val salePayload = queue.first { it.tableName == "sales" && it.recordId == creditSale.id }.payloadJson
-        assertTrue(salePayload.contains("\"subtotal_minor\""))
-        assertTrue(salePayload.contains("\"cashier_name\""))
+        assertTrue(salePayload.contains("\"subtotalMinor\""))
+        assertTrue(salePayload.contains("\"cashierName\""))
         val supPayPayload = queue.first { it.tableName == "supplier_payments" }.payloadJson
-        assertTrue(supPayPayload.contains("\"recorded_by\""))
+        assertTrue(supPayPayload.contains("\"recordedBy\""))
     }
 }

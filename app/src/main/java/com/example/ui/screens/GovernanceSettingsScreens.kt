@@ -67,6 +67,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -100,9 +102,9 @@ import java.util.Locale
 @Composable
 fun ProfileScreen(
     viewModel: MainViewModel,
-    onNavigate: (AppRoute) -> Unit,
-    onLoggedOut: () -> Unit
+    onNavigate: (AppRoute) -> Unit
 ) {
+    val context = LocalContext.current
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
@@ -148,7 +150,7 @@ fun ProfileScreen(
             ProfileMenuItem("Active Business: ${business?.name ?: "None"}", "Switch or register multiple businesses", Icons.Default.Business) {
                 onNavigate(AppRoute.BusinessSelect)
             }
-            ProfileMenuItem("User Profile & Security PIN", "Photo, password, PIN lock & biometrics", Icons.Default.Person) {
+            ProfileMenuItem("User Profile & Security PIN", "Profile photo, PIN lock & biometrics", Icons.Default.Person) {
                 onNavigate(AppRoute.UserProfileEdit)
             }
             ProfileMenuItem("Business Settings & Branches", "Tax config, branches, receipt footer & audit log", Icons.Default.Settings) {
@@ -179,8 +181,8 @@ fun ProfileScreen(
 
         item {
             OutlinedButton(
-                onClick = { viewModel.logout(onLoggedOut) },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
+                onClick = { viewModel.logout(context) },
+                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("sign_out_button"),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = DangerRed)
@@ -424,12 +426,15 @@ fun SubscriptionCheckoutScreen(
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val plan = plans.firstOrNull { it.code == planCode }
     val amountMinor = if (billingCycle == "ANNUAL") plan?.annualPriceMinor ?: 0L else plan?.monthlyPriceMinor ?: 0L
     var provider by remember { mutableStateOf("PAYSTACK") }
     var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("SUB")) }
     var awaitingWebhook by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    val isVerifiedActive = awaitingWebhook && activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
 
     Scaffold(topBar = { IbkhaTopBar(title = "Subscription Checkout", onBack = onBack) }) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -439,7 +444,7 @@ fun SubscriptionCheckoutScreen(
                     Text(FinanceEngine.formatMoney(amountMinor, "NGN"), fontFamily = MonoFontFamily, style = MaterialTheme.typography.headlineSmall, color = EmeraldGreen)
                     Text("Reference: $reference", style = MaterialTheme.typography.labelSmall)
                     Text(
-                        "Security Rule: Payments are verified via Paystack/Flutterwave backend webhooks before final activation.",
+                        "Payments are verified in Firebase by webhook or Super Admin before activating plan entitlements.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -454,25 +459,28 @@ fun SubscriptionCheckoutScreen(
                     val uid = user?.id ?: return@Button
                     scope.launch {
                         viewModel.authRepo.initiateSubscriptionCheckout(uid, biz?.id, planCode, billingCycle, amountMinor, provider, reference)
+                        viewModel.triggerManualSync()
                         awaitingWebhook = true
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) { Text("Proceed with $provider") }
 
-            if (awaitingWebhook) {
-                StatusPill("Awaiting Backend Webhook Verification ($reference)", WarningAmberContainer, WarningAmber)
-                OutlinedButton(
-                    onClick = {
-                        val uid = user?.id ?: return@OutlinedButton
-                        scope.launch {
-                            viewModel.authRepo.confirmServerVerifiedSubscription(uid, biz?.id, reference, planCode, billingCycle, amountMinor, provider)
-                            withContext(Dispatchers.Main) { onCompleted() }
-                        }
-                    },
+            if (isVerifiedActive) {
+                StatusPill("Subscription Verified & Active ($reference)", EmeraldContainer, OnEmeraldContainer)
+                Button(
+                    onClick = onCompleted,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Simulate Verified Server Webhook (Sandbox)")
+                    Text("Return to Plans")
+                }
+            } else if (awaitingWebhook) {
+                StatusPill("Pending Verification ($reference)", WarningAmberContainer, WarningAmber)
+                OutlinedButton(
+                    onClick = { viewModel.refreshCloudBillingStatus() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Check Verification Status")
                 }
             }
         }
@@ -597,8 +605,6 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     var fullName by remember(u) { mutableStateOf(u.fullName) }
     var phone by remember(u) { mutableStateOf(u.phone) }
     var avatarUri by remember(u) { mutableStateOf<Uri?>(u.avatarUri?.toUri()) }
-    var currentPass by remember { mutableStateOf("") }
-    var newPass by remember { mutableStateOf("") }
     var pinCode by remember { mutableStateOf("") }
     var biometricEnabled by remember(u) { mutableStateOf(u.biometricEnabled) }
     val scope = rememberCoroutineScope()
@@ -617,7 +623,10 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     else Icon(Icons.Default.Person, contentDescription = null)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Text("Tap to update profile photo")
+                Column {
+                    Text("Tap to update profile photo")
+                    Text("Signed in with Google: ${u.email}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
@@ -639,16 +648,6 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     viewModel.showMessage(if (res.isSuccess) "Security PIN enabled" else res.exceptionOrNull()?.message ?: "Invalid PIN")
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text("Save PIN Lock") }
-
-            Text("Change Password", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = currentPass, onValueChange = { currentPass = it }, label = { Text("Current Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = newPass, onValueChange = { newPass = it }, label = { Text("New Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = {
-                scope.launch {
-                    val res = viewModel.authRepo.changePassword(u.id, currentPass, newPass)
-                    viewModel.showMessage(if (res.isSuccess) "Password changed" else res.exceptionOrNull()?.message ?: "Failed")
-                }
-            }, modifier = Modifier.fillMaxWidth()) { Text("Change Password") }
         }
     }
 }
@@ -692,18 +691,65 @@ fun LanguageSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 fun HelpSupportScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val pending by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    var subject by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var priority by remember { mutableStateOf("NORMAL") }
+    val priorities = listOf("LOW", "NORMAL", "HIGH", "URGENT")
+
     Scaffold(topBar = { IbkhaTopBar(title = "Help & Support", onBack = onBack) }) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("IBKHABUDGET — SMART BUSINESS. BETTER CONTROL.", style = MaterialTheme.typography.titleMedium)
                     Text("• Offline-First Storage: All sales, stock, purchases, debts, and expenses save immediately to your encrypted local Room SQLite database.")
-                    Text("• Queued Sync Items: $pending item(s) waiting for cloud sync.")
+                    Text("• Queued Sync Items: $pending item(s) waiting for Firebase cloud sync.")
                     Text("• Last Cloud Sync: ${if (prefs.lastSyncedAt == 0L) "Local-only mode" else Date(prefs.lastSyncedAt)}")
                 }
             }
             Button(onClick = { viewModel.triggerManualSync() }, modifier = Modifier.fillMaxWidth()) {
                 Text("Run Cloud Sync Diagnostics Now")
+            }
+
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Contact Super Admin Support", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = subject,
+                        onValueChange = { subject = it },
+                        label = { Text("Subject") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("support_subject_input")
+                    )
+                    OutlinedTextField(
+                        value = message,
+                        onValueChange = { message = it },
+                        label = { Text("Describe your issue or request") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("support_message_input")
+                    )
+                    Text("Priority", style = MaterialTheme.typography.labelLarge)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        priorities.forEach { level ->
+                            FilterChip(selected = priority == level, onClick = { priority = level }, label = { Text(level) })
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.submitSupportTicket(subject, message, priority) {
+                                subject = ""
+                                message = ""
+                                priority = "NORMAL"
+                            }
+                        },
+                        enabled = subject.isNotBlank() && message.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().testTag("submit_support_ticket_button")
+                    ) {
+                        Text("Submit Support Ticket")
+                    }
+                }
             }
         }
     }

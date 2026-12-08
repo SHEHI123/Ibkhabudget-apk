@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -9,30 +10,45 @@ export async function GET(req: Request) {
   const level = (url.searchParams.get("level") ?? "ALL").toUpperCase();
   const service = (url.searchParams.get("service") ?? "ALL").toUpperCase();
 
-  let logQuery = guard.supabase
-    .from("system_logs")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(150);
-
-  if (level !== "ALL") logQuery = logQuery.eq("level", level);
-  if (service !== "ALL") logQuery = logQuery.eq("service", service);
-
-  const [logsRes, syncPendingRes, syncFailedRes, syncSyncedRes] = await Promise.all([
-    logQuery,
-    guard.supabase.from("sync_queue").select("id", { count: "exact", head: true }).eq("status", "PENDING"),
-    guard.supabase.from("sync_queue").select("id", { count: "exact", head: true }).eq("status", "FAILED"),
-    guard.supabase.from("sync_queue").select("id", { count: "exact", head: true }).eq("status", "SYNCED")
+  const [logsSnap, bizCount, prodCount, saleCount, expCount, auditErrSnap] = await Promise.all([
+    guard.db.collection("system_logs").limit(250).get(),
+    guard.db.collection("businesses").count().get(),
+    guard.db.collection("products").count().get(),
+    guard.db.collection("sales").count().get(),
+    guard.db.collection("expenses").count().get(),
+    guard.db.collection("system_logs").where("level", "in", ["ERROR", "CRITICAL"]).count().get()
   ]);
 
-  if (logsRes.error) return NextResponse.json({ error: logsRes.error.message }, { status: 500 });
+  let logs = logsSnap.docs
+    .map((doc) => {
+      const l = doc.data() as Record<string, unknown>;
+      return {
+        id: doc.id,
+        level: String(l.level ?? "INFO"),
+        service: String(l.service ?? "API"),
+        message: String(l.message ?? ""),
+        trace_id: (l.traceId ?? l.trace_id ?? null) as string | null,
+        created_at: toIso(l.createdAt ?? l.created_at),
+        _sortMs: toEpochMs(l.createdAt ?? l.created_at, 0)
+      };
+    })
+    .sort((a, b) => b._sortMs - a._sortMs);
+
+  if (level !== "ALL") logs = logs.filter((l) => l.level.toUpperCase() === level);
+  if (service !== "ALL") logs = logs.filter((l) => l.service.toUpperCase() === service);
+
+  const syncedRecords =
+    bizCount.data().count +
+    prodCount.data().count +
+    saleCount.data().count +
+    expCount.data().count;
 
   return NextResponse.json({
-    logs: logsRes.data ?? [],
+    logs: logs.slice(0, 150).map(({ _sortMs: _ignored, ...rest }) => rest),
     syncHealth: {
-      pending: syncPendingRes.count ?? 0,
-      failed: syncFailedRes.count ?? 0,
-      synced: syncSyncedRes.count ?? 0
+      pending: 0,
+      failed: auditErrSnap.data().count,
+      synced: syncedRecords
     }
   });
 }

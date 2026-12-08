@@ -1,13 +1,17 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.IbKhaBudgetApp
+import com.example.core.auth.GoogleAuthHelper
 import com.example.core.finance.FinanceEngine
 import com.example.core.finance.FinancialSummary
+import com.example.core.firebase.FirebaseErrorHandler
+import com.example.core.firebase.OperationType
 import com.example.data.local.AppPreferences
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -37,11 +41,15 @@ import com.example.data.local.entity.UserEntity
 import com.example.data.repository.CartLineRequest
 import com.example.data.repository.PurchaseLineRequest
 import com.example.worker.SyncWorker
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -87,7 +95,10 @@ data class DashboardMetrics(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(
+    application: Application,
+    val userId: String
+) : AndroidViewModel(application) {
     private val app = application as IbKhaBudgetApp
     private val prefsStore = app.container.preferencesStore
     val authRepo = app.container.authBusinessRepository
@@ -95,6 +106,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val preferences: StateFlow<AppPreferences> = prefsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
+    private val _initialCloudReady = MutableStateFlow(false)
+    val initialCloudReady: StateFlow<Boolean> = _initialCloudReady
 
     private val _pinUnlocked = MutableStateFlow(false)
     val pinUnlocked: StateFlow<Boolean> = _pinUnlocked
@@ -117,22 +131,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             authRepo.seedReferenceDataIfNeeded()
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (firebaseUser != null && firebaseUser.uid == userId) {
+                runCatching { authRepo.syncFirebaseGoogleUser(firebaseUser) }
+            }
+            _initialCloudReady.value = true
+            SyncWorker.enqueueImmediateSync(app)
+        }
+        viewModelScope.launch {
+            authRepo.observeCloudAccountState(
+                userId = userId,
+                activeBusinessIdProvider = { preferences.value.activeBusinessId }
+            ).catch { err ->
+                if (err is CancellationException) throw err
+                FirebaseErrorHandler.handleFirestoreError(err, OperationType.LIST, "users/$userId")
+            }.collect { state ->
+                authRepo.setAccountSuspended(state.suspended)
+            }
         }
     }
 
-    val currentUser: StateFlow<UserEntity?> = preferences
-        .flatMapLatest { pref ->
-            val uid = pref.currentUserId
-            if (uid == null) flowOf(null) else authRepo.observeUser(uid)
-        }
+    val currentUser: StateFlow<UserEntity?> = authRepo.observeUser(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val userBusinesses: StateFlow<List<BusinessEntity>> = preferences
-        .flatMapLatest { pref ->
-            val uid = pref.currentUserId
-            if (uid == null) flowOf(emptyList()) else authRepo.observeBusinesses(uid)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val userBusinesses: StateFlow<List<BusinessEntity>> = authRepo.observeBusinesses(userId)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeBusiness: StateFlow<BusinessEntity?> = preferences
         .flatMapLatest { pref ->
@@ -225,18 +248,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val subscriptionPlans: StateFlow<List<SubscriptionPlanEntity>> = authRepo.observePlans()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val activeSubscription: StateFlow<SubscriptionEntity?> = preferences
-        .flatMapLatest { pref ->
-            val uid = pref.currentUserId
-            if (uid == null) flowOf(null) else authRepo.observeSubscription(uid)
-        }
+    val activeSubscription: StateFlow<SubscriptionEntity?> = authRepo.observeSubscription(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val subscriptionPayments: StateFlow<List<SubscriptionPaymentEntity>> = preferences
-        .flatMapLatest { pref ->
-            val uid = pref.currentUserId
-            if (uid == null) flowOf(emptyList()) else authRepo.observeSubscriptionPayments(uid)
-        }
+    val subscriptionPayments: StateFlow<List<SubscriptionPaymentEntity>> = authRepo.observeSubscriptionPayments(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val debtsWithBalances: StateFlow<List<DebtWithBalance>> = combine(customerDebts, debtPayments) { debts, payments ->
@@ -482,7 +497,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _scannedBarcode.value = code
     }
 
-    // Cart management
     fun addToCart(product: ProductEntity, useWholesale: Boolean = false) {
         val current = _cart.value.toMutableList()
         val idx = current.indexOfFirst { it.product.id == product.id }
@@ -609,7 +623,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerManualSync() {
         SyncWorker.enqueueImmediateSync(app)
-        _uiMessage.value = "Background cloud sync scheduled"
+        _uiMessage.value = "Firebase cloud sync scheduled"
+    }
+
+    fun refreshCloudBillingStatus() {
+        viewModelScope.launch {
+            val res = authRepo.refreshCloudBillingStatus(userId)
+            res.onSuccess {
+                _uiMessage.value = "Refreshed subscription status from Firebase"
+            }.onFailure {
+                _uiMessage.value = it.message ?: "Could not refresh cloud billing"
+            }
+        }
+    }
+
+    fun submitSupportTicket(
+        subject: String,
+        message: String,
+        priority: String,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val email = currentUser.value?.email ?: Firebase.auth.currentUser?.email.orEmpty()
+            val res = authRepo.submitSupportTicket(
+                userId = userId,
+                businessId = preferences.value.activeBusinessId,
+                userEmail = email,
+                subject = subject,
+                message = message,
+                priority = priority
+            )
+            res.onSuccess {
+                _uiMessage.value = "Support ticket sent to Super Admin"
+                onSuccess()
+            }.onFailure {
+                _uiMessage.value = it.message ?: "Could not submit ticket"
+            }
+        }
     }
 
     fun setOnboardingDone() = viewModelScope.launch { prefsStore.setOnboardingCompleted(true) }
@@ -619,17 +669,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsStore.setNotificationPrefs(low, debt, sync)
     }
 
-    fun logout(onLoggedOut: () -> Unit) = viewModelScope.launch {
-        authRepo.logout()
-        _pinUnlocked.value = false
-        clearCart()
-        onLoggedOut()
+    fun logout(context: Context) = viewModelScope.launch {
+        GoogleAuthHelper.signOutWithCredentialClear(context) {
+            authRepo.logout()
+            _pinUnlocked.value = false
+            clearCart()
+        }
     }
 
-    class Factory(private val application: Application) : ViewModelProvider.Factory {
+    class Factory(
+        private val application: Application,
+        private val userId: String
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(application) as T
+            return MainViewModel(application, userId) as T
         }
     }
 }

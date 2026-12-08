@@ -19,9 +19,11 @@ import com.example.data.local.entity.SubscriptionPaymentEntity
 import com.example.data.local.entity.SubscriptionPlanEntity
 import com.example.data.local.entity.SyncQueueEntity
 import com.example.data.local.entity.UserEntity
-import com.example.data.remote.SupabaseCloudRestore
-import com.example.data.remote.SupabaseSyncClient
+import com.example.data.remote.AccountCloudState
+import com.example.data.remote.FirestoreSyncService
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -29,7 +31,7 @@ import kotlinx.serialization.json.put
 class AuthBusinessRepository(
     private val db: IbKhaDatabase,
     private val prefs: UserPreferencesStore,
-    private val syncClient: SupabaseSyncClient = SupabaseSyncClient(),
+    private val firestoreSync: FirestoreSyncService? = null,
     private val onScheduleSync: () -> Unit = {}
 ) {
     private val authDao = db.authBusinessDao()
@@ -43,7 +45,13 @@ class AuthBusinessRepository(
         lastSyncTs
     }
 
-    private suspend fun enqueue(businessId: String, tableName: String, recordId: String, operation: String, payloadJson: String) {
+    private suspend fun enqueue(
+        businessId: String,
+        tableName: String,
+        recordId: String,
+        operation: String,
+        payloadJson: String
+    ) {
         val ts = nextSyncTs()
         govDao.enqueueSync(
             SyncQueueEntity(
@@ -99,8 +107,8 @@ class AuthBusinessRepository(
                 id = "plan_starter",
                 code = "STARTER",
                 name = "Starter Plan",
-                monthlyPriceMinor = 200_000L, // ₦2,000
-                annualPriceMinor = 2_000_000L, // ₦20,000 (2 months free)
+                monthlyPriceMinor = 200_000L,
+                annualPriceMinor = 2_000_000L,
                 maxProducts = 500,
                 maxBusinesses = 1,
                 featuresSummary = "Up to 500 products, debt management, PDF reports, cloud sync"
@@ -109,8 +117,8 @@ class AuthBusinessRepository(
                 id = "plan_pro",
                 code = "PROFESSIONAL",
                 name = "Professional Plan",
-                monthlyPriceMinor = 500_000L, // ₦5,000
-                annualPriceMinor = 5_000_000L, // ₦50,000
+                monthlyPriceMinor = 500_000L,
+                annualPriceMinor = 5_000_000L,
                 maxProducts = -1,
                 maxBusinesses = 3,
                 featuresSummary = "Unlimited products, barcode scanner, staff roles, supplier ledger, advanced analytics"
@@ -119,8 +127,8 @@ class AuthBusinessRepository(
                 id = "plan_biz_plus",
                 code = "BUSINESS_PLUS",
                 name = "Business Plus",
-                monthlyPriceMinor = 1_000_000L, // ₦10,000
-                annualPriceMinor = 10_000_000L, // ₦100,000
+                monthlyPriceMinor = 1_000_000L,
+                annualPriceMinor = 10_000_000L,
                 maxProducts = -1,
                 maxBusinesses = 10,
                 featuresSummary = "Multi-branch transfers, advanced permissions, business-wide reports, priority support"
@@ -129,180 +137,98 @@ class AuthBusinessRepository(
         govDao.insertSubscriptionPlans(plans)
     }
 
-    suspend fun registerUser(
+    suspend fun upsertLocalUserAccount(
+        userId: String,
         fullName: String,
         email: String,
-        phone: String,
-        password: String
+        phone: String = "",
+        avatarUri: String? = null,
+        emailVerified: Boolean = true
     ): Result<UserEntity> {
         val normalizedEmail = email.trim().lowercase()
-        if (fullName.isBlank()) return Result.failure(IllegalArgumentException("Full name is required"))
+        if (userId.isBlank()) return Result.failure(IllegalArgumentException("User ID is required"))
         if (!SecurityUtils.isValidEmail(normalizedEmail)) return Result.failure(IllegalArgumentException("Enter a valid email address"))
-        if (password.length < 6) return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
+        val cleanName = fullName.trim().ifBlank { normalizedEmail.substringBefore("@") }
 
-        val existing = authDao.getUserByEmail(normalizedEmail)
-        if (existing != null) return Result.failure(IllegalStateException("An account with this email already exists"))
-
-        val remoteSession = runCatching {
-            if (syncClient.isConfigured()) {
-                syncClient.signUpAuth(normalizedEmail, password, fullName.trim(), phone.trim()).getOrNull()
-            } else null
-        }.getOrNull()
-
-        val userId = remoteSession?.userId?.takeIf { it.isNotBlank() } ?: SecurityUtils.newUuid()
-        val user = UserEntity(
-            id = userId,
-            fullName = fullName.trim(),
-            email = normalizedEmail,
-            phone = phone.trim(),
-            passwordHash = SecurityUtils.hashSecret(password),
-            emailVerified = remoteSession?.emailVerified == true
-        )
+        val existing = authDao.getUserById(userId)
+        val user = if (existing == null) {
+            UserEntity(
+                id = userId,
+                fullName = cleanName,
+                email = normalizedEmail,
+                phone = phone.trim(),
+                passwordHash = "",
+                avatarUri = avatarUri,
+                emailVerified = emailVerified,
+                syncStatus = "SYNCED"
+            )
+        } else {
+            existing.copy(
+                fullName = existing.fullName.ifBlank { cleanName },
+                email = normalizedEmail,
+                phone = existing.phone.ifBlank { phone.trim() },
+                avatarUri = existing.avatarUri ?: avatarUri,
+                emailVerified = existing.emailVerified || emailVerified,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
 
         val now = System.currentTimeMillis()
-        val renewsAt = now + 365L * 24 * 60 * 60 * 1000
-        val freeSub = SubscriptionEntity(
-            id = SecurityUtils.newUuid(),
-            userId = user.id,
-            planCode = "FREE",
-            billingCycle = "MONTHLY",
-            status = "ACTIVE",
-            startedAt = now,
-            renewsAt = renewsAt
-        )
-
         db.withTransaction {
             seedReferenceDataIfNeeded()
             authDao.insertUser(user)
-            govDao.insertSubscription(freeSub)
-        }
-        prefs.setSession(user.id, remoteSession?.accessToken)
-
-        val token = remoteSession?.accessToken
-        if (!token.isNullOrBlank()) {
-            runCatching {
-                syncClient.upsertUserProfile(
-                    userId = user.id,
-                    fullName = user.fullName,
-                    email = user.email,
-                    phone = user.phone,
-                    emailVerified = user.emailVerified,
-                    accessToken = token
-                )
-                syncClient.upsertFreeSubscription(
-                    subscriptionId = freeSub.id,
-                    userId = user.id,
-                    renewsAtMillis = renewsAt,
-                    accessToken = token
+            if (govDao.getSubscriptionForUser(user.id) == null) {
+                govDao.insertSubscription(
+                    SubscriptionEntity(
+                        id = user.id,
+                        userId = user.id,
+                        planCode = "FREE",
+                        billingCycle = "MONTHLY",
+                        status = "ACTIVE",
+                        startedAt = now,
+                        renewsAt = now + 365L * 24 * 60 * 60 * 1000,
+                        syncStatus = "SYNCED"
+                    )
                 )
             }
         }
+        prefs.setSession(user.id, suspended = false)
         return Result.success(user)
     }
 
-    suspend fun loginUser(email: String, password: String): Result<UserEntity> {
-        val normalizedEmail = email.trim().lowercase()
-        var user = authDao.getUserByEmail(normalizedEmail)
-        var accessToken: String? = null
+    suspend fun syncFirebaseGoogleUser(firebaseUser: FirebaseUser): Result<UserEntity> {
+        val email = firebaseUser.email?.trim()?.lowercase()
+            ?: return Result.failure(IllegalStateException("Google account has no email address"))
+        val displayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: email.substringBefore("@")
 
-        if (user == null) {
-            if (syncClient.isConfigured()) {
-                val remote = runCatching { syncClient.signInAuth(normalizedEmail, password).getOrNull() }.getOrNull()
-                    ?: return Result.failure(IllegalArgumentException("No account found for $normalizedEmail"))
-                val now = System.currentTimeMillis()
-                val hydrated = UserEntity(
-                    id = remote.userId,
-                    fullName = normalizedEmail.substringBefore("@"),
-                    email = normalizedEmail,
-                    phone = "",
-                    passwordHash = SecurityUtils.hashSecret(password),
-                    emailVerified = remote.emailVerified
-                )
-                db.withTransaction {
-                    seedReferenceDataIfNeeded()
-                    authDao.insertUser(hydrated)
-                    if (govDao.getSubscriptionForUser(hydrated.id) == null) {
-                        govDao.insertSubscription(
-                            SubscriptionEntity(
-                                id = SecurityUtils.newUuid(),
-                                userId = hydrated.id,
-                                planCode = "FREE",
-                                billingCycle = "MONTHLY",
-                                status = "ACTIVE",
-                                startedAt = now,
-                                renewsAt = now + 365L * 24 * 60 * 60 * 1000
-                            )
-                        )
-                    }
-                }
-                user = hydrated
-                accessToken = remote.accessToken
-            } else {
-                return Result.failure(IllegalArgumentException("No account found for $normalizedEmail"))
-            }
-        } else {
-            if (!SecurityUtils.verifySecret(password, user.passwordHash)) {
-                return Result.failure(IllegalArgumentException("Incorrect password"))
-            }
-            if (syncClient.isConfigured()) {
-                val remote = runCatching {
-                    syncClient.signInAuth(normalizedEmail, password).getOrNull()
-                        ?: syncClient.signUpAuth(normalizedEmail, password, user.fullName, user.phone).getOrNull()
-                }.getOrNull()
-                val remoteToken = remote?.accessToken
-                accessToken = remoteToken
-                if (remote != null && !remoteToken.isNullOrBlank()) {
-                    runCatching {
-                        syncClient.upsertUserProfile(
-                            userId = remote.userId,
-                            fullName = user.fullName,
-                            email = user.email,
-                            phone = user.phone,
-                            emailVerified = user.emailVerified || remote.emailVerified,
-                            accessToken = remoteToken
-                        )
-                    }
-                }
-            }
-        }
+        val localRes = upsertLocalUserAccount(
+            userId = firebaseUser.uid,
+            fullName = displayName,
+            email = email,
+            phone = firebaseUser.phoneNumber.orEmpty(),
+            avatarUri = firebaseUser.photoUrl?.toString(),
+            emailVerified = firebaseUser.isEmailVerified
+        )
+        if (localRes.isFailure) return localRes
 
-        val activeUser = user
-        prefs.setSession(activeUser.id, accessToken)
-        if (!accessToken.isNullOrBlank() && syncClient.isConfigured()) {
-            runCatching {
-                SupabaseCloudRestore(db, syncClient).pullAllForUser(activeUser.id, accessToken)
-            }
-        }
-        val refreshedUser = authDao.getUserById(activeUser.id) ?: activeUser
-        val businesses = authDao.getBusinessesForOwner(refreshedUser.id)
-        if (businesses.isNotEmpty()) {
+        firestoreSync?.syncUserProfileAndEnsureFreeSub(firebaseUser)
+            ?.onSuccess { suspended -> prefs.setAccountSuspended(suspended) }
+        firestoreSync?.pullAllForUser(firebaseUser.uid)
+
+        val refreshed = authDao.getUserById(firebaseUser.uid) ?: localRes.getOrThrow()
+        val businesses = authDao.getBusinessesForOwner(refreshed.id)
+        val currentPrefBiz = prefs.preferencesFlow.first().activeBusinessId
+        if (businesses.isNotEmpty() && (currentPrefBiz == null || businesses.none { it.id == currentPrefBiz })) {
             val first = businesses.first()
             val branch = authDao.getDefaultBranch(first.id)
             prefs.setActiveBusiness(first.id, branch?.id)
         }
-        return Result.success(refreshedUser)
+        return Result.success(refreshed)
     }
 
     suspend fun hasBusinessesForUser(userId: String): Boolean {
         return authDao.getBusinessesForOwner(userId).isNotEmpty()
-    }
-
-    suspend fun resetPassword(email: String, newPassword: String): Result<Unit> {
-        val normalized = email.trim().lowercase()
-        if (newPassword.length < 6) return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
-        val user = authDao.getUserByEmail(normalized)
-            ?: return Result.failure(IllegalArgumentException("No account found for $normalized"))
-        authDao.updateUser(
-            user.copy(
-                passwordHash = SecurityUtils.hashSecret(newPassword),
-                updatedAt = System.currentTimeMillis(),
-                syncStatus = "PENDING"
-            )
-        )
-        runCatching {
-            if (syncClient.isConfigured()) syncClient.recoverPasswordAuth(normalized)
-        }
-        return Result.success(Unit)
     }
 
     suspend fun updateUserProfile(
@@ -321,34 +247,9 @@ class AuthBusinessRepository(
             syncStatus = "PENDING"
         )
         authDao.updateUser(updated)
-        val token = prefs.preferencesFlow.first().supabaseAccessToken
-        if (!token.isNullOrBlank() && syncClient.isConfigured()) {
-            runCatching {
-                syncClient.upsertUserProfile(
-                    userId = updated.id,
-                    fullName = updated.fullName,
-                    email = updated.email,
-                    phone = updated.phone,
-                    emailVerified = updated.emailVerified,
-                    accessToken = token
-                )
-            }
+        firestoreSync?.pushUserProfileUpdate(updated)?.onSuccess {
+            authDao.updateUser(updated.copy(syncStatus = "SYNCED"))
         }
-        return Result.success(Unit)
-    }
-
-    suspend fun changePassword(userId: String, currentPassword: String, newPassword: String): Result<Unit> {
-        val user = authDao.getUserById(userId) ?: return Result.failure(IllegalStateException("User not found"))
-        if (!SecurityUtils.verifySecret(currentPassword, user.passwordHash)) {
-            return Result.failure(IllegalArgumentException("Current password is incorrect"))
-        }
-        if (newPassword.length < 6) return Result.failure(IllegalArgumentException("New password must be at least 6 characters"))
-        authDao.updateUser(
-            user.copy(
-                passwordHash = SecurityUtils.hashSecret(newPassword),
-                updatedAt = System.currentTimeMillis()
-            )
-        )
         return Result.success(Unit)
     }
 
@@ -375,7 +276,11 @@ class AuthBusinessRepository(
     }
 
     suspend fun logout() {
-        prefs.setSession(null)
+        prefs.setSession(null, suspended = false)
+    }
+
+    suspend fun setAccountSuspended(suspended: Boolean) {
+        prefs.setAccountSuspended(suspended)
     }
 
     suspend fun registerBusiness(
@@ -414,7 +319,7 @@ class AuthBusinessRepository(
             name = name.trim(),
             category = category,
             logoUri = logoUri,
-            ownerName = ownerName.trim(),
+            ownerName = ownerName.trim().ifBlank { "Owner" },
             phone = phone.trim(),
             email = email.trim(),
             address = address.trim(),
@@ -443,7 +348,7 @@ class AuthBusinessRepository(
             id = SecurityUtils.newUuid(),
             businessId = businessId,
             userId = ownerUserId,
-            staffName = ownerName.trim().ifBlank { "Owner" },
+            staffName = business.ownerName,
             staffEmail = email.trim(),
             staffPhone = phone.trim(),
             roleCode = "OWNER",
@@ -458,40 +363,38 @@ class AuthBusinessRepository(
             "Internet", "Maintenance", "Packaging", "Marketing", "Water Bills", "Fuel", "Other"
         ).map { nameCat -> ExpenseCategoryEntity(SecurityUtils.newUuid(), businessId, nameCat) }
 
-        val syncPayload = buildJsonObject {
-            put("id", business.id)
-            put("owner_user_id", business.ownerUserId)
+        val businessPayload = buildJsonObject {
+            put("ownerUserId", business.ownerUserId)
             put("name", business.name)
             put("category", business.category)
-            put("owner_name", business.ownerName.ifBlank { "Owner" })
+            if (!business.logoUri.isNullOrBlank()) put("logoUri", business.logoUri)
+            put("ownerName", business.ownerName)
             put("phone", business.phone)
             put("email", business.email)
             put("address", business.address)
             put("country", business.country)
-            put("currency_code", business.currencyCode)
-            put("opening_date", com.example.data.remote.SupabaseSyncClient.isoTimestamp(business.openingDate))
-            put("tax_rate_percent", business.taxRatePercent)
-            put("tax_enabled", business.taxEnabled)
+            put("currencyCode", business.currencyCode)
+            put("openingDate", business.openingDate)
+            put("taxRatePercent", business.taxRatePercent)
+            put("taxEnabled", business.taxEnabled)
         }.toString()
 
         val branchPayload = buildJsonObject {
-            put("id", mainBranch.id)
-            put("business_id", businessId)
+            put("businessId", businessId)
             put("name", mainBranch.name)
             put("address", mainBranch.address)
             put("phone", mainBranch.phone)
-            put("is_default", mainBranch.isDefault)
+            put("defaultBranch", mainBranch.isDefault)
         }.toString()
 
         val settingsPayload = buildJsonObject {
-            put("id", settings.id)
-            put("business_id", businessId)
-            put("low_stock_alert_enabled", settings.lowStockAlertEnabled)
-            put("expiry_alert_days", settings.expiryAlertDays)
-            put("overdue_debt_alert_enabled", settings.overdueDebtAlertEnabled)
-            put("receipt_footer", settings.receiptFooter)
-            put("enable_wholesale_pricing", settings.enableWholesalePricing)
-            put("allow_negative_stock", settings.allowNegativeStock)
+            put("businessId", businessId)
+            put("lowStockAlertEnabled", settings.lowStockAlertEnabled)
+            put("expiryAlertDays", settings.expiryAlertDays)
+            put("overdueDebtAlertEnabled", settings.overdueDebtAlertEnabled)
+            put("receiptFooter", settings.receiptFooter)
+            put("enableWholesalePricing", settings.enableWholesalePricing)
+            put("allowNegativeStock", settings.allowNegativeStock)
         }.toString()
 
         val auditLog = AuditLogEntity(
@@ -515,46 +418,41 @@ class AuthBusinessRepository(
             debtDao.insertExpenseCategories(defaultExpenseCats)
             govDao.insertAuditLog(auditLog)
 
-            enqueue(businessId, "businesses", businessId, "UPSERT", syncPayload)
+            enqueue(businessId, "businesses", businessId, "UPSERT", businessPayload)
             enqueue(businessId, "branches", mainBranch.id, "UPSERT", branchPayload)
             enqueue(businessId, "business_settings", settings.id, "UPSERT", settingsPayload)
             enqueue(businessId, "business_members", ownerMember.id, "UPSERT", buildJsonObject {
-                put("id", ownerMember.id)
-                put("business_id", businessId)
-                put("user_id", ownerUserId)
-                put("staff_name", ownerMember.staffName)
-                put("staff_email", ownerMember.staffEmail)
-                put("staff_phone", ownerMember.staffPhone)
-                put("role_code", ownerMember.roleCode)
-                put("branch_id", branchId)
-                put("is_active", ownerMember.isActive)
+                put("businessId", businessId)
+                put("userId", ownerUserId)
+                put("staffName", ownerMember.staffName)
+                put("staffEmail", ownerMember.staffEmail)
+                put("staffPhone", ownerMember.staffPhone)
+                put("roleCode", ownerMember.roleCode)
+                put("branchId", branchId)
+                put("active", ownerMember.isActive)
             }.toString())
             defaultCategories.forEach { cat ->
                 enqueue(businessId, "categories", cat.id, "UPSERT", buildJsonObject {
-                    put("id", cat.id)
-                    put("business_id", businessId)
+                    put("businessId", businessId)
                     put("name", cat.name)
                     put("description", cat.description)
                 }.toString())
             }
             defaultExpenseCats.forEach { expCat ->
                 enqueue(businessId, "expense_categories", expCat.id, "UPSERT", buildJsonObject {
-                    put("id", expCat.id)
-                    put("business_id", businessId)
+                    put("businessId", businessId)
                     put("name", expCat.name)
-                    put("icon_key", expCat.iconKey)
+                    put("iconKey", expCat.iconKey)
                 }.toString())
             }
             enqueue(businessId, "audit_logs", auditLog.id, "UPSERT", buildJsonObject {
-                put("id", auditLog.id)
-                put("business_id", businessId)
-                put("actor_name", auditLog.actorName)
-                put("actor_role", auditLog.actorRole)
+                put("businessId", businessId)
+                put("actorName", auditLog.actorName)
+                put("actorRole", auditLog.actorRole)
                 put("action", auditLog.action)
-                put("entity_type", auditLog.entityType)
-                put("entity_id", auditLog.entityId)
+                put("entityType", auditLog.entityType)
+                put("entityId", auditLog.entityId)
                 put("details", auditLog.details)
-                put("created_at", SupabaseSyncClient.isoTimestamp(auditLog.createdAt))
             }.toString())
         }
 
@@ -578,43 +476,41 @@ class AuthBusinessRepository(
         db.withTransaction {
             authDao.updateBusiness(updatedBiz)
             authDao.insertBusinessSettings(updatedSet)
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = updatedBiz.id,
-                    tableName = "businesses",
-                    recordId = updatedBiz.id,
-                    operation = "UPSERT",
-                    payloadJson = buildJsonObject {
-                        put("id", updatedBiz.id)
-                        put("owner_user_id", updatedBiz.ownerUserId)
-                        put("name", updatedBiz.name)
-                        put("category", updatedBiz.category)
-                        put("owner_name", updatedBiz.ownerName.ifBlank { "Owner" })
-                        put("currency_code", updatedBiz.currencyCode)
-                        put("tax_rate_percent", updatedBiz.taxRatePercent)
-                        put("tax_enabled", updatedBiz.taxEnabled)
-                    }.toString()
-                )
+            enqueue(
+                businessId = updatedBiz.id,
+                tableName = "businesses",
+                recordId = updatedBiz.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("ownerUserId", updatedBiz.ownerUserId)
+                    put("name", updatedBiz.name)
+                    put("category", updatedBiz.category)
+                    if (!updatedBiz.logoUri.isNullOrBlank()) put("logoUri", updatedBiz.logoUri)
+                    put("ownerName", updatedBiz.ownerName.ifBlank { "Owner" })
+                    put("phone", updatedBiz.phone)
+                    put("email", updatedBiz.email)
+                    put("address", updatedBiz.address)
+                    put("country", updatedBiz.country)
+                    put("currencyCode", updatedBiz.currencyCode)
+                    put("openingDate", updatedBiz.openingDate)
+                    put("taxRatePercent", updatedBiz.taxRatePercent)
+                    put("taxEnabled", updatedBiz.taxEnabled)
+                }.toString()
             )
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = updatedBiz.id,
-                    tableName = "business_settings",
-                    recordId = updatedSet.id,
-                    operation = "UPSERT",
-                    payloadJson = buildJsonObject {
-                        put("id", updatedSet.id)
-                        put("business_id", updatedSet.businessId)
-                        put("low_stock_alert_enabled", updatedSet.lowStockAlertEnabled)
-                        put("expiry_alert_days", updatedSet.expiryAlertDays)
-                        put("overdue_debt_alert_enabled", updatedSet.overdueDebtAlertEnabled)
-                        put("receipt_footer", updatedSet.receiptFooter)
-                        put("enable_wholesale_pricing", updatedSet.enableWholesalePricing)
-                        put("allow_negative_stock", updatedSet.allowNegativeStock)
-                    }.toString()
-                )
+            enqueue(
+                businessId = updatedBiz.id,
+                tableName = "business_settings",
+                recordId = updatedSet.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", updatedSet.businessId)
+                    put("lowStockAlertEnabled", updatedSet.lowStockAlertEnabled)
+                    put("expiryAlertDays", updatedSet.expiryAlertDays)
+                    put("overdueDebtAlertEnabled", updatedSet.overdueDebtAlertEnabled)
+                    put("receiptFooter", updatedSet.receiptFooter)
+                    put("enableWholesalePricing", updatedSet.enableWholesalePricing)
+                    put("allowNegativeStock", updatedSet.allowNegativeStock)
+                }.toString()
             )
         }
         onScheduleSync()
@@ -638,12 +534,11 @@ class AuthBusinessRepository(
                 recordId = branch.id,
                 operation = "UPSERT",
                 payloadJson = buildJsonObject {
-                    put("id", branch.id)
-                    put("business_id", businessId)
+                    put("businessId", businessId)
                     put("name", branch.name)
                     put("address", branch.address)
                     put("phone", branch.phone)
-                    put("is_default", branch.isDefault)
+                    put("defaultBranch", branch.isDefault)
                 }.toString()
             )
         }
@@ -689,14 +584,13 @@ class AuthBusinessRepository(
                 recordId = member.id,
                 operation = "UPSERT",
                 payloadJson = buildJsonObject {
-                    put("id", member.id)
-                    put("business_id", businessId)
-                    put("staff_name", member.staffName)
-                    put("staff_email", member.staffEmail)
-                    put("staff_phone", member.staffPhone)
-                    put("role_code", member.roleCode)
-                    if (branchId != null) put("branch_id", branchId)
-                    put("is_active", member.isActive)
+                    put("businessId", businessId)
+                    put("staffName", member.staffName)
+                    put("staffEmail", member.staffEmail)
+                    put("staffPhone", member.staffPhone)
+                    put("roleCode", member.roleCode)
+                    if (!branchId.isNullOrBlank()) put("branchId", branchId)
+                    put("active", member.isActive)
                 }.toString()
             )
             enqueue(
@@ -705,15 +599,13 @@ class AuthBusinessRepository(
                 recordId = audit.id,
                 operation = "UPSERT",
                 payloadJson = buildJsonObject {
-                    put("id", audit.id)
-                    put("business_id", businessId)
-                    put("actor_name", audit.actorName)
-                    put("actor_role", audit.actorRole)
+                    put("businessId", businessId)
+                    put("actorName", audit.actorName)
+                    put("actorRole", audit.actorRole)
                     put("action", audit.action)
-                    put("entity_type", audit.entityType)
-                    put("entity_id", audit.entityId)
+                    put("entityType", audit.entityType)
+                    put("entityId", audit.entityId)
                     put("details", audit.details)
-                    put("created_at", SupabaseSyncClient.isoTimestamp(audit.createdAt))
                 }.toString()
             )
         }
@@ -731,7 +623,7 @@ class AuthBusinessRepository(
         reference: String
     ): SubscriptionPaymentEntity {
         val existingSub = govDao.getSubscriptionForUser(userId)
-        val subId = existingSub?.id ?: SecurityUtils.newUuid()
+        val subId = existingSub?.id ?: userId
         val now = System.currentTimeMillis()
         val durationDays = if (billingCycle == "ANNUAL") 365L else 30L
         val payment = SubscriptionPaymentEntity(
@@ -748,8 +640,6 @@ class AuthBusinessRepository(
         )
         db.withTransaction {
             govDao.insertSubscriptionPayment(payment)
-            // Keep verification honest: status remains PENDING_WEBHOOK until backend webhook confirms,
-            // or user enters verified server confirmation in test/preview mode.
             if (existingSub == null) {
                 govDao.insertSubscription(
                     SubscriptionEntity(
@@ -763,13 +653,29 @@ class AuthBusinessRepository(
                     )
                 )
             }
+            enqueue(
+                businessId = businessId ?: userId,
+                tableName = "subscription_payments",
+                recordId = payment.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("userId", userId)
+                    put("subscriptionId", subId)
+                    put("planCode", planCode)
+                    put("billingCycle", billingCycle)
+                    put("amountMinor", amountMinor)
+                    put("provider", provider)
+                    put("reference", reference)
+                    put("verificationStatus", "PENDING_WEBHOOK")
+                }.toString()
+            )
             if (businessId != null) {
                 val notif = NotificationEntity(
                     id = SecurityUtils.newUuid(),
                     businessId = businessId,
                     type = "SUBSCRIPTION",
                     title = "Payment Reference Created",
-                    message = "Reference $reference submitted for $planCode ($billingCycle). Awaiting Paystack webhook verification.",
+                    message = "Reference $reference submitted for $planCode ($billingCycle). Awaiting admin/webhook verification.",
                     referenceId = reference
                 )
                 govDao.insertNotification(notif)
@@ -779,30 +685,13 @@ class AuthBusinessRepository(
                     recordId = notif.id,
                     operation = "UPSERT",
                     payloadJson = buildJsonObject {
-                        put("id", notif.id)
-                        put("business_id", businessId)
+                        put("businessId", businessId)
                         put("type", notif.type)
                         put("title", notif.title)
                         put("message", notif.message)
-                        put("is_read", notif.isRead)
-                        put("created_at", SupabaseSyncClient.isoTimestamp(notif.createdAt))
+                        put("referenceId", reference)
+                        put("read", notif.isRead)
                     }.toString()
-                )
-            }
-        }
-        val token = prefs.preferencesFlow.first().supabaseAccessToken
-        if (!token.isNullOrBlank() && syncClient.isConfigured()) {
-            runCatching {
-                syncClient.upsertSubscriptionPaymentPending(
-                    paymentId = payment.id,
-                    userId = userId,
-                    subscriptionId = subId,
-                    planCode = planCode,
-                    billingCycle = billingCycle,
-                    amountMinor = amountMinor,
-                    provider = provider,
-                    reference = reference,
-                    accessToken = token
                 )
             }
         }
@@ -810,7 +699,11 @@ class AuthBusinessRepository(
         return payment
     }
 
-    suspend fun confirmServerVerifiedSubscription(
+    suspend fun refreshCloudBillingStatus(userId: String): Result<Int> {
+        return firestoreSync?.pullAllForUser(userId) ?: Result.success(0)
+    }
+
+    suspend fun activateSubscriptionLocalForTesting(
         userId: String,
         businessId: String?,
         reference: String,
@@ -821,7 +714,7 @@ class AuthBusinessRepository(
     ) {
         val now = System.currentTimeMillis()
         val durationMs = (if (billingCycle == "ANNUAL") 365L else 30L) * 24L * 60L * 60L * 1000L
-        val subId = govDao.getSubscriptionForUser(userId)?.id ?: SecurityUtils.newUuid()
+        val subId = govDao.getSubscriptionForUser(userId)?.id ?: userId
         db.withTransaction {
             govDao.insertSubscription(
                 SubscriptionEntity(
@@ -863,6 +756,25 @@ class AuthBusinessRepository(
                 )
             }
         }
+    }
+
+    suspend fun submitSupportTicket(
+        userId: String,
+        businessId: String?,
+        userEmail: String,
+        subject: String,
+        message: String,
+        priority: String
+    ): Result<Unit> {
+        return firestoreSync?.submitSupportTicket(userId, businessId, userEmail, subject, message, priority)
+            ?: Result.failure(IllegalStateException("Cloud service unavailable offline"))
+    }
+
+    fun observeCloudAccountState(
+        userId: String,
+        activeBusinessIdProvider: () -> String?
+    ): Flow<AccountCloudState> {
+        return firestoreSync?.observeAccountAndBilling(userId, activeBusinessIdProvider) ?: emptyFlow()
     }
 
     fun observeUser(userId: String): Flow<UserEntity?> = authDao.observeUserById(userId)

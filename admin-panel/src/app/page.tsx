@@ -20,7 +20,7 @@ export default function HomePage() {
       setHealth(res);
     } catch {
       setHealth({
-        supabaseConfigured: false,
+        firebaseConfigured: false,
         schemaReady: false,
         bootstrapNeeded: false,
         message: "Unable to reach the admin backend API."

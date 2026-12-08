@@ -1,20 +1,36 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function GET(req: Request) {
   const guard = await requireAdminSession(req, "announcements:read");
   if (!guard.ok) return guard.response;
 
-  const { data, error } = await guard.supabase
-    .from("admin_announcements")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(100);
+  const snap = await guard.db.collection("admin_announcements").limit(100).get();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const items = snap.docs
+    .map((doc) => {
+      const a = doc.data() as Record<string, unknown>;
+      return {
+        id: doc.id,
+        title: String(a.title ?? ""),
+        message: String(a.body ?? a.message ?? ""),
+        target_audience: String(a.targetAudience ?? a.targetPlan ?? "ALL_USERS"),
+        channel: String(a.channel ?? "IN_APP"),
+        severity: String(a.severity ?? "INFO"),
+        is_active: a.isActive !== false && a.is_active !== false,
+        sent_count: Number(a.sentCount ?? a.sent_count ?? 0),
+        created_at: toIso(a.createdAt ?? a.created_at),
+        _sortMs: toEpochMs(a.createdAt ?? a.created_at, 0)
+      };
+    })
+    .sort((a, b) => b._sortMs - a._sortMs)
+    .map(({ _sortMs: _ignored, ...rest }) => rest);
+
   return NextResponse.json({
-    items: data ?? [],
-    fcmConfigured: Boolean((process.env.FCM_SERVER_KEY ?? "").trim())
+    items,
+    fcmConfigured: Boolean(guard.messaging)
   });
 }
 
@@ -40,8 +56,7 @@ export async function POST(req: Request) {
   }
 
   let fcmDispatched = false;
-  const fcmKey = (process.env.FCM_SERVER_KEY ?? "").trim();
-  if ((channel === "PUSH_FCM" || channel === "ALL") && fcmKey) {
+  if ((channel === "PUSH_FCM" || channel === "ALL") && guard.messaging) {
     try {
       const topic =
         targetAudience === "PAID_PLANS"
@@ -49,51 +64,59 @@ export async function POST(req: Request) {
           : targetAudience === "FREE_PLAN"
             ? "ibkhabudget_free"
             : "ibkhabudget_all";
-      const pushRes = await fetch("https://fcm.googleapis.com/fcm/send", {
-        method: "POST",
-        headers: {
-          Authorization: `key=${fcmKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          to: `/topics/${topic}`,
-          notification: { title, body: message },
-          data: { targetAudience, severity }
-        })
+      await guard.messaging.send({
+        topic,
+        notification: { title, body: message },
+        data: { targetAudience, severity }
       });
-      fcmDispatched = pushRes.ok;
+      fcmDispatched = true;
     } catch {
       fcmDispatched = false;
     }
   }
 
-  const { data: created, error } = await guard.supabase
-    .from("admin_announcements")
-    .insert({
+  const docRef = guard.db.collection("admin_announcements").doc();
+  const nowIso = new Date().toISOString();
+  await docRef.set({
+    title,
+    body: message,
+    message,
+    targetPlan: targetAudience,
+    targetAudience,
+    channel,
+    severity,
+    deliveryStatus: "ACTIVE",
+    isActive: true,
+    sentCount: fcmDispatched ? 1 : 0,
+    createdByAdminId: guard.admin.id,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+
+  await writeAdminAuditLog({
+    db: guard.db,
+    admin: guard.admin,
+    action: "ANNOUNCEMENT_PUBLISHED",
+    resourceType: "ANNOUNCEMENT",
+    resourceId: docRef.id,
+    req,
+    metadata: { targetAudience, channel, fcmDispatched }
+  });
+
+  return NextResponse.json({
+    item: {
+      id: docRef.id,
       title,
       message,
       target_audience: targetAudience,
       channel,
       severity,
       is_active: true,
-      sent_count: fcmDispatched ? 1 : 0
-    })
-    .select("*")
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  await writeAdminAuditLog({
-    supabase: guard.supabase,
-    admin: guard.admin,
-    action: "ANNOUNCEMENT_PUBLISHED",
-    resourceType: "ANNOUNCEMENT",
-    resourceId: created.id,
-    req,
-    metadata: { targetAudience, channel, fcmDispatched }
+      sent_count: fcmDispatched ? 1 : 0,
+      created_at: nowIso
+    },
+    fcmDispatched
   });
-
-  return NextResponse.json({ item: created, fcmDispatched });
 }
 
 export async function PATCH(req: Request) {
@@ -111,12 +134,12 @@ export async function PATCH(req: Request) {
   const isActive = Boolean(body.isActive);
   if (!id) return NextResponse.json({ error: "id is required." }, { status: 400 });
 
-  const { error } = await guard.supabase
-    .from("admin_announcements")
-    .update({ is_active: isActive })
-    .eq("id", id);
+  await guard.db.collection("admin_announcements").doc(id).update({
+    isActive,
+    deliveryStatus: isActive ? "ACTIVE" : "PAUSED",
+    updatedAt: FieldValue.serverTimestamp()
+  });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ ok: true });
 }
 
@@ -128,11 +151,10 @@ export async function DELETE(req: Request) {
   const id = (url.searchParams.get("id") ?? "").trim();
   if (!id) return NextResponse.json({ error: "id query parameter is required." }, { status: 400 });
 
-  const { error } = await guard.supabase.from("admin_announcements").delete().eq("id", id);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await guard.db.collection("admin_announcements").doc(id).delete();
 
   await writeAdminAuditLog({
-    supabase: guard.supabase,
+    db: guard.db,
     admin: guard.admin,
     action: "ANNOUNCEMENT_DELETED",
     resourceType: "ANNOUNCEMENT",

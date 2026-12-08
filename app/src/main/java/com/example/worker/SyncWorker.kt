@@ -20,8 +20,11 @@ import com.example.core.security.SecurityUtils
 import com.example.data.local.IbKhaDatabase
 import com.example.data.local.UserPreferencesStore
 import com.example.data.local.entity.NotificationEntity
-import com.example.data.remote.SupabaseSyncClient
+import com.example.data.remote.FirestoreSyncService
 import com.example.data.remote.SyncOutcome
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -33,7 +36,7 @@ class SyncWorker(
     override suspend fun doWork(): Result {
         val outcome = runSyncPass(applicationContext)
         return when (outcome) {
-            is SyncOutcome.Success, SyncOutcome.NotConfiguredOfflineMode -> Result.success()
+            is SyncOutcome.Success, SyncOutcome.NotAuthenticatedOfflineMode -> Result.success()
             is SyncOutcome.Failure -> if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
@@ -78,15 +81,21 @@ class SyncWorker(
         }
 
         suspend fun runSyncPass(context: Context): SyncOutcome {
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                ?: return SyncOutcome.NotAuthenticatedOfflineMode
+
+            val uid = firebaseUser.uid
             val db = IbKhaDatabase.getInstance(context)
             val prefsStore = UserPreferencesStore(context)
             val prefs = prefsStore.preferencesFlow.first()
             val govDao = db.governanceSyncDao()
-            val syncClient = SupabaseSyncClient()
+            val firestore = FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+            val syncService = FirestoreSyncService(db, firestore)
 
-            if (!syncClient.isConfigured()) {
-                return SyncOutcome.NotConfiguredOfflineMode
-            }
+            syncService.syncUserProfileAndEnsureFreeSub(firebaseUser)
+                .onSuccess { suspended -> prefsStore.setAccountSuspended(suspended) }
 
             val pending = govDao.getPendingSyncItems()
             var syncedCount = 0
@@ -94,19 +103,7 @@ class SyncWorker(
 
             for (item in pending) {
                 govDao.updateSyncItem(item.copy(status = "IN_PROGRESS", updatedAt = System.currentTimeMillis()))
-                val result = if (item.operation == "DELETE") {
-                    syncClient.deleteRecord(
-                        tableName = item.tableName,
-                        recordId = item.recordId,
-                        accessToken = prefs.supabaseAccessToken
-                    )
-                } else {
-                    syncClient.upsertRecord(
-                        tableName = item.tableName,
-                        payloadJson = item.payloadJson,
-                        accessToken = prefs.supabaseAccessToken
-                    )
-                }
+                val result = syncService.pushSyncQueueItem(item, uid)
                 if (result.isSuccess) {
                     govDao.updateSyncItem(
                         item.copy(
@@ -117,7 +114,7 @@ class SyncWorker(
                     )
                     syncedCount++
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Sync error"
+                    val err = result.exceptionOrNull()?.message ?: "Firestore sync error"
                     lastError = err
                     govDao.updateSyncItem(
                         item.copy(
@@ -132,13 +129,7 @@ class SyncWorker(
 
             val now = System.currentTimeMillis()
             if (lastError == null) {
-                val uid = prefs.currentUserId
-                val token = prefs.supabaseAccessToken
-                if (!uid.isNullOrBlank() && !token.isNullOrBlank()) {
-                    runCatching {
-                        com.example.data.remote.SupabaseCloudRestore(db, syncClient).pullAllForUser(uid, token)
-                    }
-                }
+                runCatching { syncService.pullAllForUser(uid) }
                 prefsStore.setLastSyncedAt(now)
                 govDao.pruneSyncedItems(now - 7L * 24 * 60 * 60 * 1000)
                 if (syncedCount > 0 && prefs.activeBusinessId != null) {
@@ -148,7 +139,7 @@ class SyncWorker(
                             businessId = prefs.activeBusinessId,
                             type = "SYNC_OK",
                             title = "Cloud Sync Complete",
-                            message = "$syncedCount offline record(s) synchronized safely."
+                            message = "$syncedCount offline record(s) synchronized to Firebase."
                         )
                     )
                     if (prefs.notifySyncStatus) {

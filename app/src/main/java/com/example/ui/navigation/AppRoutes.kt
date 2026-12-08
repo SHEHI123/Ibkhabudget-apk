@@ -3,11 +3,6 @@ package com.example.ui.navigation
 import kotlinx.serialization.Serializable
 
 sealed interface AppRoute {
-    @Serializable data object Splash : AppRoute
-    @Serializable data object Onboarding : AppRoute
-    @Serializable data object Login : AppRoute
-    @Serializable data object Register : AppRoute
-    @Serializable data object PasswordRecovery : AppRoute
     @Serializable data object PinLock : AppRoute
     @Serializable data object BusinessRegister : AppRoute
     @Serializable data object BusinessSelect : AppRoute

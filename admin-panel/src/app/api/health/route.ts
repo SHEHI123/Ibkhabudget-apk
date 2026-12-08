@@ -1,46 +1,43 @@
 import { NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { ensureCoreSeedData, getFirebaseAdmin } from "@/lib/firebase-admin";
 
 export async function GET() {
-  const conn = getSupabaseAdmin();
-  if (!conn.configured || !conn.client) {
+  const conn = getFirebaseAdmin();
+  if (!conn.configured || !conn.db) {
     return NextResponse.json({
-      supabaseConfigured: false,
+      firebaseConfigured: false,
       schemaReady: false,
       bootstrapNeeded: false,
       passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
-      message: "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in server environment variables."
+      message:
+        conn.configError ??
+        "Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in server environment variables."
     });
   }
 
   try {
-    const { count, error } = await conn.client
-      .from("admin_users")
-      .select("id", { count: "exact", head: true })
-      .eq("role_code", "SUPER_ADMIN");
-
-    if (error) {
-      return NextResponse.json({
-        supabaseConfigured: true,
-        schemaReady: false,
-        bootstrapNeeded: false,
-        passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
-        message: `Connected to Supabase, but admin schema is not migrated yet: ${error.message}`
-      });
-    }
+    await ensureCoreSeedData(conn.db);
+    const superAdmins = await conn.db
+      .collection("admin_users")
+      .where("roleCode", "==", "SUPER_ADMIN")
+      .limit(1)
+      .get();
 
     return NextResponse.json({
-      supabaseConfigured: true,
+      firebaseConfigured: true,
       schemaReady: true,
-      bootstrapNeeded: (count ?? 0) === 0,
-      passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim())
+      bootstrapNeeded: superAdmins.empty,
+      passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
+      projectId: conn.projectId,
+      databaseId: conn.databaseId
     });
   } catch (err) {
     return NextResponse.json({
-      supabaseConfigured: true,
+      firebaseConfigured: true,
       schemaReady: false,
       bootstrapNeeded: false,
-      message: err instanceof Error ? err.message : "Database health check failed"
+      passcodeRequired: Boolean((process.env.ADMIN_BOOTSTRAP_PASSCODE ?? "").trim()),
+      message: err instanceof Error ? err.message : "Cloud Firestore health check failed"
     });
   }
 }

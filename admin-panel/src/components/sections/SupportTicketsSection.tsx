@@ -289,6 +289,7 @@ export function SupportTicketsSection({ token, admin }: { token: string; admin: 
                         className="rounded-lg border border-[#CBD8D1] bg-white px-2.5 py-1.5 text-xs font-semibold"
                       >
                         <option value="LOW">LOW</option>
+                        <option value="NORMAL">NORMAL</option>
                         <option value="MEDIUM">MEDIUM</option>
                         <option value="HIGH">HIGH</option>
                         <option value="URGENT">URGENT</option>
@@ -440,6 +441,7 @@ export function SupportTicketsSection({ token, admin }: { token: string; admin: 
                     className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3 py-2"
                   >
                     <option value="LOW">LOW</option>
+                    <option value="NORMAL">NORMAL</option>
                     <option value="MEDIUM">MEDIUM</option>
                     <option value="HIGH">HIGH</option>
                     <option value="URGENT">URGENT</option>

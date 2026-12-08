@@ -1,3 +1,4 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import {
   requireAdminSession,
@@ -22,40 +23,38 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Enter the 6-digit authenticator code." }, { status: 400 });
   }
 
-  const { data: row, error } = await guard.supabase
-    .from("admin_users")
-    .select("mfa_secret, mfa_enabled")
-    .eq("id", guard.admin.id)
-    .single();
+  const adminRef = guard.db.collection("admin_users").doc(guard.admin.id);
+  const snap = await adminRef.get();
+  const row = snap.data() as Record<string, unknown> | undefined;
+  const mfaSecret = String(row?.mfaSecret ?? row?.mfa_secret ?? "");
 
-  if (error || !row?.mfa_secret) {
+  if (!row || !mfaSecret) {
     return NextResponse.json({ error: "MFA enrollment secret not initialized." }, { status: 400 });
   }
 
-  if (!verifyTotpCode(row.mfa_secret, code)) {
-    await guard.supabase.from("system_logs").insert({
+  if (!verifyTotpCode(mfaSecret, code)) {
+    await guard.db.collection("system_logs").add({
       level: "WARN",
       service: "AUTH",
-      message: `Invalid MFA TOTP attempt by ${guard.admin.email}`
+      message: `Invalid MFA TOTP attempt by ${guard.admin.email}`,
+      createdAt: FieldValue.serverTimestamp()
     });
     return NextResponse.json({ error: "Invalid or expired 6-digit MFA code." }, { status: 401 });
   }
 
+  const wasEnabled = Boolean(row.mfaEnabled ?? row.mfa_enabled);
   const nowIso = new Date().toISOString();
-  await guard.supabase
-    .from("admin_users")
-    .update({
-      mfa_enabled: true,
-      mfa_verified_at: nowIso,
-      last_login_at: nowIso,
-      updated_at: nowIso
-    })
-    .eq("id", guard.admin.id);
+  await adminRef.update({
+    mfaEnabled: true,
+    mfaVerifiedAt: FieldValue.serverTimestamp(),
+    lastLoginAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
 
   await writeAdminAuditLog({
-    supabase: guard.supabase,
+    db: guard.db,
     admin: guard.admin,
-    action: row.mfa_enabled ? "ADMIN_MFA_VERIFIED" : "ADMIN_MFA_ENROLLED_AND_VERIFIED",
+    action: wasEnabled ? "ADMIN_MFA_VERIFIED" : "ADMIN_MFA_ENROLLED_AND_VERIFIED",
     resourceType: "SESSION",
     resourceId: guard.admin.id,
     req

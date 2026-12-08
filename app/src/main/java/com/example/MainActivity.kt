@@ -3,7 +3,6 @@ package com.example
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,19 +15,27 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.core.auth.GoogleAuthHelper
+import com.example.data.local.AppPreferences
 import com.example.ui.components.IbkhaBottomNavBar
 import com.example.ui.components.IbkhaNavigationRail
 import com.example.ui.navigation.AppRoute
@@ -51,12 +58,11 @@ import com.example.ui.screens.DebtPaymentScreen
 import com.example.ui.screens.DigitalReceiptScreen
 import com.example.ui.screens.ExpenseDetailScreen
 import com.example.ui.screens.ExpenseListScreen
+import com.example.ui.screens.GoogleAuthGateScreen
 import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.LanguageSettingsScreen
-import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.OnboardingScreen
-import com.example.ui.screens.PasswordRecoveryScreen
 import com.example.ui.screens.PaymentHistoryScreen
 import com.example.ui.screens.PinLockScreen
 import com.example.ui.screens.PosScreen
@@ -66,7 +72,6 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfitLossScreen
 import com.example.ui.screens.PurchaseDetailScreen
 import com.example.ui.screens.PurchasesScreen
-import com.example.ui.screens.RegisterScreen
 import com.example.ui.screens.ReportsHubScreen
 import com.example.ui.screens.SaleDetailScreen
 import com.example.ui.screens.SalesHistoryScreen
@@ -79,45 +84,140 @@ import com.example.ui.screens.SubscriptionCheckoutScreen
 import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.SupplierDetailScreen
 import com.example.ui.screens.SupplierListScreen
+import com.example.ui.screens.SuspendedAccountScreen
 import com.example.ui.screens.UserProfileEditScreen
 import com.example.ui.theme.IbkhabudgetTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    private val viewModel: MainViewModel by viewModels {
-        MainViewModel.Factory(application)
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         runCatching { com.example.worker.SyncWorker.schedulePeriodicSync(applicationContext) }
+        val app = application as IbKhaBudgetApp
         setContent {
-            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val prefs by app.container.preferencesStore.preferencesFlow
+                .collectAsStateWithLifecycle(initialValue = AppPreferences())
             val darkTheme = when (prefs.darkMode) {
                 "DARK" -> true
                 "LIGHT" -> false
                 else -> isSystemInDarkTheme()
             }
+            val context = LocalContext.current
+            val rootScope = rememberCoroutineScope()
+
+            var firebaseUser by remember { mutableStateOf<FirebaseUser?>(null) }
+            var authReady by remember { mutableStateOf(false) }
+            var isAutoSigningIn by remember { mutableStateOf(false) }
+
+            DisposableEffect(Unit) {
+                runCatching {
+                    if (FirebaseApp.getApps(context).isEmpty()) {
+                        FirebaseApp.initializeApp(context)
+                    }
+                }
+                val auth = runCatching { Firebase.auth }.getOrNull()
+                if (auth == null) {
+                    authReady = true
+                    onDispose {}
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { fa ->
+                        firebaseUser = fa.currentUser
+                        authReady = true
+                    }
+                    auth.addAuthStateListener(listener)
+                    onDispose { auth.removeAuthStateListener(listener) }
+                }
+            }
+
+            LaunchedEffect(authReady, prefs.onboardingCompleted, firebaseUser?.uid) {
+                if (authReady && prefs.onboardingCompleted && firebaseUser == null) {
+                    isAutoSigningIn = true
+                    GoogleAuthHelper.attemptAutoSignIn(context)
+                    isAutoSigningIn = false
+                }
+            }
+
             IbkhabudgetTheme(darkTheme = darkTheme) {
-                IbKhaBudgetRoot(viewModel = viewModel)
+                when {
+                    !authReady -> SplashScreen(onFinished = {})
+                    firebaseUser == null -> {
+                        if (!prefs.onboardingCompleted) {
+                            OnboardingScreen(
+                                onComplete = {
+                                    rootScope.launch {
+                                        app.container.preferencesStore.setOnboardingCompleted(true)
+                                    }
+                                }
+                            )
+                        } else {
+                            GoogleAuthGateScreen(
+                                isAutoSigningIn = isAutoSigningIn,
+                                onSignedIn = { user -> firebaseUser = user }
+                            )
+                        }
+                    }
+                    else -> {
+                        val activeUser = firebaseUser!!
+                        key(activeUser.uid) {
+                            val viewModel: MainViewModel = viewModel(
+                                key = activeUser.uid,
+                                factory = MainViewModel.Factory(application, activeUser.uid)
+                            )
+                            val userPrefs by viewModel.preferences.collectAsStateWithLifecycle()
+                            val initialCloudReady by viewModel.initialCloudReady.collectAsStateWithLifecycle()
+                            val pinUnlocked by viewModel.pinUnlocked.collectAsStateWithLifecycle()
+                            val businesses by viewModel.userBusinesses.collectAsStateWithLifecycle()
+
+                            when {
+                                userPrefs.accountSuspended -> {
+                                    SuspendedAccountScreen(
+                                        email = activeUser.email.orEmpty(),
+                                        onSignOut = { viewModel.logout(context) }
+                                    )
+                                }
+                                !initialCloudReady -> {
+                                    SplashScreen(onFinished = {})
+                                }
+                                else -> {
+                                    val startDest: AppRoute = when {
+                                        userPrefs.pinLockEnabled && !pinUnlocked -> AppRoute.PinLock
+                                        userPrefs.activeBusinessId == null && businesses.isEmpty() -> AppRoute.BusinessRegister
+                                        else -> AppRoute.Dashboard
+                                    }
+                                    IbKhaBudgetRoot(
+                                        viewModel = viewModel,
+                                        startDestination = startDest
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
+private fun IbKhaBudgetRoot(
+    viewModel: MainViewModel,
+    startDestination: AppRoute
+) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val pinUnlocked by viewModel.pinUnlocked.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val businesses by viewModel.userBusinesses.collectAsStateWithLifecycle()
     val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
@@ -128,6 +228,12 @@ private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
     val sales by viewModel.sales.collectAsStateWithLifecycle()
     val expenses by viewModel.expenses.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(businesses, prefs.activeBusinessId) {
+        if (prefs.activeBusinessId == null && businesses.isNotEmpty()) {
+            viewModel.authRepo.switchBusiness(businesses.first().id)
+        }
+    }
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage
@@ -175,77 +281,20 @@ private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
 
                 NavHost(
                     navController = navController,
-                    startDestination = AppRoute.Splash,
+                    startDestination = startDestination,
                     modifier = Modifier.weight(1f).fillMaxSize()
                 ) {
-                    composable<AppRoute.Splash> {
-                        SplashScreen(
-                            onFinished = {
-                                val next: AppRoute = when {
-                                    !prefs.onboardingCompleted -> AppRoute.Onboarding
-                                    prefs.currentUserId == null -> AppRoute.Login
-                                    prefs.pinLockEnabled && !pinUnlocked -> AppRoute.PinLock
-                                    prefs.activeBusinessId == null -> AppRoute.BusinessRegister
-                                    else -> AppRoute.Dashboard
-                                }
-                                navController.navigate(next) {
-                                    popUpTo<AppRoute.Splash> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-
-                    composable<AppRoute.Onboarding> {
-                        OnboardingScreen(
-                            onComplete = {
-                                viewModel.setOnboardingDone()
-                                navController.navigate(AppRoute.Login) {
-                                    popUpTo<AppRoute.Onboarding> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-
-                    composable<AppRoute.Login> {
-                        LoginScreen(
-                            viewModel = viewModel,
-                            onLoginSuccess = { hasBusiness ->
-                                val dest = if (hasBusiness) AppRoute.Dashboard else AppRoute.BusinessRegister
-                                navController.navigate(dest) {
-                                    popUpTo<AppRoute.Login> { inclusive = true }
-                                }
-                            },
-                            onNavigateRegister = { navController.navigate(AppRoute.Register) },
-                            onNavigateRecovery = { navController.navigate(AppRoute.PasswordRecovery) }
-                        )
-                    }
-
-                    composable<AppRoute.Register> {
-                        RegisterScreen(
-                            viewModel = viewModel,
-                            onRegistered = {
-                                navController.navigate(AppRoute.BusinessRegister) {
-                                    popUpTo<AppRoute.Login> { inclusive = true }
-                                }
-                            },
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable<AppRoute.PasswordRecovery> {
-                        PasswordRecoveryScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
-
                     composable<AppRoute.PinLock> {
                         PinLockScreen(
                             viewModel = viewModel,
-                            userId = prefs.currentUserId ?: "",
+                            userId = viewModel.userId,
                             biometricEnabled = prefs.biometricLockEnabled,
                             onUnlocked = {
-                                val dest = if (prefs.activeBusinessId != null) AppRoute.Dashboard else AppRoute.BusinessRegister
+                                val dest = if (prefs.activeBusinessId != null || businesses.isNotEmpty()) {
+                                    AppRoute.Dashboard
+                                } else {
+                                    AppRoute.BusinessRegister
+                                }
                                 navController.navigate(dest) {
                                     popUpTo<AppRoute.PinLock> { inclusive = true }
                                 }
@@ -256,7 +305,7 @@ private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
                     composable<AppRoute.BusinessRegister> {
                         BusinessRegisterScreen(
                             viewModel = viewModel,
-                            userId = prefs.currentUserId ?: currentUser?.id ?: "",
+                            userId = viewModel.userId,
                             defaultOwnerName = currentUser?.fullName ?: "",
                             defaultEmail = currentUser?.email ?: "",
                             defaultPhone = currentUser?.phone ?: "",
@@ -324,12 +373,7 @@ private fun IbKhaBudgetRoot(viewModel: MainViewModel) {
                     composable<AppRoute.Profile> {
                         ProfileScreen(
                             viewModel = viewModel,
-                            onNavigate = { navController.navigate(it) },
-                            onLoggedOut = {
-                                navController.navigate(AppRoute.Login) {
-                                    popUpTo(0) { inclusive = true }
-                                }
-                            }
+                            onNavigate = { navController.navigate(it) }
                         )
                     }
 

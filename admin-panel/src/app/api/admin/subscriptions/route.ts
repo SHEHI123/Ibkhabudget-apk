@@ -1,50 +1,71 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { ensureCoreSeedData, toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function GET(req: Request) {
   const guard = await requireAdminSession(req, "subscriptions:read");
   if (!guard.ok) return guard.response;
 
+  await ensureCoreSeedData(guard.db);
+
   const url = new URL(req.url);
   const statusFilter = (url.searchParams.get("status") ?? "ALL").toUpperCase();
 
-  const [plansRes, subsRes] = await Promise.all([
-    guard.supabase
-      .from("subscription_plans")
-      .select("*")
-      .order("monthly_price_minor", { ascending: true }),
-    (() => {
-      let q = guard.supabase
-        .from("subscriptions")
-        .select("id, user_id, plan_code, billing_cycle, status, started_at, renews_at, grace_ends_at, updated_at")
-        .order("updated_at", { ascending: false })
-        .limit(200);
-      if (statusFilter !== "ALL") q = q.eq("status", statusFilter);
-      return q;
-    })()
+  const [plansSnap, subsSnap, usersSnap] = await Promise.all([
+    guard.db.collection("subscription_plans").get(),
+    guard.db.collection("subscriptions").get(),
+    guard.db.collection("users").get()
   ]);
 
-  if (plansRes.error) return NextResponse.json({ error: plansRes.error.message }, { status: 500 });
-  if (subsRes.error) return NextResponse.json({ error: subsRes.error.message }, { status: 500 });
+  const plans = plansSnap.docs
+    .map((d) => {
+      const p = d.data() as Record<string, unknown>;
+      return {
+        code: String(p.code ?? d.id),
+        name: String(p.name ?? d.id),
+        monthly_price_minor: Number(p.monthlyPriceMinor ?? p.monthly_price_minor ?? 0),
+        annual_price_minor: Number(p.annualPriceMinor ?? p.annual_price_minor ?? 0),
+        max_products: Number(p.maxProducts ?? p.max_products ?? 30),
+        max_businesses: Number(p.maxBusinesses ?? p.max_businesses ?? 1),
+        features_summary: String(p.featuresSummary ?? p.features_summary ?? "")
+      };
+    })
+    .sort((a, b) => a.monthly_price_minor - b.monthly_price_minor);
 
-  const userIds = [...new Set((subsRes.data ?? []).map((s) => s.user_id))];
-  const usersRes =
-    userIds.length > 0
-      ? await guard.supabase
-          .from("users")
-          .select("id, full_name, email")
-          .in("id", userIds)
-      : { data: [] };
+  const userMap = new Map<string, { full_name: string; email: string }>();
+  for (const doc of usersSnap.docs) {
+    const u = doc.data() as Record<string, unknown>;
+    userMap.set(doc.id, {
+      full_name: String(u.fullName ?? u.full_name ?? "User"),
+      email: String(u.email ?? "")
+    });
+  }
 
-  const userMap = new Map((usersRes.data ?? []).map((u) => [u.id, u]));
-  const subscriptions = (subsRes.data ?? []).map((s) => ({
-    ...s,
-    user: userMap.get(s.user_id) ?? null
-  }));
+  let subscriptions = subsSnap.docs
+    .map((doc) => {
+      const s = doc.data() as Record<string, unknown>;
+      const userId = String(s.userId ?? s.user_id ?? doc.id);
+      return {
+        id: doc.id,
+        user_id: userId,
+        plan_code: String(s.planCode ?? s.plan_code ?? "FREE"),
+        billing_cycle: String(s.billingCycle ?? s.billing_cycle ?? "MONTHLY"),
+        status: String(s.status ?? "ACTIVE"),
+        renews_at: toIso(s.renewsAt ?? s.renews_at),
+        user: userMap.get(userId) ?? null,
+        _sortMs: toEpochMs(s.updatedAt ?? s.updated_at, 0)
+      };
+    })
+    .sort((a, b) => b._sortMs - a._sortMs);
+
+  if (statusFilter !== "ALL") {
+    subscriptions = subscriptions.filter((s) => s.status === statusFilter);
+  }
 
   return NextResponse.json({
-    plans: plansRes.data ?? [],
-    subscriptions
+    plans,
+    subscriptions: subscriptions.slice(0, 200).map(({ _sortMs: _ignored, ...rest }) => rest)
   });
 }
 
@@ -73,21 +94,24 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Valid plan code and prices are required." }, { status: 400 });
     }
 
-    const { error } = await guard.supabase
-      .from("subscription_plans")
-      .update({
-        monthly_price_minor: Math.max(0, Math.round(monthlyPriceMinor)),
-        annual_price_minor: Math.max(0, Math.round(annualPriceMinor)),
-        max_products: Math.round(maxProducts),
-        max_businesses: Math.max(1, Math.round(maxBusinesses)),
-        features_summary: featuresSummary
-      })
-      .eq("code", code);
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await guard.db
+      .collection("subscription_plans")
+      .doc(code)
+      .set(
+        {
+          code,
+          monthlyPriceMinor: Math.max(0, Math.round(monthlyPriceMinor)),
+          annualPriceMinor: Math.max(0, Math.round(annualPriceMinor)),
+          maxProducts: Math.round(maxProducts),
+          maxBusinesses: Math.max(1, Math.round(maxBusinesses)),
+          featuresSummary,
+          updatedAt: FieldValue.serverTimestamp()
+        },
+        { merge: true }
+      );
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: "SUBSCRIPTION_PLAN_UPDATED",
       resourceType: "SUBSCRIPTION_PLAN",
@@ -108,37 +132,27 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "subscriptionId is required." }, { status: 400 });
     }
 
-    const { data: existing, error: fetchErr } = await guard.supabase
-      .from("subscriptions")
-      .select("*")
-      .eq("id", subscriptionId)
-      .single();
-
-    if (fetchErr || !existing) {
+    const subRef = guard.db.collection("subscriptions").doc(subscriptionId);
+    const subSnap = await subRef.get();
+    if (!subSnap.exists) {
       return NextResponse.json({ error: "Subscription not found." }, { status: 404 });
     }
 
-    const baseDate = new Date(existing.renews_at || Date.now());
-    const effectiveBase = baseDate.getTime() > Date.now() ? baseDate.getTime() : Date.now();
-    const nextRenewsAt =
-      extendDays > 0
-        ? new Date(effectiveBase + extendDays * 86400_000).toISOString()
-        : existing.renews_at;
+    const existing = subSnap.data() as Record<string, unknown>;
+    const currentRenewsMs = toEpochMs(existing.renewsAt ?? existing.renews_at, Date.now());
+    const effectiveBase = currentRenewsMs > Date.now() ? currentRenewsMs : Date.now();
+    const nextRenewsMs =
+      extendDays > 0 ? effectiveBase + extendDays * 86400_000 : currentRenewsMs;
 
-    const { error: updErr } = await guard.supabase
-      .from("subscriptions")
-      .update({
-        ...(planCode ? { plan_code: planCode } : {}),
-        ...(status ? { status } : {}),
-        renews_at: nextRenewsAt,
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", subscriptionId);
-
-    if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+    await subRef.update({
+      ...(planCode ? { planCode } : {}),
+      ...(status ? { status } : {}),
+      renewsAt: nextRenewsMs,
+      updatedAt: FieldValue.serverTimestamp()
+    });
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: "CUSTOMER_SUBSCRIPTION_UPDATED",
       resourceType: "SUBSCRIPTION",

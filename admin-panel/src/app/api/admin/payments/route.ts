@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -8,42 +9,62 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const provider = (url.searchParams.get("provider") ?? "ALL").toUpperCase();
   const status = (url.searchParams.get("status") ?? "ALL").toUpperCase();
-  const search = (url.searchParams.get("search") ?? "").trim();
+  const search = (url.searchParams.get("search") ?? "").trim().toLowerCase();
 
-  let query = guard.supabase
-    .from("subscription_payments")
-    .select("*", { count: "exact" })
-    .order("created_at", { ascending: false })
-    .limit(200);
+  const [paymentsSnap, usersSnap] = await Promise.all([
+    guard.db.collection("subscription_payments").get(),
+    guard.db.collection("users").get()
+  ]);
 
-  if (provider !== "ALL") query = query.eq("provider", provider);
-  if (status !== "ALL") query = query.eq("verification_status", status);
-  if (search) {
-    const escaped = search.replace(/[%_,()]/g, "");
-    query = query.or(`reference.ilike.%${escaped}%,plan_code.ilike.%${escaped}%`);
+  const userMap = new Map<string, { full_name: string; email: string }>();
+  for (const doc of usersSnap.docs) {
+    const u = doc.data() as Record<string, unknown>;
+    userMap.set(doc.id, {
+      full_name: String(u.fullName ?? u.full_name ?? "Customer"),
+      email: String(u.email ?? "")
+    });
   }
 
-  const { data: payments, count, error } = await query;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  let items = paymentsSnap.docs
+    .map((doc) => {
+      const p = doc.data() as Record<string, unknown>;
+      const userId = String(p.userId ?? p.user_id ?? "");
+      return {
+        id: doc.id,
+        user_id: userId,
+        plan_code: String(p.planCode ?? p.plan_code ?? "FREE"),
+        billing_cycle: String(p.billingCycle ?? p.billing_cycle ?? "MONTHLY"),
+        amount_minor: Number(p.amountMinor ?? p.amount_minor ?? 0),
+        provider: String(p.provider ?? "PAYSTACK"),
+        reference: String(p.reference ?? ""),
+        verification_status: String(
+          p.verificationStatus ?? p.verification_status ?? "PENDING_WEBHOOK"
+        ),
+        refund_status: String(p.refundStatus ?? p.refund_status ?? "NONE"),
+        refund_reason: String(p.refundReason ?? p.refund_reason ?? ""),
+        created_at: toIso(p.createdAt ?? p.created_at),
+        user: userMap.get(userId) ?? null,
+        _sortMs: toEpochMs(p.createdAt ?? p.created_at, 0)
+      };
+    })
+    .sort((a, b) => b._sortMs - a._sortMs);
 
-  const userIds = [...new Set((payments ?? []).map((p) => p.user_id))];
-  const usersRes =
-    userIds.length > 0
-      ? await guard.supabase
-          .from("users")
-          .select("id, full_name, email")
-          .in("id", userIds)
-      : { data: [] };
+  if (provider !== "ALL") items = items.filter((p) => p.provider.toUpperCase() === provider);
+  if (status !== "ALL") items = items.filter((p) => p.verification_status === status);
+  if (search) {
+    items = items.filter(
+      (p) =>
+        p.reference.toLowerCase().includes(search) ||
+        p.plan_code.toLowerCase().includes(search) ||
+        (p.user?.email.toLowerCase().includes(search) ?? false)
+    );
+  }
 
-  const userMap = new Map((usersRes.data ?? []).map((u) => [u.id, u]));
-  const items = (payments ?? []).map((p) => ({
-    ...p,
-    user: userMap.get(p.user_id) ?? null
-  }));
+  const sliced = items.slice(0, 200).map(({ _sortMs: _ignored, ...rest }) => rest);
 
   return NextResponse.json({
-    items,
-    total: count ?? items.length,
+    items: sliced,
+    total: items.length,
     paystackConfigured: Boolean((process.env.PAYSTACK_SECRET_KEY ?? "").trim()),
     flutterwaveConfigured: Boolean((process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim())
   });

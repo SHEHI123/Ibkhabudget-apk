@@ -1,6 +1,9 @@
 import crypto from "crypto";
+import { Auth } from "firebase-admin/auth";
+import { FieldValue, Firestore } from "firebase-admin/firestore";
+import { Messaging } from "firebase-admin/messaging";
 import { NextResponse } from "next/server";
-import { getSupabaseAdmin } from "./supabase-admin";
+import { getFirebaseAdmin, toIsoOrNull } from "./firebase-admin";
 import {
   AdminPermission,
   AdminProfile,
@@ -154,7 +157,9 @@ export function verifySessionToken(token: string): SignedSessionPayload | null {
 export interface AuthGuardSuccess {
   ok: true;
   admin: AdminProfile;
-  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>["client"]>;
+  db: Firestore;
+  auth: Auth | null;
+  messaging: Messaging | null;
 }
 
 export interface AuthGuardFailure {
@@ -167,12 +172,12 @@ export async function requireAdminSession(
   requiredPermission?: AdminPermission,
   options: { allowPendingMfa?: boolean } = {}
 ): Promise<AuthGuardSuccess | AuthGuardFailure> {
-  const conn = getSupabaseAdmin();
-  if (!conn.configured || !conn.client) {
+  const conn = getFirebaseAdmin();
+  if (!conn.configured || !conn.db) {
     return {
       ok: false,
       response: NextResponse.json(
-        { error: "Supabase database credentials are not configured on the server." },
+        { error: conn.configError ?? "Firebase Admin credentials are not configured on the server." },
         { status: 503 }
       )
     };
@@ -195,20 +200,21 @@ export async function requireAdminSession(
     };
   }
 
-  const { data: row, error } = await conn.client
-    .from("admin_users")
-    .select("id, email, full_name, role_code, mfa_enabled, is_active, last_login_at")
-    .eq("id", parsed.sub)
-    .single();
+  const snap = await conn.db.collection("admin_users").doc(parsed.sub).get();
+  const row = snap.exists ? (snap.data() as Record<string, unknown>) : null;
+  const isActive = Boolean(row?.isActive ?? row?.is_active);
 
-  if (error || !row || !row.is_active) {
+  if (!row || !isActive) {
     return {
       ok: false,
-      response: NextResponse.json({ error: "Administrator account is inactive or missing" }, { status: 403 })
+      response: NextResponse.json(
+        { error: "Administrator account is inactive or missing" },
+        { status: 403 }
+      )
     };
   }
 
-  const roleCode = row.role_code as AdminRoleCode;
+  const roleCode = String(row.roleCode ?? row.role_code) as AdminRoleCode;
   const mfaRequired = PRIVILEGED_MFA_ROLES.has(roleCode);
   if (mfaRequired && !parsed.mfaVerified && !options.allowPendingMfa) {
     return {
@@ -233,23 +239,25 @@ export async function requireAdminSession(
 
   return {
     ok: true,
-    supabase: conn.client,
+    db: conn.db,
+    auth: conn.auth,
+    messaging: conn.messaging,
     admin: {
-      id: row.id,
-      email: row.email,
-      fullName: row.full_name,
+      id: snap.id,
+      email: String(row.email ?? ""),
+      fullName: String(row.fullName ?? row.full_name ?? "Admin"),
       roleCode,
       permissions,
-      mfaEnabled: Boolean(row.mfa_enabled),
+      mfaEnabled: Boolean(row.mfaEnabled ?? row.mfa_enabled),
       mfaRequired,
       mfaVerified: parsed.mfaVerified,
-      lastLoginAt: row.last_login_at ?? null
+      lastLoginAt: toIsoOrNull(row.lastLoginAt ?? row.last_login_at)
     }
   };
 }
 
 export async function writeAdminAuditLog(params: {
-  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>["client"]>;
+  db: Firestore;
   admin: Pick<AdminProfile, "id" | "email" | "roleCode">;
   action: string;
   resourceType: string;
@@ -264,16 +272,17 @@ export async function writeAdminAuditLog(params: {
     "";
   const ua = params.req?.headers.get("user-agent") ?? "";
 
-  await params.supabase.from("admin_audit_logs").insert({
-    admin_user_id: params.admin.id,
-    admin_email: params.admin.email,
-    admin_role: params.admin.roleCode,
+  await params.db.collection("admin_audit_logs").add({
+    adminUserId: params.admin.id,
+    adminEmail: params.admin.email,
+    adminRole: params.admin.roleCode,
     action: params.action,
-    resource_type: params.resourceType,
-    resource_id: params.resourceId ?? "",
+    resourceType: params.resourceType,
+    resourceId: params.resourceId ?? "",
     justification: params.justification ?? "",
-    ip_address: ip,
-    user_agent: ua.slice(0, 250),
-    metadata: params.metadata ?? {}
+    ipAddress: ip,
+    userAgent: ua.slice(0, 250),
+    metadata: params.metadata ?? {},
+    createdAt: FieldValue.serverTimestamp()
   });
 }

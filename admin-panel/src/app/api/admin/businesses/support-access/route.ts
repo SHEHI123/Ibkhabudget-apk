@@ -1,4 +1,6 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function POST(req: Request) {
@@ -32,40 +34,47 @@ export async function POST(req: Request) {
       );
     }
 
-    const expiresAt = new Date(Date.now() + durationMinutes * 60_000).toISOString();
+    const expiresAtMs = Date.now() + durationMinutes * 60_000;
+    const expiresAtIso = new Date(expiresAtMs).toISOString();
     const isSuperAdmin = guard.admin.roleCode === "SUPER_ADMIN";
 
-    const { data: grant, error } = await guard.supabase
-      .from("controlled_support_access_grants")
-      .insert({
-        business_id: businessId,
-        ticket_id: ticketId,
-        admin_user_id: guard.admin.id,
-        scope,
-        justification,
-        approved_by_owner: false,
-        approved_by_super_admin_id: isSuperAdmin ? guard.admin.id : null,
-        expires_at: expiresAt
-      })
-      .select("*")
-      .single();
-
-    if (error || !grant) {
-      return NextResponse.json({ error: error?.message ?? "Failed to create grant" }, { status: 500 });
-    }
+    const grantRef = guard.db.collection("controlled_support_access_grants").doc();
+    const docPayload = {
+      businessId,
+      ticketId,
+      adminUserId: guard.admin.id,
+      scope,
+      justification,
+      approvedByOwner: false,
+      approvedBySuperAdminId: isSuperAdmin ? guard.admin.id : null,
+      expiresAt: expiresAtMs,
+      revokedAt: null,
+      createdAt: FieldValue.serverTimestamp()
+    };
+    await grantRef.set(docPayload);
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: isSuperAdmin ? "SUPPORT_GRANT_APPROVED" : "SUPPORT_GRANT_REQUESTED",
       resourceType: "BUSINESS",
       resourceId: businessId,
       justification,
       req,
-      metadata: { grantId: grant.id, expiresAt, scope }
+      metadata: { grantId: grantRef.id, expiresAt: expiresAtIso, scope }
     });
 
-    return NextResponse.json({ grant });
+    return NextResponse.json({
+      grant: {
+        id: grantRef.id,
+        business_id: businessId,
+        scope,
+        justification,
+        approved_by_owner: false,
+        approved_by_super_admin_id: isSuperAdmin ? guard.admin.id : null,
+        expires_at: expiresAtIso
+      }
+    });
   }
 
   if (action === "INSPECT") {
@@ -77,17 +86,70 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "grantId is required to inspect." }, { status: 400 });
     }
 
-    const { data, error } = await guard.supabase.rpc("admin_get_business_support_summary", {
-      p_business_id: businessId,
-      p_grant_id: grantId,
-      p_admin_user_id: guard.admin.id
-    });
+    const grantSnap = await guard.db
+      .collection("controlled_support_access_grants")
+      .doc(grantId)
+      .get();
 
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 403 });
+    if (!grantSnap.exists) {
+      return NextResponse.json({ error: "Support access grant not found." }, { status: 403 });
     }
 
-    return NextResponse.json({ summary: data });
+    const grant = grantSnap.data() as Record<string, unknown>;
+    const grantBizId = String(grant.businessId ?? grant.business_id ?? "");
+    const approved = Boolean(
+      grant.approvedByOwner ||
+        grant.approved_by_owner ||
+        grant.approvedBySuperAdminId ||
+        grant.approved_by_super_admin_id
+    );
+    const expiresMs = toEpochMs(grant.expiresAt ?? grant.expires_at, 0);
+
+    if (grantBizId !== businessId || grant.revokedAt || grant.revoked_at || expiresMs <= Date.now()) {
+      return NextResponse.json(
+        { error: "Support grant is expired, revoked, or does not match this business." },
+        { status: 403 }
+      );
+    }
+    if (!approved) {
+      return NextResponse.json(
+        { error: "Support grant requires owner or Super Admin approval before inspection." },
+        { status: 403 }
+      );
+    }
+
+    // Strictly aggregate non-PII diagnostic counts — never returns private ledger rows
+    const [productsSnap, salesSnap, branchesSnap] = await Promise.all([
+      guard.db.collection("products").where("businessId", "==", businessId).get(),
+      guard.db.collection("sales").where("businessId", "==", businessId).count().get(),
+      guard.db.collection("branches").where("businessId", "==", businessId).count().get()
+    ]);
+
+    const activeProductsCount = productsSnap.docs.filter((d) => d.get("archived") !== true).length;
+
+    await writeAdminAuditLog({
+      db: guard.db,
+      admin: guard.admin,
+      action: "SUPPORT_DIAGNOSTIC_INSPECTED",
+      resourceType: "BUSINESS",
+      resourceId: businessId,
+      justification: String(grant.justification ?? ""),
+      req,
+      metadata: { grantId }
+    });
+
+    return NextResponse.json({
+      summary: {
+        active_products_count: activeProductsCount,
+        recorded_sales_count: salesSnap.data().count,
+        branches_count: branchesSnap.data().count,
+        pending_sync_count: 0,
+        failed_sync_count: 0,
+        privacy_notice:
+          "Cloud Firestore Zero-Trust isolation active: aggregate counts only; private financial records excluded.",
+        expires_at: toIso(expiresMs)
+      }
+    });
   }
 
   if (action === "REVOKE_GRANT") {
@@ -95,16 +157,16 @@ export async function POST(req: Request) {
     if (!guard.ok) return guard.response;
 
     const grantId = String(body.grantId ?? "").trim();
-    const { error } = await guard.supabase
-      .from("controlled_support_access_grants")
-      .update({ revoked_at: new Date().toISOString() })
-      .eq("id", grantId)
-      .eq("business_id", businessId);
+    const grantRef = guard.db.collection("controlled_support_access_grants").doc(grantId);
+    const snap = await grantRef.get();
+    if (!snap.exists || String(snap.get("businessId") ?? snap.get("business_id")) !== businessId) {
+      return NextResponse.json({ error: "Support grant not found." }, { status: 404 });
+    }
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await grantRef.update({ revokedAt: FieldValue.serverTimestamp() });
 
     await writeAdminAuditLog({
-      supabase: guard.supabase,
+      db: guard.db,
       admin: guard.admin,
       action: "SUPPORT_GRANT_REVOKED",
       resourceType: "BUSINESS",

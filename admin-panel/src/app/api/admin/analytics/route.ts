@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { toEpochMs, toIso } from "@/lib/firebase-admin";
 import { requireAdminSession } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -8,24 +9,35 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const period = (url.searchParams.get("period") ?? "MONTHLY").toUpperCase();
 
-  const [paymentsRes, subsRes] = await Promise.all([
-    guard.supabase
-      .from("subscription_payments")
-      .select("plan_code, billing_cycle, amount_minor, provider, verification_status, refund_status, created_at")
-      .order("created_at", { ascending: true })
-      .limit(5000),
-    guard.supabase.from("subscriptions").select("plan_code, status, billing_cycle")
+  const [paymentsSnap, subsSnap] = await Promise.all([
+    guard.db.collection("subscription_payments").limit(5000).get(),
+    guard.db.collection("subscriptions").get()
   ]);
 
-  if (paymentsRes.error) return NextResponse.json({ error: paymentsRes.error.message }, { status: 500 });
-  if (subsRes.error) return NextResponse.json({ error: subsRes.error.message }, { status: 500 });
+  const payments = paymentsSnap.docs
+    .map((doc) => {
+      const p = doc.data() as Record<string, unknown>;
+      return {
+        plan_code: String(p.planCode ?? p.plan_code ?? "FREE"),
+        billing_cycle: String(p.billingCycle ?? p.billing_cycle ?? "MONTHLY"),
+        amount_minor: Number(p.amountMinor ?? p.amount_minor ?? 0),
+        provider: String(p.provider ?? "PAYSTACK"),
+        verification_status: String(
+          p.verificationStatus ?? p.verification_status ?? "PENDING_WEBHOOK"
+        ),
+        refund_status: String(p.refundStatus ?? p.refund_status ?? "NONE"),
+        created_at: toIso(p.createdAt ?? p.created_at),
+        _sortMs: toEpochMs(p.createdAt ?? p.created_at, 0)
+      };
+    })
+    .sort((a, b) => a._sortMs - b._sortMs);
 
-  const verified = (paymentsRes.data ?? []).filter(
+  const verified = payments.filter(
     (p) => p.verification_status === "VERIFIED" && p.refund_status !== "REFUNDED"
   );
-  const refundedMinor = (paymentsRes.data ?? [])
+  const refundedMinor = payments
     .filter((p) => p.refund_status === "REFUNDED")
-    .reduce((acc, p) => acc + Number(p.amount_minor), 0);
+    .reduce((acc, p) => acc + p.amount_minor, 0);
 
   const now = new Date();
   const series: Array<{ label: string; amountMinor: number; count: number }> = [];
@@ -37,7 +49,7 @@ export async function GET(req: Request) {
       const rows = verified.filter((p) => p.created_at.startsWith(key));
       series.push({
         label: d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),
-        amountMinor: rows.reduce((a, r) => a + Number(r.amount_minor), 0),
+        amountMinor: rows.reduce((a, r) => a + r.amount_minor, 0),
         count: rows.length
       });
     }
@@ -48,7 +60,7 @@ export async function GET(req: Request) {
       const rows = verified.filter((p) => p.created_at.startsWith(key));
       series.push({
         label: key,
-        amountMinor: rows.reduce((a, r) => a + Number(r.amount_minor), 0),
+        amountMinor: rows.reduce((a, r) => a + r.amount_minor, 0),
         count: rows.length
       });
     }
@@ -59,7 +71,7 @@ export async function GET(req: Request) {
       const rows = verified.filter((p) => p.created_at.startsWith(key));
       series.push({
         label: d.toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" }),
-        amountMinor: rows.reduce((a, r) => a + Number(r.amount_minor), 0),
+        amountMinor: rows.reduce((a, r) => a + r.amount_minor, 0),
         count: rows.length
       });
     }
@@ -68,14 +80,18 @@ export async function GET(req: Request) {
   const byProvider: Record<string, number> = {};
   const byPlan: Record<string, number> = {};
   for (const p of verified) {
-    byProvider[p.provider] = (byProvider[p.provider] ?? 0) + Number(p.amount_minor);
-    byPlan[p.plan_code] = (byPlan[p.plan_code] ?? 0) + Number(p.amount_minor);
+    byProvider[p.provider] = (byProvider[p.provider] ?? 0) + p.amount_minor;
+    byPlan[p.plan_code] = (byPlan[p.plan_code] ?? 0) + p.amount_minor;
   }
 
-  const subs = subsRes.data ?? [];
-  const activeCount = subs.filter((s) => s.status === "ACTIVE" || s.status === "GRACE").length;
-  const expiredCount = subs.filter((s) => s.status === "EXPIRED" || s.status === "CANCELLED").length;
-  const totalNetRevenueMinor = verified.reduce((a, p) => a + Number(p.amount_minor), 0);
+  const subs = subsSnap.docs.map((d) => d.data() as Record<string, unknown>);
+  const activeCount = subs.filter(
+    (s) => s.status === "ACTIVE" || s.status === "GRACE"
+  ).length;
+  const expiredCount = subs.filter(
+    (s) => s.status === "EXPIRED" || s.status === "CANCELLED"
+  ).length;
+  const totalNetRevenueMinor = verified.reduce((a, p) => a + p.amount_minor, 0);
 
   return NextResponse.json({
     period,
@@ -85,7 +101,13 @@ export async function GET(req: Request) {
     activeCount,
     expiredCount,
     series,
-    byProvider: Object.entries(byProvider).map(([provider, amountMinor]) => ({ provider, amountMinor })),
-    byPlan: Object.entries(byPlan).map(([planCode, amountMinor]) => ({ planCode, amountMinor }))
+    byProvider: Object.entries(byProvider).map(([provider, amountMinor]) => ({
+      provider,
+      amountMinor
+    })),
+    byPlan: Object.entries(byPlan).map(([planCode, amountMinor]) => ({
+      planCode,
+      amountMinor
+    }))
   });
 }

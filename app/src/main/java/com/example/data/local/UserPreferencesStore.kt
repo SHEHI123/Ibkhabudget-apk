@@ -22,7 +22,7 @@ data class AppPreferences(
     val languageCode: String = "en", // en, ha
     val pinLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
-    val supabaseAccessToken: String? = null,
+    val accountSuspended: Boolean = false,
     val lastSyncedAt: Long = 0L,
     val notifyLowStock: Boolean = true,
     val notifyOverdueDebt: Boolean = true,
@@ -39,7 +39,7 @@ class UserPreferencesStore(private val context: Context) {
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val PIN_LOCK = booleanPreferencesKey("pin_lock")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
-        val SUPABASE_TOKEN = stringPreferencesKey("supabase_token")
+        val ACCOUNT_SUSPENDED = booleanPreferencesKey("account_suspended")
         val LAST_SYNCED_AT = longPreferencesKey("last_synced_at")
         val NOTIFY_LOW_STOCK = booleanPreferencesKey("notify_low_stock")
         val NOTIFY_OVERDUE_DEBT = booleanPreferencesKey("notify_overdue_debt")
@@ -56,7 +56,7 @@ class UserPreferencesStore(private val context: Context) {
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
             pinLockEnabled = prefs[Keys.PIN_LOCK] ?: false,
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-            supabaseAccessToken = prefs[Keys.SUPABASE_TOKEN],
+            accountSuspended = prefs[Keys.ACCOUNT_SUSPENDED] ?: false,
             lastSyncedAt = prefs[Keys.LAST_SYNCED_AT] ?: 0L,
             notifyLowStock = prefs[Keys.NOTIFY_LOW_STOCK] ?: true,
             notifyOverdueDebt = prefs[Keys.NOTIFY_OVERDUE_DEBT] ?: true,
@@ -68,18 +68,22 @@ class UserPreferencesStore(private val context: Context) {
         context.dataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
     }
 
-    suspend fun setSession(userId: String?, accessToken: String? = null) {
+    suspend fun setSession(userId: String?, suspended: Boolean = false) {
         context.dataStore.edit { prefs ->
             if (userId == null) {
                 prefs.remove(Keys.CURRENT_USER_ID)
                 prefs.remove(Keys.ACTIVE_BUSINESS_ID)
                 prefs.remove(Keys.ACTIVE_BRANCH_ID)
-                prefs.remove(Keys.SUPABASE_TOKEN)
+                prefs.remove(Keys.ACCOUNT_SUSPENDED)
             } else {
                 prefs[Keys.CURRENT_USER_ID] = userId
-                if (accessToken != null) prefs[Keys.SUPABASE_TOKEN] = accessToken
+                prefs[Keys.ACCOUNT_SUSPENDED] = suspended
             }
         }
+    }
+
+    suspend fun setAccountSuspended(suspended: Boolean) {
+        context.dataStore.edit { it[Keys.ACCOUNT_SUSPENDED] = suspended }
     }
 
     suspend fun setActiveBusiness(businessId: String, branchId: String?) {

@@ -10,7 +10,6 @@ import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerDebtEntity
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.DebtPaymentEntity
-import com.example.data.local.entity.ExpenseCategoryEntity
 import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.ProductEntity
@@ -24,7 +23,7 @@ import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.SupplierEntity
 import com.example.data.local.entity.SupplierPaymentEntity
 import com.example.data.local.entity.SyncQueueEntity
-import com.example.data.remote.SupabaseSyncClient
+import com.example.data.local.entity.ExpenseCategoryEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -69,8 +68,7 @@ class OperationsRepository(
         db.withTransaction {
             invDao.insertCategory(cat)
             enqueueSync(businessId, "categories", cat.id, "UPSERT", buildJsonObject {
-                put("id", cat.id)
-                put("business_id", businessId)
+                put("businessId", businessId)
                 put("name", cat.name)
                 put("description", cat.description)
             }.toString())
@@ -83,8 +81,7 @@ class OperationsRepository(
         db.withTransaction {
             invDao.deleteCategory(categoryId, businessId)
             enqueueSync(businessId, "categories", categoryId, "DELETE", buildJsonObject {
-                put("id", categoryId)
-                put("business_id", businessId)
+                put("businessId", businessId)
             }.toString())
         }
         onScheduleSync()
@@ -172,10 +169,6 @@ class OperationsRepository(
         return Result.success(product)
     }
 
-    /**
-     * Edits product metadata and pricing without silently mutating stock quantity.
-     * All stock changes must go through adjustStock / sale / purchase / transfer.
-     */
     suspend fun updateProductMetadata(
         businessId: String,
         productId: String,
@@ -257,7 +250,7 @@ class OperationsRepository(
         businessId: String,
         branchId: String,
         productId: String,
-        movementType: String, // ADJUSTMENT, DAMAGE, RETURN_IN, RETURN_OUT, TRANSFER_OUT
+        movementType: String,
         quantityDelta: Double,
         reason: String,
         performedBy: String,
@@ -326,7 +319,7 @@ class OperationsRepository(
         taxRatePercent: Double,
         customerId: String?,
         customerName: String,
-        paymentMethod: String, // CASH, TRANSFER, CARD, CREDIT, SPLIT
+        paymentMethod: String,
         amountPaidMinor: Long,
         dueDateMillis: Long?,
         notes: String,
@@ -421,39 +414,35 @@ class OperationsRepository(
             invDao.insertSaleItems(saleItems)
 
             enqueueSync(businessId, "sales", saleId, "UPSERT", buildJsonObject {
-                put("id", saleId)
-                put("business_id", businessId)
-                put("branch_id", branchId)
-                put("invoice_number", invoiceNo)
-                if (!customerId.isNullOrBlank()) put("customer_id", customerId)
-                put("customer_name", sale.customerName)
-                put("subtotal_minor", subtotal)
-                put("discount_minor", safeDiscount)
-                put("tax_minor", taxMinor)
-                put("total_minor", totalMinor)
-                put("total_cost_minor", totalCost)
-                put("amount_paid_minor", effectivePaid)
-                put("balance_due_minor", balanceDue)
-                put("payment_method", paymentMethod)
+                put("businessId", businessId)
+                put("branchId", branchId)
+                put("invoiceNumber", invoiceNo)
+                if (!customerId.isNullOrBlank()) put("customerId", customerId)
+                put("customerName", sale.customerName)
+                put("subtotalMinor", subtotal)
+                put("discountMinor", safeDiscount)
+                put("taxMinor", taxMinor)
+                put("totalMinor", totalMinor)
+                put("totalCostMinor", totalCost)
+                put("amountPaidMinor", effectivePaid)
+                put("balanceDueMinor", balanceDue)
+                put("paymentMethod", paymentMethod)
                 put("status", status)
                 put("notes", sale.notes)
-                put("cashier_name", cashierName)
-                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                put("cashierName", cashierName)
             }.toString())
 
             saleItems.forEach { item ->
                 enqueueSync(businessId, "sale_items", item.id, "UPSERT", buildJsonObject {
-                    put("id", item.id)
-                    put("business_id", businessId)
-                    put("sale_id", saleId)
-                    put("product_id", item.productId)
-                    put("product_name", item.productName)
+                    put("businessId", businessId)
+                    put("saleId", saleId)
+                    put("productId", item.productId)
+                    put("productName", item.productName)
                     put("quantity", item.quantity)
-                    put("unit_selling_price_minor", item.unitSellingPriceMinor)
-                    put("unit_purchase_cost_minor", item.unitPurchaseCostMinor)
-                    put("line_total_minor", item.lineTotalMinor)
-                    put("line_cost_minor", item.lineCostMinor)
-                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                    put("unitSellingPriceMinor", item.unitSellingPriceMinor)
+                    put("unitPurchaseCostMinor", item.unitPurchaseCostMinor)
+                    put("lineTotalMinor", item.lineTotalMinor)
+                    put("lineCostMinor", item.lineCostMinor)
                 }.toString())
             }
 
@@ -497,14 +486,12 @@ class OperationsRepository(
                 )
                 invDao.insertSalePayment(salePay)
                 enqueueSync(businessId, "sale_payments", salePay.id, "UPSERT", buildJsonObject {
-                    put("id", salePay.id)
-                    put("business_id", businessId)
-                    put("sale_id", saleId)
-                    put("payment_method", salePay.paymentMethod)
-                    put("amount_minor", salePay.amountMinor)
+                    put("businessId", businessId)
+                    put("saleId", saleId)
+                    put("paymentMethod", salePay.paymentMethod)
+                    put("amountMinor", salePay.amountMinor)
                     put("reference", salePay.reference)
-                    put("received_by", salePay.receivedBy)
-                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                    put("receivedBy", salePay.receivedBy)
                 }.toString())
 
                 val cashTx = CashTransactionEntity(
@@ -577,24 +564,22 @@ class OperationsRepository(
             val reversedSale = sale.copy(status = "REVERSED", updatedAt = now, syncStatus = "PENDING")
             invDao.updateSale(reversedSale)
             enqueueSync(businessId, "sales", saleId, "UPSERT", buildJsonObject {
-                put("id", saleId)
-                put("business_id", businessId)
-                put("branch_id", sale.branchId)
-                put("invoice_number", sale.invoiceNumber)
-                if (!sale.customerId.isNullOrBlank()) put("customer_id", sale.customerId)
-                put("customer_name", sale.customerName)
-                put("subtotal_minor", sale.subtotalMinor)
-                put("discount_minor", sale.discountMinor)
-                put("tax_minor", sale.taxMinor)
-                put("total_minor", sale.totalMinor)
-                put("total_cost_minor", sale.totalCostMinor)
-                put("amount_paid_minor", sale.amountPaidMinor)
-                put("balance_due_minor", sale.balanceDueMinor)
-                put("payment_method", sale.paymentMethod)
+                put("businessId", businessId)
+                put("branchId", sale.branchId)
+                put("invoiceNumber", sale.invoiceNumber)
+                if (!sale.customerId.isNullOrBlank()) put("customerId", sale.customerId)
+                put("customerName", sale.customerName)
+                put("subtotalMinor", sale.subtotalMinor)
+                put("discountMinor", sale.discountMinor)
+                put("taxMinor", sale.taxMinor)
+                put("totalMinor", sale.totalMinor)
+                put("totalCostMinor", sale.totalCostMinor)
+                put("amountPaidMinor", sale.amountPaidMinor)
+                put("balanceDueMinor", sale.balanceDueMinor)
+                put("paymentMethod", sale.paymentMethod)
                 put("status", "REVERSED")
                 put("notes", sale.notes)
-                put("cashier_name", sale.cashierName)
-                put("updated_at", SupabaseSyncClient.isoTimestamp(now))
+                put("cashierName", sale.cashierName)
             }.toString())
 
             val ret = ReturnEntity(
@@ -609,14 +594,12 @@ class OperationsRepository(
             )
             invDao.insertReturn(ret)
             enqueueSync(businessId, "returns", ret.id, "UPSERT", buildJsonObject {
-                put("id", ret.id)
-                put("business_id", businessId)
-                put("sale_id", saleId)
-                put("return_type", ret.returnType)
-                put("total_amount_minor", ret.totalAmountMinor)
+                put("businessId", businessId)
+                put("saleId", saleId)
+                put("returnType", ret.returnType)
+                put("totalAmountMinor", ret.totalAmountMinor)
                 put("reason", ret.reason)
-                put("authorized_by", ret.authorizedBy)
-                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                put("authorizedBy", ret.authorizedBy)
             }.toString())
 
             for (item in items) {
@@ -718,10 +701,9 @@ class OperationsRepository(
         db.withTransaction {
             debtDao.insertSupplier(supplier)
             enqueueSync(businessId, "suppliers", supplier.id, "UPSERT", buildJsonObject {
-                put("id", supplier.id)
-                put("business_id", businessId)
+                put("businessId", businessId)
                 put("name", supplier.name)
-                put("contact_person", supplier.contactPerson)
+                put("contactPerson", supplier.contactPerson)
                 put("phone", supplier.phone)
                 put("email", supplier.email)
                 put("address", supplier.address)
@@ -810,15 +792,13 @@ class OperationsRepository(
             enqueueSync(businessId, "purchases", purchaseId, "UPSERT", purchaseJson(purchase))
             items.forEach { item ->
                 enqueueSync(businessId, "purchase_items", item.id, "UPSERT", buildJsonObject {
-                    put("id", item.id)
-                    put("business_id", businessId)
-                    put("purchase_id", purchaseId)
-                    put("product_id", item.productId)
-                    put("product_name", item.productName)
+                    put("businessId", businessId)
+                    put("purchaseId", purchaseId)
+                    put("productId", item.productId)
+                    put("productName", item.productName)
                     put("quantity", item.quantity)
-                    put("unit_purchase_price_minor", item.unitPurchasePriceMinor)
-                    put("line_total_minor", item.lineTotalMinor)
-                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                    put("unitPurchasePriceMinor", item.unitPurchasePriceMinor)
+                    put("lineTotalMinor", item.lineTotalMinor)
                 }.toString())
             }
             for ((product, line) in updates) {
@@ -866,16 +846,14 @@ class OperationsRepository(
                     )
                     debtDao.insertSupplierPayment(supPay)
                     enqueueSync(businessId, "supplier_payments", supPay.id, "UPSERT", buildJsonObject {
-                        put("id", supPay.id)
-                        put("business_id", businessId)
-                        put("supplier_id", supplierId)
-                        put("purchase_id", purchaseId)
-                        put("amount_minor", paid)
-                        put("payment_method", paymentMethod)
+                        put("businessId", businessId)
+                        put("supplierId", supplierId)
+                        put("purchaseId", purchaseId)
+                        put("amountMinor", paid)
+                        put("paymentMethod", paymentMethod)
                         put("reference", invoiceNo)
                         put("notes", supPay.notes)
-                        put("recorded_by", recordedBy)
-                        put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                        put("recordedBy", recordedBy)
                     }.toString())
                 }
                 val cashTx = CashTransactionEntity(
@@ -961,16 +939,14 @@ class OperationsRepository(
                 }
             }
             enqueueSync(businessId, "supplier_payments", payId, "UPSERT", buildJsonObject {
-                put("id", payId)
-                put("business_id", businessId)
-                put("supplier_id", supplierId)
-                if (!purchaseId.isNullOrBlank()) put("purchase_id", purchaseId)
-                put("amount_minor", amountMinor)
-                put("payment_method", paymentMethod)
+                put("businessId", businessId)
+                put("supplierId", supplierId)
+                if (!purchaseId.isNullOrBlank()) put("purchaseId", purchaseId)
+                put("amountMinor", amountMinor)
+                put("paymentMethod", paymentMethod)
                 put("reference", ref)
                 put("notes", payment.notes)
-                put("recorded_by", recordedBy)
-                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                put("recordedBy", recordedBy)
             }.toString())
             val cashTx = CashTransactionEntity(
                 id = SecurityUtils.newUuid(),
@@ -1014,13 +990,13 @@ class OperationsRepository(
         db.withTransaction {
             debtDao.insertCustomer(customer)
             enqueueSync(businessId, "customers", customer.id, "UPSERT", buildJsonObject {
-                put("id", customer.id)
-                put("business_id", businessId)
-                put("full_name", customer.fullName)
+                put("businessId", businessId)
+                put("fullName", customer.fullName)
                 put("phone", customer.phone)
                 put("address", customer.address)
                 put("email", customer.email)
                 put("notes", customer.notes)
+                put("registeredAt", customer.registeredAt)
             }.toString())
         }
         onScheduleSync()
@@ -1066,19 +1042,16 @@ class OperationsRepository(
             createdAt = now
         )
         db.withTransaction {
-            // Never overwrite debt.originalAmountMinor
             debtDao.insertDebtPayment(payment)
             enqueueSync(businessId, "debt_payments", payment.id, "UPSERT", buildJsonObject {
-                put("id", payment.id)
-                put("business_id", businessId)
-                put("debt_id", debtId)
-                put("customer_id", debt.customerId)
-                put("amount_minor", amountMinor)
-                put("payment_method", paymentMethod)
-                put("receipt_number", receiptNo)
+                put("businessId", businessId)
+                put("debtId", debtId)
+                put("customerId", debt.customerId)
+                put("amountMinor", amountMinor)
+                put("paymentMethod", paymentMethod)
+                put("receiptNumber", receiptNo)
                 put("notes", payment.notes)
-                put("recorded_by", recordedBy)
-                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                put("recordedBy", recordedBy)
             }.toString())
             val cashTx = CashTransactionEntity(
                 id = SecurityUtils.newUuid(),
@@ -1147,17 +1120,17 @@ class OperationsRepository(
         db.withTransaction {
             debtDao.insertExpense(expense)
             enqueueSync(businessId, "expenses", expense.id, "UPSERT", buildJsonObject {
-                put("id", expense.id)
-                put("business_id", businessId)
-                put("branch_id", branchId)
+                put("businessId", businessId)
+                put("branchId", branchId)
                 put("title", expense.title)
-                put("category_name", expense.categoryName)
-                put("amount_minor", amountMinor)
+                put("categoryName", expense.categoryName)
+                put("amountMinor", amountMinor)
                 put("description", expense.description)
-                put("payment_method", paymentMethod)
-                put("transaction_date", SupabaseSyncClient.isoTimestamp(transactionDate))
-                put("recorded_by", recordedBy)
-                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                put("paymentMethod", paymentMethod)
+                put("transactionDate", transactionDate)
+                if (!receiptImageUri.isNullOrBlank()) put("receiptImageUri", receiptImageUri)
+                put("recordedBy", recordedBy)
+                put("editHistoryJson", expense.editHistoryJson)
             }.toString())
             val cashTx = CashTransactionEntity(
                 id = SecurityUtils.newUuid(),
@@ -1213,14 +1186,12 @@ class OperationsRepository(
         } ?: return
         govDao.insertNotification(notif)
         enqueueSync(product.businessId, "notifications", notif.id, "UPSERT", buildJsonObject {
-            put("id", notif.id)
-            put("business_id", notif.businessId)
+            put("businessId", notif.businessId)
             put("type", notif.type)
             put("title", notif.title)
             put("message", notif.message)
-            if (SupabaseSyncClient.isUuid(notif.referenceId)) put("reference_id", notif.referenceId)
-            put("is_read", notif.isRead)
-            put("created_at", SupabaseSyncClient.isoTimestamp(notif.createdAt))
+            if (!notif.referenceId.isNullOrBlank()) put("referenceId", notif.referenceId)
+            put("read", notif.isRead)
         }.toString())
     }
 
@@ -1247,99 +1218,86 @@ class OperationsRepository(
     }
 
     private fun productJson(p: ProductEntity): String = buildJsonObject {
-        put("id", p.id)
-        put("business_id", p.businessId)
-        put("branch_id", p.branchId)
-        if (!p.categoryId.isNullOrBlank()) put("category_id", p.categoryId)
-        put("category_name", p.categoryName)
+        put("businessId", p.businessId)
+        put("branchId", p.branchId)
+        if (!p.categoryId.isNullOrBlank()) put("categoryId", p.categoryId)
+        put("categoryName", p.categoryName)
         put("name", p.name)
         put("sku", p.sku)
         put("barcode", p.barcode)
-        put("purchase_price_minor", p.purchasePriceMinor)
-        put("selling_price_minor", p.sellingPriceMinor)
-        put("wholesale_price_minor", p.wholesalePriceMinor)
+        if (!p.imageUri.isNullOrBlank()) put("imageUri", p.imageUri)
+        put("purchasePriceMinor", p.purchasePriceMinor)
+        put("sellingPriceMinor", p.sellingPriceMinor)
+        put("wholesalePriceMinor", p.wholesalePriceMinor)
         put("quantity", p.quantity)
-        put("min_stock_level", p.minStockLevel)
+        put("minStockLevel", p.minStockLevel)
         put("unit", p.unit)
-        p.expiryDate?.let { put("expiry_date", SupabaseSyncClient.isoTimestamp(it)) }
-        put("is_archived", p.isArchived)
-        put("updated_at", SupabaseSyncClient.isoTimestamp(p.updatedAt))
+        p.expiryDate?.let { put("expiryDate", it) }
+        put("archived", p.isArchived)
     }.toString()
 
     private fun stockMovementJson(m: StockMovementEntity): String = buildJsonObject {
-        put("id", m.id)
-        put("business_id", m.businessId)
-        put("branch_id", m.branchId)
-        put("product_id", m.productId)
-        put("product_name", m.productName)
-        put("movement_type", m.movementType)
-        put("quantity_delta", m.quantityDelta)
-        put("quantity_after", m.quantityAfter)
-        put("unit_cost_minor", m.unitCostMinor)
+        put("businessId", m.businessId)
+        put("branchId", m.branchId)
+        put("productId", m.productId)
+        put("productName", m.productName)
+        put("movementType", m.movementType)
+        put("quantityDelta", m.quantityDelta)
+        put("quantityAfter", m.quantityAfter)
+        put("unitCostMinor", m.unitCostMinor)
         put("reason", m.reason)
-        if (SupabaseSyncClient.isUuid(m.referenceId)) put("reference_id", m.referenceId)
-        put("performed_by", m.performedBy)
-        put("created_at", SupabaseSyncClient.isoTimestamp(m.createdAt))
+        if (!m.referenceId.isNullOrBlank()) put("referenceId", m.referenceId)
+        put("performedBy", m.performedBy)
     }.toString()
 
     private fun purchaseJson(p: PurchaseEntity): String = buildJsonObject {
-        put("id", p.id)
-        put("business_id", p.businessId)
-        put("branch_id", p.branchId)
-        if (!p.supplierId.isNullOrBlank()) put("supplier_id", p.supplierId)
-        put("supplier_name", p.supplierName)
-        put("invoice_number", p.invoiceNumber)
-        put("subtotal_minor", p.subtotalMinor)
-        put("discount_minor", p.discountMinor)
-        put("tax_minor", p.taxMinor)
-        put("total_minor", p.totalMinor)
-        put("amount_paid_minor", p.amountPaidMinor)
-        put("balance_due_minor", p.balanceDueMinor)
+        put("businessId", p.businessId)
+        put("branchId", p.branchId)
+        if (!p.supplierId.isNullOrBlank()) put("supplierId", p.supplierId)
+        put("supplierName", p.supplierName)
+        put("invoiceNumber", p.invoiceNumber)
+        put("subtotalMinor", p.subtotalMinor)
+        put("discountMinor", p.discountMinor)
+        put("taxMinor", p.taxMinor)
+        put("totalMinor", p.totalMinor)
+        put("amountPaidMinor", p.amountPaidMinor)
+        put("balanceDueMinor", p.balanceDueMinor)
         put("status", p.status)
         put("notes", p.notes)
-        put("recorded_by", p.recordedBy)
-        put("created_at", SupabaseSyncClient.isoTimestamp(p.createdAt))
-        put("updated_at", SupabaseSyncClient.isoTimestamp(p.updatedAt))
+        put("recordedBy", p.recordedBy)
     }.toString()
 
     private fun customerDebtJson(d: CustomerDebtEntity): String = buildJsonObject {
-        put("id", d.id)
-        put("business_id", d.businessId)
-        put("customer_id", d.customerId)
-        put("customer_name", d.customerName)
-        if (!d.saleId.isNullOrBlank()) put("sale_id", d.saleId)
-        put("invoice_number", d.invoiceNumber)
-        put("original_amount_minor", d.originalAmountMinor)
-        put("adjustments_minor", d.adjustmentsMinor)
-        d.dueDate?.let { put("due_date", SupabaseSyncClient.isoTimestamp(it)) }
+        put("businessId", d.businessId)
+        put("customerId", d.customerId)
+        put("customerName", d.customerName)
+        if (!d.saleId.isNullOrBlank()) put("saleId", d.saleId)
+        put("invoiceNumber", d.invoiceNumber)
+        put("originalAmountMinor", d.originalAmountMinor)
+        put("adjustmentsMinor", d.adjustmentsMinor)
+        d.dueDate?.let { put("dueDate", it) }
         put("notes", d.notes)
-        put("created_at", SupabaseSyncClient.isoTimestamp(d.createdAt))
-        put("updated_at", SupabaseSyncClient.isoTimestamp(d.updatedAt))
     }.toString()
 
     private fun cashTxJson(c: CashTransactionEntity): String = buildJsonObject {
-        put("id", c.id)
-        put("business_id", c.businessId)
-        put("branch_id", c.branchId)
+        put("businessId", c.businessId)
+        put("branchId", c.branchId)
         put("direction", c.direction)
-        put("source_type", c.sourceType)
-        put("reference_id", c.referenceId)
-        put("payment_method", c.paymentMethod)
-        put("amount_minor", c.amountMinor)
+        put("sourceType", c.sourceType)
+        put("referenceId", c.referenceId)
+        put("paymentMethod", c.paymentMethod)
+        put("amountMinor", c.amountMinor)
         put("description", c.description)
-        put("created_at", SupabaseSyncClient.isoTimestamp(c.createdAt))
     }.toString()
 
     private fun auditJson(a: AuditLogEntity): String = buildJsonObject {
-        put("id", a.id)
-        put("business_id", a.businessId)
-        put("actor_name", a.actorName)
-        put("actor_role", a.actorRole)
+        put("businessId", a.businessId)
+        put("actorName", a.actorName)
+        put("actorRole", a.actorRole)
         put("action", a.action)
-        put("entity_type", a.entityType)
-        put("entity_id", a.entityId)
+        put("entityType", a.entityType)
+        put("entityId", a.entityId)
         put("details", a.details)
-        put("created_at", SupabaseSyncClient.isoTimestamp(a.createdAt))
     }.toString()
 
     // --- OBSERVATION STREAMS ---

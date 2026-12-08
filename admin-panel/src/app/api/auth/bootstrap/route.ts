@@ -1,5 +1,7 @@
 import crypto from "crypto";
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { ensureCoreSeedData, getFirebaseAdmin } from "@/lib/firebase-admin";
 import {
   buildOtpAuthUri,
   generateTotpSecret,
@@ -7,14 +9,13 @@ import {
   signSessionToken,
   writeAdminAuditLog
 } from "@/lib/security";
-import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { ROLE_PERMISSIONS } from "@/lib/types";
 
 export async function POST(req: Request) {
-  const conn = getSupabaseAdmin();
-  if (!conn.configured || !conn.client) {
+  const conn = getFirebaseAdmin();
+  if (!conn.configured || !conn.db) {
     return NextResponse.json(
-      { error: "Supabase server configuration is required before bootstrapping." },
+      { error: "Firebase Admin server configuration is required before bootstrapping." },
       { status: 503 }
     );
   }
@@ -53,15 +54,15 @@ export async function POST(req: Request) {
     }
   }
 
-  const { count, error: countErr } = await conn.client
-    .from("admin_users")
-    .select("id", { count: "exact", head: true })
-    .eq("role_code", "SUPER_ADMIN");
+  await ensureCoreSeedData(conn.db);
 
-  if (countErr) {
-    return NextResponse.json({ error: countErr.message }, { status: 500 });
-  }
-  if ((count ?? 0) > 0) {
+  const existingSuperAdmins = await conn.db
+    .collection("admin_users")
+    .where("roleCode", "==", "SUPER_ADMIN")
+    .limit(1)
+    .get();
+
+  if (!existingSuperAdmins.empty) {
     return NextResponse.json(
       { error: "Super Admin account has already been claimed. Sign in instead." },
       { status: 409 }
@@ -70,42 +71,34 @@ export async function POST(req: Request) {
 
   const mfaSecret = generateTotpSecret();
   const passwordHash = hashPassword(password);
+  const adminRef = conn.db.collection("admin_users").doc();
 
-  const { data: created, error: insertErr } = await conn.client
-    .from("admin_users")
-    .insert({
-      email,
-      full_name: fullName,
-      role_code: "SUPER_ADMIN",
-      password_hash: passwordHash,
-      mfa_enabled: false,
-      mfa_secret: mfaSecret,
-      is_active: true
-    })
-    .select("id, email, full_name, role_code")
-    .single();
-
-  if (insertErr || !created) {
-    return NextResponse.json(
-      { error: insertErr?.message ?? "Failed to create Super Admin account" },
-      { status: 500 }
-    );
-  }
+  await adminRef.set({
+    email,
+    fullName,
+    roleCode: "SUPER_ADMIN",
+    passwordHash,
+    mfaEnabled: false,
+    mfaSecret,
+    isActive: true,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
 
   await writeAdminAuditLog({
-    supabase: conn.client,
-    admin: { id: created.id, email: created.email, roleCode: "SUPER_ADMIN" },
+    db: conn.db,
+    admin: { id: adminRef.id, email, roleCode: "SUPER_ADMIN" },
     action: "SUPER_ADMIN_BOOTSTRAPPED",
     resourceType: "ADMIN_USER",
-    resourceId: created.id,
+    resourceId: adminRef.id,
     justification: "Initial first-run Super Admin setup",
     req
   });
 
   const pendingToken = signSessionToken(
     {
-      sub: created.id,
-      email: created.email,
+      sub: adminRef.id,
+      email,
       roleCode: "SUPER_ADMIN",
       mfaVerified: false
     },
@@ -116,12 +109,12 @@ export async function POST(req: Request) {
     token: pendingToken,
     mfaChallengeRequired: true,
     needsMfaEnrollment: true,
-    otpAuthUri: buildOtpAuthUri(created.email, mfaSecret),
+    otpAuthUri: buildOtpAuthUri(email, mfaSecret),
     manualSecret: mfaSecret,
     admin: {
-      id: created.id,
-      email: created.email,
-      fullName: created.full_name,
+      id: adminRef.id,
+      email,
+      fullName,
       roleCode: "SUPER_ADMIN",
       permissions: ROLE_PERMISSIONS.SUPER_ADMIN,
       mfaEnabled: false,

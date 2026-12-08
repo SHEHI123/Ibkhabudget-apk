@@ -1,18 +1,37 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { ensureCoreSeedData } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
+
+function mapSettingsDoc(s: Record<string, unknown>) {
+  return {
+    platform_name: String(s.platformName ?? s.platform_name ?? "IBKHABUDGET"),
+    tagline: String(s.tagline ?? "SMART BUSINESS. BETTER CONTROL."),
+    support_email: String(s.supportEmail ?? s.support_email ?? "support@ibkhabudget.com"),
+    default_currency: String(s.defaultCurrency ?? s.default_currency ?? "NGN"),
+    maintenance_mode: Boolean(s.maintenanceMode ?? s.maintenance_mode ?? false),
+    allow_new_registrations: Boolean(
+      s.allowNewRegistrations ?? s.allow_new_registrations ?? true
+    ),
+    paystack_enabled: Boolean(s.paystackEnabled ?? s.paystack_enabled ?? true),
+    flutterwave_enabled: Boolean(s.flutterwaveEnabled ?? s.flutterwave_enabled ?? true),
+    grace_period_days: Number(s.gracePeriodDays ?? s.grace_period_days ?? 5),
+    backup_retention_days: Number(s.backupRetentionDays ?? s.backup_retention_days ?? 30),
+    fcm_notifications_enabled: Boolean(
+      s.fcmNotificationsEnabled ?? s.fcm_notifications_enabled ?? true
+    )
+  };
+}
 
 export async function GET(req: Request) {
   const guard = await requireAdminSession(req, "settings:read");
   if (!guard.ok) return guard.response;
 
-  const { data, error } = await guard.supabase
-    .from("platform_settings")
-    .select("*")
-    .eq("key", "global")
-    .single();
+  await ensureCoreSeedData(guard.db);
+  const snap = await guard.db.collection("platform_settings").doc("global").get();
+  const data = (snap.data() ?? {}) as Record<string, unknown>;
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ settings: data });
+  return NextResponse.json({ settings: mapSettingsDoc(data) });
 }
 
 export async function PATCH(req: Request) {
@@ -34,32 +53,26 @@ export async function PATCH(req: Request) {
   }
 
   const updates = {
-    platform_name: String(body.platform_name ?? "IBKHABUDGET").trim(),
+    key: "global",
+    platformName: String(body.platform_name ?? "IBKHABUDGET").trim(),
     tagline: String(body.tagline ?? "SMART BUSINESS. BETTER CONTROL.").trim(),
-    support_email: String(body.support_email ?? "support@ibkhabudget.com").trim(),
-    default_currency: String(body.default_currency ?? "NGN").trim().toUpperCase(),
-    maintenance_mode: Boolean(body.maintenance_mode),
-    allow_new_registrations: Boolean(body.allow_new_registrations),
-    paystack_enabled: Boolean(body.paystack_enabled),
-    flutterwave_enabled: Boolean(body.flutterwave_enabled),
-    grace_period_days: Math.max(0, Math.min(30, Number(body.grace_period_days ?? 5))),
-    backup_retention_days: Math.max(7, Math.min(365, Number(body.backup_retention_days ?? 30))),
-    fcm_notifications_enabled: Boolean(body.fcm_notifications_enabled),
-    updated_by: guard.admin.id,
-    updated_at: new Date().toISOString()
+    supportEmail: String(body.support_email ?? "support@ibkhabudget.com").trim(),
+    defaultCurrency: String(body.default_currency ?? "NGN").trim().toUpperCase(),
+    maintenanceMode: Boolean(body.maintenance_mode),
+    allowNewRegistrations: Boolean(body.allow_new_registrations),
+    paystackEnabled: Boolean(body.paystack_enabled),
+    flutterwaveEnabled: Boolean(body.flutterwave_enabled),
+    gracePeriodDays: Math.max(0, Math.min(30, Number(body.grace_period_days ?? 5))),
+    backupRetentionDays: Math.max(7, Math.min(365, Number(body.backup_retention_days ?? 30))),
+    fcmNotificationsEnabled: Boolean(body.fcm_notifications_enabled),
+    updatedBy: guard.admin.id,
+    updatedAt: FieldValue.serverTimestamp()
   };
 
-  const { data, error } = await guard.supabase
-    .from("platform_settings")
-    .update(updates)
-    .eq("key", "global")
-    .select("*")
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await guard.db.collection("platform_settings").doc("global").set(updates, { merge: true });
 
   await writeAdminAuditLog({
-    supabase: guard.supabase,
+    db: guard.db,
     admin: guard.admin,
     action: "PLATFORM_SETTINGS_UPDATED",
     resourceType: "PLATFORM_SETTINGS",
@@ -68,5 +81,5 @@ export async function PATCH(req: Request) {
     metadata: updates
   });
 
-  return NextResponse.json({ settings: data });
+  return NextResponse.json({ settings: mapSettingsDoc(updates) });
 }

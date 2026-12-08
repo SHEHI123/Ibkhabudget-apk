@@ -1,3 +1,4 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
@@ -17,20 +18,22 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "paymentId is required." }, { status: 400 });
   }
 
-  const { data: payment, error: fetchErr } = await guard.supabase
-    .from("subscription_payments")
-    .select("*")
-    .eq("id", paymentId)
-    .single();
-
-  if (fetchErr || !payment) {
+  const paymentRef = guard.db.collection("subscription_payments").doc(paymentId);
+  const paymentSnap = await paymentRef.get();
+  if (!paymentSnap.exists) {
     return NextResponse.json({ error: "Payment record not found." }, { status: 404 });
   }
 
-  const provider = String(payment.provider).toUpperCase();
+  const payment = paymentSnap.data() as Record<string, unknown>;
+  const provider = String(payment.provider ?? "").toUpperCase();
+  const reference = String(payment.reference ?? "");
+  const userId = String(payment.userId ?? payment.user_id ?? "");
+  const planCode = String(payment.planCode ?? payment.plan_code ?? "STARTER");
+  const billingCycle = String(payment.billingCycle ?? payment.billing_cycle ?? "MONTHLY");
+
   let verifiedOk = false;
-  let providerTxId = String(payment.provider_transaction_id ?? "");
-  let verifiedAmountMinor = Number(payment.amount_minor);
+  let providerTxId = String(payment.providerTransactionId ?? payment.provider_transaction_id ?? "");
+  let verifiedAmountMinor = Number(payment.amountMinor ?? payment.amount_minor ?? 0);
   let gatewayMessage = "";
 
   if (provider === "PAYSTACK") {
@@ -42,12 +45,12 @@ export async function POST(req: Request) {
       );
     }
     const res = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(payment.reference)}`,
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
       { headers: { Authorization: `Bearer ${secret}` } }
     );
     const json = await res.json();
     verifiedOk = res.ok && json.data?.status === "success";
-    providerTxId = String(json.data?.id ?? payment.reference);
+    providerTxId = String(json.data?.id ?? reference);
     if (json.data?.amount) verifiedAmountMinor = Number(json.data.amount);
     gatewayMessage = String(json.message ?? json.data?.gateway_response ?? "");
   } else if (provider === "FLUTTERWAVE") {
@@ -60,7 +63,7 @@ export async function POST(req: Request) {
     }
     const verifyEndpoint = providerTxId
       ? `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(providerTxId)}/verify`
-      : `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(payment.reference)}`;
+      : `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`;
     const res = await fetch(verifyEndpoint, {
       headers: { Authorization: `Bearer ${secret}` }
     });
@@ -76,52 +79,68 @@ export async function POST(req: Request) {
   const nowIso = new Date().toISOString();
   const nextStatus = verifiedOk ? "VERIFIED" : "FAILED";
 
-  await guard.supabase
-    .from("subscription_payments")
-    .update({
-      verification_status: nextStatus,
-      provider_transaction_id: providerTxId,
-      amount_minor: verifiedAmountMinor,
-      verified_at: verifiedOk ? nowIso : null
-    })
-    .eq("id", payment.id);
+  await paymentRef.update({
+    verificationStatus: nextStatus,
+    providerTransactionId: providerTxId,
+    amountMinor: verifiedAmountMinor,
+    verifiedByAdminId: guard.admin.id,
+    ...(verifiedOk ? { verifiedAt: nowIso } : {}),
+    updatedAt: FieldValue.serverTimestamp()
+  });
 
-  if (verifiedOk) {
-    const days = String(payment.billing_cycle).toUpperCase() === "ANNUAL" ? 365 : 30;
-    const renewsAt = new Date(Date.now() + days * 86400_000).toISOString();
-    const graceEndsAt = new Date(Date.now() + (days + 5) * 86400_000).toISOString();
-    await guard.supabase
-      .from("subscriptions")
-      .upsert(
-        {
-          user_id: payment.user_id,
-          plan_code: payment.plan_code,
-          billing_cycle: payment.billing_cycle,
-          status: "ACTIVE",
-          started_at: nowIso,
-          renews_at: renewsAt,
-          grace_ends_at: graceEndsAt,
-          updated_at: nowIso
-        },
-        { onConflict: "user_id" }
-      );
+  if (verifiedOk && userId) {
+    const days = billingCycle.toUpperCase() === "ANNUAL" ? 365 : 30;
+    const nowMs = Date.now();
+    const renewsAtMs = nowMs + days * 86400_000;
+    const graceEndsAtMs = nowMs + (days + 5) * 86400_000;
+
+    const existingSubQuery = await guard.db
+      .collection("subscriptions")
+      .where("userId", "==", userId)
+      .limit(1)
+      .get();
+
+    const targetSubRef = !existingSubQuery.empty
+      ? existingSubQuery.docs[0].ref
+      : guard.db.collection("subscriptions").doc(userId);
+
+    const subPayload = {
+      userId,
+      planCode,
+      billingCycle,
+      status: "ACTIVE",
+      startedAt: nowMs,
+      renewsAt: renewsAtMs,
+      graceEndsAt: graceEndsAtMs,
+      updatedAt: FieldValue.serverTimestamp()
+    };
+
+    if (!existingSubQuery.empty) {
+      await targetSubRef.update(subPayload);
+    } else {
+      await targetSubRef.set({
+        ...subPayload,
+        createdAt: FieldValue.serverTimestamp()
+      });
+    }
   }
 
-  await guard.supabase.from("system_logs").insert({
+  await guard.db.collection("system_logs").add({
     level: verifiedOk ? "INFO" : "WARN",
     service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-    message: `Manual server verification for ${payment.reference}: ${nextStatus} (${gatewayMessage})`,
-    metadata: { paymentId: payment.id, providerTxId }
+    message: `Manual server verification for ${reference}: ${nextStatus} (${gatewayMessage})`,
+    metadata: { paymentId: paymentSnap.id, providerTxId },
+    createdAt: FieldValue.serverTimestamp()
   });
 
   await writeAdminAuditLog({
-    supabase: guard.supabase,
+    db: guard.db,
     admin: guard.admin,
     action: verifiedOk ? "PAYMENT_VERIFIED_MANUALLY" : "PAYMENT_VERIFICATION_FAILED",
     resourceType: "SUBSCRIPTION_PAYMENT",
-    resourceId: payment.id,
+    resourceId: paymentSnap.id,
     req,
-    metadata: { reference: payment.reference, provider, nextStatus }
+    metadata: { reference, provider, nextStatus }
   });
 
   if (!verifiedOk) {

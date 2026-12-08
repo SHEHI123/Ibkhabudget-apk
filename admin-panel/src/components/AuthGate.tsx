@@ -7,7 +7,7 @@ import { AdminProfile } from "@/lib/types";
 import { ErrorBanner } from "./ui/Primitives";
 
 export interface HealthStatus {
-  supabaseConfigured: boolean;
+  firebaseConfigured: boolean;
   schemaReady: boolean;
   bootstrapNeeded: boolean;
   passcodeRequired?: boolean;
@@ -34,7 +34,7 @@ export function AuthGate({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (!health.supabaseConfigured || !health.schemaReady) {
+  if (!health.firebaseConfigured || !health.schemaReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F4F7F5] p-6">
         <div className="w-full max-w-xl rounded-2xl border border-[#E2EAE5] bg-white p-8 shadow-lg">
@@ -51,13 +51,13 @@ export function AuthGate({
           </div>
 
           <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            <p className="font-semibold">Backend Connection Required</p>
+            <p className="font-semibold">Firebase Backend Connection Required</p>
             <p className="mt-1">{health.message}</p>
           </div>
 
           <ol className="mt-5 space-y-2 text-sm text-[#5A6B62]">
-            <li>1. Run Supabase migrations (`20261206000001_ibkhabudget_schema.sql` and `20261207000002_super_admin_platform.sql`).</li>
-            <li>2. Configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `ADMIN_SESSION_SECRET` in `admin-panel/.env.local` (or hosting secrets).</li>
+            <li>1. Create a Firebase Service Account key in Google Cloud / Firebase Console for project <code>gen-lang-client-0468854742</code>.</li>
+            <li>2. Configure <code>FIREBASE_PROJECT_ID</code>, <code>FIREBASE_CLIENT_EMAIL</code>, <code>FIREBASE_PRIVATE_KEY</code>, <code>FIREBASE_DATABASE_ID</code>, and <code>ADMIN_SESSION_SECRET</code> in hosting environment variables (or <code>admin-panel/.env.local</code>).</li>
             <li>3. Click Recheck Connection below to initialize your Super Admin account with mandatory MFA.</li>
           </ol>
 

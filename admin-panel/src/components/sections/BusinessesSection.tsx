@@ -143,7 +143,7 @@ export function BusinessesSection({ token, admin }: { token: string; admin: Admi
         <div>
           <p className="font-bold">Zero-Trust Customer Financial Privacy Enforced</p>
           <p className="text-xs text-[#5A6B62]">
-            Private sales, customer debts, stock movements, and individual business ledgers are isolated by PostgreSQL RLS and excluded from admin queries. Support inspection requires a time-bounded, justified, and audited grant.
+            Private sales, customer debts, stock movements, and individual business ledgers are isolated by Firebase Firestore Security Rules and excluded from admin queries. Support inspection requires a time-bounded, justified, and audited grant.
           </p>
         </div>
       </div>

@@ -33,15 +33,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBusiness
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,7 +50,6 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -78,21 +75,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.auth.GoogleSignInButton
 import com.example.data.local.entity.BusinessEntity
 import com.example.ui.components.IbkhaTopBar
 import com.example.ui.theme.DeepGreen
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.viewmodel.MainViewModel
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,7 +100,7 @@ fun SplashScreen(
     onFinished: () -> Unit
 ) {
     LaunchedEffect(Unit) {
-        delay(1100)
+        delay(900)
         onFinished()
     }
     Box(
@@ -255,317 +252,137 @@ fun OnboardingScreen(
 }
 
 @Composable
-fun LoginScreen(
-    viewModel: MainViewModel,
-    onLoginSuccess: (hasBusiness: Boolean) -> Unit,
-    onNavigateRegister: () -> Unit,
-    onNavigateRecovery: () -> Unit
+fun GoogleAuthGateScreen(
+    isAutoSigningIn: Boolean,
+    onSignedIn: (FirebaseUser) -> Unit
 ) {
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
 
     Scaffold { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(innerPadding),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-                Spacer(modifier = Modifier.height(20.dp))
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Image(
                     painter = painterResource(id = R.drawable.ibkha_launcher_fg),
-                    contentDescription = "IBKHABUDGET",
+                    contentDescription = "IBKHABUDGET Logo",
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(18.dp))
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.auth_welcome_back),
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = stringResource(R.string.auth_sign_in_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it; error = null },
-                    label = { Text(stringResource(R.string.auth_email)) },
-                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("login_email_input")
-                )
                 Spacer(modifier = Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it; error = null },
-                    label = { Text(stringResource(R.string.auth_password)) },
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle password"
-                            )
-                        }
-                    },
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("login_password_input")
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.brand_tagline),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Sign in with Google to synchronize your shops, inventory, sales, and customer ledgers securely in the cloud.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(18.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    TextButton(onClick = onNavigateRecovery) {
-                        Text(stringResource(R.string.auth_forgot_password))
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.CloudDone, contentDescription = null, tint = EmeraldGreen)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Offline-first POS with automatic Firebase sync", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = EmeraldGreen)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Protected multi-business backup & subscription control", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(18.dp))
 
                 if (error != null) {
                     Text(
                         text = error!!,
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                Button(
-                    onClick = {
-                        loading = true
-                        scope.launch {
-                            val res = viewModel.authRepo.loginUser(email, password)
-                            val hasBiz = res.getOrNull()?.let { viewModel.authRepo.hasBusinessesForUser(it.id) } ?: false
-                            withContext(Dispatchers.Main) {
-                                loading = false
-                                res.onSuccess {
-                                    onLoginSuccess(hasBiz)
-                                }.onFailure {
-                                    error = it.message ?: "Login failed"
-                                }
-                            }
-                        }
-                    },
-                    enabled = !loading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("login_submit_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
-                    else Text(stringResource(R.string.auth_login))
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                OutlinedButton(
-                    onClick = onNavigateRegister,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("go_to_register_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(stringResource(R.string.auth_create_account))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun RegisterScreen(
-    viewModel: MainViewModel,
-    onRegistered: () -> Unit,
-    onBack: () -> Unit
-) {
-    var fullName by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    Scaffold(
-        topBar = { IbkhaTopBar(title = stringResource(R.string.auth_create_account), onBack = onBack) }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.auth_register_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-
-                OutlinedTextField(
-                    value = fullName,
-                    onValueChange = { fullName = it; error = null },
-                    label = { Text(stringResource(R.string.auth_full_name)) },
-                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("register_name_input")
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it; error = null },
-                    label = { Text(stringResource(R.string.auth_email)) },
-                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("register_email_input")
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text(stringResource(R.string.auth_phone)) },
-                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("register_phone_input")
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it; error = null },
-                    label = { Text(stringResource(R.string.auth_password)) },
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle password"
-                            )
-                        }
-                    },
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("register_password_input")
-                )
-
-                if (error != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(error!!, color = MaterialTheme.colorScheme.error)
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = {
-                        loading = true
-                        scope.launch {
-                            val res = viewModel.authRepo.registerUser(fullName, email, phone, password)
-                            withContext(Dispatchers.Main) {
-                                loading = false
-                                res.onSuccess { onRegistered() }
-                                    .onFailure { error = it.message ?: "Registration failed" }
-                            }
-                        }
-                    },
-                    enabled = !loading,
-                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("register_submit_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
-                    else Text(stringResource(R.string.auth_register))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PasswordRecoveryScreen(
-    viewModel: MainViewModel,
-    onBack: () -> Unit
-) {
-    var email by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    Scaffold(
-        topBar = { IbkhaTopBar(title = stringResource(R.string.auth_reset_password), onBack = onBack) }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text(stringResource(R.string.auth_email)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = newPassword,
-                    onValueChange = { newPassword = it },
-                    label = { Text("New Password (6+ chars)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (message != null) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = message!!,
-                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
-                    )
                 }
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val res = viewModel.authRepo.resetPassword(email, newPassword)
-                            res.onSuccess {
-                                isError = false
-                                message = "Password updated. You can now sign in."
-                            }.onFailure {
-                                isError = true
-                                message = it.message ?: "Reset failed"
-                            }
-                        }
+
+                GoogleSignInButton(
+                    isLoadingExternal = isAutoSigningIn,
+                    onSignedIn = { user ->
+                        error = null
+                        onSignedIn(user)
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp)
-                ) {
-                    Text(stringResource(R.string.auth_reset_password))
-                }
+                    onError = { msg -> error = msg }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SuspendedAccountScreen(
+    email: String,
+    onSignOut: () -> Unit
+) {
+    Scaffold { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Block,
+                contentDescription = "Account Suspended",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(64.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("Account Suspended", style = MaterialTheme.typography.headlineSmall)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Access for $email has been temporarily suspended by an IBKHABUDGET administrator. Contact support for reinstatement.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 320.dp).height(48.dp)
+            ) {
+                Text("Sign Out")
             }
         }
     }
@@ -894,9 +711,7 @@ fun BusinessRegisterScreen(
                     onClick = {
                         loading = true
                         scope.launch {
-                            val effectiveUserId = userId.ifBlank {
-                                viewModel.preferences.value.currentUserId ?: viewModel.currentUser.value?.id ?: ""
-                            }
+                            val effectiveUserId = userId.ifBlank { viewModel.userId }
                             val parsedTax = if (taxEnabled) taxRate.toDoubleOrNull() ?: 0.0 else 0.0
                             val res = viewModel.authRepo.registerBusiness(
                                 ownerUserId = effectiveUserId,

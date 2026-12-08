@@ -1,0 +1,592 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated IBKHABUDGET user profile synced across mobile and Admin Panel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "avatarUri": { "type": "string" },
+        "emailVerified": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "fullName", "email", "phone", "emailVerified", "suspended", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Registered merchant business workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "logoUri": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "country": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "openingDate": { "type": "integer" },
+        "taxRatePercent": { "type": "number" },
+        "taxEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "name", "category", "ownerName", "phone", "email", "address", "country", "currencyCode", "openingDate", "taxRatePercent", "taxEnabled", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Store branch belonging to a business.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "defaultBranch": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "name", "address", "phone", "defaultBranch", "createdAt", "updatedAt"]
+    },
+    "BusinessSettings": {
+      "title": "BusinessSettings",
+      "description": "Operational and alert configuration per business.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "lowStockAlertEnabled": { "type": "boolean" },
+        "expiryAlertDays": { "type": "integer" },
+        "overdueDebtAlertEnabled": { "type": "boolean" },
+        "receiptFooter": { "type": "string" },
+        "enableWholesalePricing": { "type": "boolean" },
+        "allowNegativeStock": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "lowStockAlertEnabled", "expiryAlertDays", "overdueDebtAlertEnabled", "receiptFooter", "enableWholesalePricing", "allowNegativeStock", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Staff member and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "userId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "staffEmail": { "type": "string" },
+        "staffPhone": { "type": "string" },
+        "roleCode": { "type": "string", "enum": ["OWNER", "ADMIN", "MANAGER", "CASHIER", "INVENTORY_MANAGER", "ACCOUNTANT"] },
+        "branchId": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "staffName", "staffEmail", "staffPhone", "roleCode", "active", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category for inventory classification.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "name", "description", "createdAt", "updatedAt"]
+    },
+    "ExpenseCategory": {
+      "title": "ExpenseCategory",
+      "description": "Operating expense category.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "name", "iconKey", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory SKU and pricing record.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "barcode": { "type": "string" },
+        "imageUri": { "type": "string" },
+        "purchasePriceMinor": { "type": "integer" },
+        "sellingPriceMinor": { "type": "integer" },
+        "wholesalePriceMinor": { "type": "integer" },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "unit": { "type": "string" },
+        "expiryDate": { "type": "integer" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "categoryName", "name", "sku", "barcode", "purchasePriceMinor", "sellingPriceMinor", "wholesalePriceMinor", "quantity", "minStockLevel", "unit", "archived", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable inventory ledger movement.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "movementType": { "type": "string" },
+        "quantityDelta": { "type": "number" },
+        "quantityAfter": { "type": "number" },
+        "unitCostMinor": { "type": "integer" },
+        "reason": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "performedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "productId", "productName", "movementType", "quantityDelta", "quantityAfter", "unitCostMinor", "reason", "performedBy", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "POS sale invoice header.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "subtotalMinor": { "type": "integer" },
+        "discountMinor": { "type": "integer" },
+        "taxMinor": { "type": "integer" },
+        "totalMinor": { "type": "integer" },
+        "totalCostMinor": { "type": "integer" },
+        "amountPaidMinor": { "type": "integer" },
+        "balanceDueMinor": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "TRANSFER", "CARD", "CREDIT", "SPLIT"] },
+        "status": { "type": "string", "enum": ["COMPLETED", "PARTIAL", "CREDIT", "REVERSED"] },
+        "notes": { "type": "string" },
+        "cashierName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "invoiceNumber", "customerName", "subtotalMinor", "discountMinor", "taxMinor", "totalMinor", "totalCostMinor", "amountPaidMinor", "balanceDueMinor", "paymentMethod", "status", "notes", "cashierName", "createdAt", "updatedAt"]
+    },
+    "SaleItem": {
+      "title": "SaleItem",
+      "description": "Line item inside a sale invoice.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "saleId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unitSellingPriceMinor": { "type": "integer" },
+        "unitPurchaseCostMinor": { "type": "integer" },
+        "lineTotalMinor": { "type": "integer" },
+        "lineCostMinor": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "saleId", "productId", "productName", "quantity", "unitSellingPriceMinor", "unitPurchaseCostMinor", "lineTotalMinor", "lineCostMinor", "createdAt", "updatedAt"]
+    },
+    "SalePayment": {
+      "title": "SalePayment",
+      "description": "Payment tendered against a sale.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "saleId": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "reference": { "type": "string" },
+        "receivedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "saleId", "paymentMethod", "amountMinor", "reference", "receivedBy", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase order invoice.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "subtotalMinor": { "type": "integer" },
+        "discountMinor": { "type": "integer" },
+        "taxMinor": { "type": "integer" },
+        "totalMinor": { "type": "integer" },
+        "amountPaidMinor": { "type": "integer" },
+        "balanceDueMinor": { "type": "integer" },
+        "status": { "type": "string", "enum": ["CONFIRMED", "PARTIAL", "CREDIT", "RETURNED"] },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "supplierName", "invoiceNumber", "subtotalMinor", "discountMinor", "taxMinor", "totalMinor", "amountPaidMinor", "balanceDueMinor", "status", "notes", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseItem": {
+      "title": "PurchaseItem",
+      "description": "Line item inside a purchase invoice.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unitPurchasePriceMinor": { "type": "integer" },
+        "lineTotalMinor": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "purchaseId", "productId", "productName", "quantity", "unitPurchasePriceMinor", "lineTotalMinor", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor or wholesale supplier.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "contactPerson": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "name", "contactPerson", "phone", "email", "address", "notes", "createdAt", "updatedAt"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment made to a supplier.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "paymentMethod": { "type": "string" },
+        "reference": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "supplierId", "amountMinor", "paymentMethod", "reference", "notes", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer profile for sales and credit tracking.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "email": { "type": "string" },
+        "notes": { "type": "string" },
+        "registeredAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "fullName", "phone", "address", "email", "notes", "registeredAt", "createdAt", "updatedAt"]
+    },
+    "CustomerDebt": {
+      "title": "CustomerDebt",
+      "description": "Customer credit receivable balance.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "saleId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "originalAmountMinor": { "type": "integer" },
+        "adjustmentsMinor": { "type": "integer" },
+        "dueDate": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "customerId", "customerName", "invoiceNumber", "originalAmountMinor", "adjustmentsMinor", "notes", "createdAt", "updatedAt"]
+    },
+    "DebtPayment": {
+      "title": "DebtPayment",
+      "description": "Customer debt repayment receipt.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "debtId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "paymentMethod": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "debtId", "customerId", "amountMinor", "paymentMethod", "receiptNumber", "notes", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense entry.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "title": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "description": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "transactionDate": { "type": "integer" },
+        "receiptImageUri": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "editHistoryJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "title", "categoryName", "amountMinor", "description", "paymentMethod", "transactionDate", "recordedBy", "editHistoryJson", "createdAt", "updatedAt"]
+    },
+    "CashTransaction": {
+      "title": "CashTransaction",
+      "description": "Cashflow ledger movement.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "direction": { "type": "string", "enum": ["INFLOW", "OUTFLOW"] },
+        "sourceType": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "branchId", "direction", "sourceType", "referenceId", "paymentMethod", "amountMinor", "description", "createdAt", "updatedAt"]
+    },
+    "ReturnRecord": {
+      "title": "ReturnRecord",
+      "description": "Sale or purchase return/reversal record.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "saleId": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "returnType": { "type": "string" },
+        "totalAmountMinor": { "type": "integer" },
+        "reason": { "type": "string" },
+        "authorizedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "returnType", "totalAmountMinor", "reason", "authorizedBy", "createdAt", "updatedAt"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "In-app alert notification for a business.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "type", "title", "message", "read", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Business activity audit trail.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUserId", "businessId", "actorName", "actorRole", "action", "entityType", "entityId", "details", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "SaaS subscription tier pricing and limits.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "monthlyPriceMinor": { "type": "integer" },
+        "annualPriceMinor": { "type": "integer" },
+        "maxProducts": { "type": "integer" },
+        "maxBusinesses": { "type": "integer" },
+        "featuresSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "monthlyPriceMinor", "annualPriceMinor", "maxProducts", "maxBusinesses", "featuresSummary", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "User subscription status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "planCode": { "type": "string" },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "GRACE", "PENDING_VERIFICATION", "EXPIRED", "CANCELLED"] },
+        "startedAt": { "type": "integer" },
+        "renewsAt": { "type": "integer" },
+        "graceEndsAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planCode", "billingCycle", "status", "startedAt", "renewsAt", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Subscription payment transaction record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subscriptionId": { "type": "string" },
+        "planCode": { "type": "string" },
+        "billingCycle": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "provider": { "type": "string" },
+        "reference": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "refundStatus": { "type": "string" },
+        "refundReason": { "type": "string" },
+        "verifiedByAdminId": { "type": "string" },
+        "verifiedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subscriptionId", "planCode", "billingCycle", "amountMinor", "provider", "reference", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support ticket visible in Admin Panel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "NORMAL", "HIGH", "URGENT"] },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "WAITING_CUSTOMER", "RESOLVED", "CLOSED"] },
+        "assignedAdminId": { "type": "string" },
+        "resolutionNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "subject", "message", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "AdminAnnouncement": {
+      "title": "AdminAnnouncement",
+      "description": "Platform-wide announcement created by Admin Panel.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "targetPlan": { "type": "string" },
+        "channel": { "type": "string" },
+        "deliveryStatus": { "type": "string" },
+        "sentCount": { "type": "integer" },
+        "createdByAdminId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "targetPlan", "channel", "deliveryStatus", "sentCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "User profiles" },
+    "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Merchant businesses" },
+    "/branches/{branchId}": { "schema": { "$ref": "#/entities/Branch" }, "description": "Business branches" },
+    "/business_settings/{settingId}": { "schema": { "$ref": "#/entities/BusinessSettings" }, "description": "Business settings" },
+    "/business_members/{memberId}": { "schema": { "$ref": "#/entities/BusinessMember" }, "description": "Business staff members" },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Product categories" },
+    "/expense_categories/{categoryId}": { "schema": { "$ref": "#/entities/ExpenseCategory" }, "description": "Expense categories" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Products inventory" },
+    "/stock_movements/{movementId}": { "schema": { "$ref": "#/entities/StockMovement" }, "description": "Stock movement audit ledger" },
+    "/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "POS sales invoices" },
+    "/sale_items/{itemId}": { "schema": { "$ref": "#/entities/SaleItem" }, "description": "POS sale line items" },
+    "/sale_payments/{paymentId}": { "schema": { "$ref": "#/entities/SalePayment" }, "description": "POS sale payments" },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Supplier purchase invoices" },
+    "/purchase_items/{itemId}": { "schema": { "$ref": "#/entities/PurchaseItem" }, "description": "Purchase line items" },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Suppliers" },
+    "/supplier_payments/{paymentId}": { "schema": { "$ref": "#/entities/SupplierPayment" }, "description": "Supplier payments" },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Customers" },
+    "/customer_debts/{debtId}": { "schema": { "$ref": "#/entities/CustomerDebt" }, "description": "Customer debts" },
+    "/debt_payments/{paymentId}": { "schema": { "$ref": "#/entities/DebtPayment" }, "description": "Customer debt repayments" },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Operating expenses" },
+    "/cash_transactions/{txId}": { "schema": { "$ref": "#/entities/CashTransaction" }, "description": "Cash inflow and outflow ledger" },
+    "/returns/{returnId}": { "schema": { "$ref": "#/entities/ReturnRecord" }, "description": "Sale and purchase returns" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/NotificationRecord" }, "description": "In-app notifications" },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Business audit logs" },
+    "/subscription_plans/{planCode}": { "schema": { "$ref": "#/entities/SubscriptionPlan" }, "description": "SaaS subscription plans" },
+    "/subscriptions/{subId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "User subscriptions" },
+    "/subscription_payments/{paymentId}": { "schema": { "$ref": "#/entities/SubscriptionPayment" }, "description": "Subscription payment records" },
+    "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer support tickets" },
+    "/admin_announcements/{announcementId}": { "schema": { "$ref": "#/entities/AdminAnnouncement" }, "description": "Platform-wide announcements" }
+  }
+}

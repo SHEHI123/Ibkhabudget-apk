@@ -1,67 +1,44 @@
 # IBKHABUDGET Super Admin Panel — Deployment & Operations Guide
 
-**IBKHABUDGET** (`SMART BUSINESS. BETTER CONTROL.`) — Subscription SaaS Super Admin Control Plane integrated with the IBKHABUDGET native Android app and Supabase PostgreSQL backend.
+**IBKHABUDGET** (`SMART BUSINESS. BETTER CONTROL.`) — Subscription SaaS Super Admin Control Plane integrated with the IBKHABUDGET native Android app and **Google Firebase (Cloud Firestore + Firebase Auth + FCM)** backend.
 
 ---
 
 ## 1. Architecture Summary
 
 - **Frontend & API Control Plane**: Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS (`admin-panel/`).
-- **Database & Auth Backend**: Supabase PostgreSQL with Row Level Security (RLS), Edge Functions, and `scrypt` + HMAC-SHA256 admin sessions with mandatory RFC 6238 TOTP Multi-Factor Authentication for privileged roles.
-- **Zero-Trust Customer Privacy**: Private customer business ledgers (`products`, `sales`, `sale_items`, `expenses`, `customer_debts`, `supplier_debts`, `stock_movements`) remain isolated by PostgreSQL RLS. Administrators only inspect metadata/subscription metrics unless a time-bounded, justified `controlled_support_access_grants` record is authorized and executed via the audited `admin_get_business_support_summary` RPC.
+- **Database & Auth Backend**: Google Cloud Firestore (named database `ai-studio-android-ibkhabud-c8233dbb-c587-4a7c-bf28-4af6035ac2d4` in project `gen-lang-client-0468854742`), Firebase Authentication (Google Sign-In via Jetpack Credential Manager on Android), Firebase Cloud Messaging v1, and `scrypt` + HMAC-SHA256 admin sessions with mandatory RFC 6238 TOTP Multi-Factor Authentication for privileged roles.
+- **Zero-Trust Customer Privacy**: Private customer business ledgers (`products`, `sales`, `sale_items`, `expenses`, `customer_debts`, `supplier_debts`, `stock_movements`) remain isolated by strict Firestore Security Rules (`firestore.rules`). Administrators only inspect metadata/subscription metrics unless a time-bounded, justified `controlled_support_access_grants` record is authorized and audited.
 
 ---
 
-## 2. Database Schema & Migrations
+## 2. Firestore Security Rules & Seed Data
 
-Apply both migrations in order on your Supabase PostgreSQL instance (`supabase db push` or Supabase SQL Editor):
-
-1. `supabase/migrations/20261206000001_ibkhabudget_schema.sql` — Core IBKHABUDGET multi-tenant business, inventory, sales, subscription, and sync schema.
-2. `supabase/migrations/20261207000002_super_admin_platform.sql` — RBAC (`admin_roles`, `admin_role_permissions`, `admin_users`), `support_tickets`, `support_ticket_messages`, `controlled_support_access_grants`, `system_logs`, `database_backups`, `platform_settings`, immutable `admin_audit_logs` (guarded by `prevent_audit_log_mutation`), and zero-trust RLS policies.
+- `firestore.rules` enforces strict owner-only access (`ownerUserId == request.auth.uid`) for business data, read-only public/signed-in access for `subscription_plans` and `admin_announcements`, and `allow read, write: if false;` on all internal admin collections (`admin_users`, `admin_audit_logs`, `controlled_support_access_grants`, `system_logs`, `database_backups`).
+- Default subscription tiers (`FREE`, `STARTER`, `PROFESSIONAL`, `BUSINESS_PLUS`) and `platform_settings/global` are automatically seeded on first connection by the Admin Panel.
 
 ---
 
-## 3. Supabase Edge Functions & Payment Webhooks
+## 3. Admin Panel Environment Variables (Vercel / Node.js)
 
-Deploy the Supabase Edge Functions:
-
-```bash
-supabase functions deploy sync-batch
-supabase functions deploy paystack-webhook
-supabase functions deploy flutterwave-webhook
-```
-
-Configure Supabase Edge Function Secrets:
-
-- `PAYSTACK_SECRET_KEY`
-- `FLW_SECRET_KEY`
-- `FLW_WEBHOOK_SECRET_HASH`
-
-Register webhook endpoints in your provider dashboards:
-- **Paystack**: `https://<YOUR_PROJECT_REF>.supabase.co/functions/v1/paystack-webhook`
-- **Flutterwave**: `https://<YOUR_PROJECT_REF>.supabase.co/functions/v1/flutterwave-webhook`
-
----
-
-## 4. Admin Panel Environment Variables
-
-Copy `admin-panel/.env.example` to `admin-panel/.env.local` (or set in Vercel / Cloud Run / Docker environment):
+Copy `admin-panel/.env.example` to `admin-panel/.env.local` (or set in Vercel Project Settings -> Environment Variables):
 
 ```env
-SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=YOUR_SUPABASE_SERVICE_ROLE_KEY
+FIREBASE_PROJECT_ID=gen-lang-client-0468854742
+FIREBASE_DATABASE_ID=ai-studio-android-ibkhabud-c8233dbb-c587-4a7c-bf28-4af6035ac2d4
+FIREBASE_CLIENT_EMAIL=firebase-adminsdk-xxxx@gen-lang-client-0468854742.iam.gserviceaccount.com
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 ADMIN_SESSION_SECRET=REPLACE_WITH_64_CHAR_RANDOM_HEX
 ADMIN_BOOTSTRAP_PASSCODE=OPTIONAL_FIRST_RUN_SECRET
 PAYSTACK_SECRET_KEY=sk_live_or_test_...
 FLUTTERWAVE_SECRET_KEY=FLWSECK_...
-FCM_SERVER_KEY=OPTIONAL_FIREBASE_CLOUD_MESSAGING_KEY
 ```
 
-Never commit `.env.local` or expose `SUPABASE_SERVICE_ROLE_KEY` to client code.
+Alternatively, you can pass `FIREBASE_SERVICE_ACCOUNT_JSON` (raw or base64-encoded service account JSON). Never commit `.env.local` or prefix any Firebase Admin credential with `NEXT_PUBLIC_`.
 
 ---
 
-## 5. Build & Run
+## 4. Build & Run
 
 ```bash
 cd admin-panel
@@ -74,10 +51,10 @@ npm run start
 
 ---
 
-## 6. First-Run Super Admin & MFA Setup
+## 5. First-Run Super Admin & MFA Setup
 
 1. Open the deployed Admin Panel URL (`/`).
-2. When zero `SUPER_ADMIN` rows exist, the **First-Run Super Admin Claim** form appears automatically (optionally protected by `ADMIN_BOOTSTRAP_PASSCODE`).
+2. When zero `SUPER_ADMIN` documents exist in `admin_users`, the **First-Run Super Admin Claim** form appears automatically (optionally protected by `ADMIN_BOOTSTRAP_PASSCODE`).
 3. Create the initial Super Admin account (`>= 10` character password).
 4. Scan or enter the generated Base32 TOTP secret in Google Authenticator / Authy / 1Password and verify the 6-digit code to unlock the console.
-5. Once the first Super Admin exists, the bootstrap route permanently locks (`403`). Additional admins (`Admin`, `Finance Admin`, `Support Agent`, `Technical Admin`, `Marketing Admin`) are provisioned strictly by the `SUPER_ADMIN` inside the **Administrators** section.
+5. Once the first Super Admin exists, the bootstrap route permanently locks (`409`). Additional admins (`Admin`, `Finance Admin`, `Support Agent`, `Technical Admin`, `Marketing Admin`) are provisioned strictly by the `SUPER_ADMIN` inside the **Administrators** section.

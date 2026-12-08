@@ -1,4 +1,6 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { getFirebaseAdmin, toIsoOrNull } from "@/lib/firebase-admin";
 import {
   buildOtpAuthUri,
   generateTotpSecret,
@@ -6,14 +8,13 @@ import {
   verifyPassword,
   writeAdminAuditLog
 } from "@/lib/security";
-import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { AdminRoleCode, PRIVILEGED_MFA_ROLES, ROLE_PERMISSIONS } from "@/lib/types";
 
 export async function POST(req: Request) {
-  const conn = getSupabaseAdmin();
-  if (!conn.configured || !conn.client) {
+  const conn = getFirebaseAdmin();
+  if (!conn.configured || !conn.db) {
     return NextResponse.json(
-      { error: "Supabase database credentials are not configured on the server." },
+      { error: conn.configError ?? "Firebase Admin credentials are not configured on the server." },
       { status: 503 }
     );
   }
@@ -31,61 +32,61 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
   }
 
-  const { data: adminRow, error } = await conn.client
-    .from("admin_users")
-    .select("id, auth_user_id, email, full_name, role_code, password_hash, mfa_enabled, mfa_secret, is_active, last_login_at")
-    .ilike("email", email)
-    .single();
+  const snap = await conn.db
+    .collection("admin_users")
+    .where("email", "==", email)
+    .limit(1)
+    .get();
 
-  if (error || !adminRow) {
+  if (snap.empty) {
     return NextResponse.json({ error: "Invalid administrator credentials." }, { status: 401 });
   }
 
-  if (!adminRow.is_active) {
-    return NextResponse.json({ error: "This administrator account has been suspended." }, { status: 403 });
+  const adminDoc = snap.docs[0];
+  const adminRow = adminDoc.data() as Record<string, unknown>;
+
+  if (adminRow.isActive === false || adminRow.is_active === false) {
+    return NextResponse.json(
+      { error: "This administrator account has been suspended." },
+      { status: 403 }
+    );
   }
 
-  let passwordValid = false;
-  if (adminRow.password_hash) {
-    passwordValid = verifyPassword(password, adminRow.password_hash);
-  } else if (adminRow.auth_user_id) {
-    // Fallback to Supabase Auth password verification when admin is linked to Supabase Auth
-    const { data: authData, error: authErr } = await conn.client.auth.signInWithPassword({
-      email,
-      password
-    });
-    passwordValid = !authErr && Boolean(authData?.user?.id === adminRow.auth_user_id);
-  }
+  const passwordHash = String(adminRow.passwordHash ?? adminRow.password_hash ?? "");
+  const passwordValid = passwordHash ? verifyPassword(password, passwordHash) : false;
 
   if (!passwordValid) {
-    await conn.client.from("system_logs").insert({
+    await conn.db.collection("system_logs").add({
       level: "WARN",
       service: "AUTH",
-      message: `Failed admin sign-in attempt for ${email}`
+      message: `Failed admin sign-in attempt for ${email}`,
+      createdAt: FieldValue.serverTimestamp()
     });
     return NextResponse.json({ error: "Invalid administrator credentials." }, { status: 401 });
   }
 
-  const roleCode = adminRow.role_code as AdminRoleCode;
-  const mfaRequired = PRIVILEGED_MFA_ROLES.has(roleCode) || Boolean(adminRow.mfa_enabled);
+  const roleCode = String(adminRow.roleCode ?? adminRow.role_code) as AdminRoleCode;
+  const fullName = String(adminRow.fullName ?? adminRow.full_name ?? "Admin");
+  const mfaEnabled = Boolean(adminRow.mfaEnabled ?? adminRow.mfa_enabled);
+  const mfaRequired = PRIVILEGED_MFA_ROLES.has(roleCode) || mfaEnabled;
   const permissions = ROLE_PERMISSIONS[roleCode] ?? [];
 
   if (mfaRequired) {
-    let secret = adminRow.mfa_secret as string | null;
-    let needsEnrollment = !adminRow.mfa_enabled || !secret;
+    let secret = (adminRow.mfaSecret ?? adminRow.mfa_secret) as string | null;
+    let needsEnrollment = !mfaEnabled || !secret;
     if (!secret) {
       secret = generateTotpSecret();
-      await conn.client
-        .from("admin_users")
-        .update({ mfa_secret: secret, updated_at: new Date().toISOString() })
-        .eq("id", adminRow.id);
+      await adminDoc.ref.update({
+        mfaSecret: secret,
+        updatedAt: FieldValue.serverTimestamp()
+      });
       needsEnrollment = true;
     }
 
     const pendingToken = signSessionToken(
       {
-        sub: adminRow.id,
-        email: adminRow.email,
+        sub: adminDoc.id,
+        email,
         roleCode,
         mfaVerified: false
       },
@@ -98,42 +99,42 @@ export async function POST(req: Request) {
       needsMfaEnrollment: needsEnrollment,
       ...(needsEnrollment
         ? {
-            otpAuthUri: buildOtpAuthUri(adminRow.email, secret),
+            otpAuthUri: buildOtpAuthUri(email, secret),
             manualSecret: secret
           }
         : {}),
       admin: {
-        id: adminRow.id,
-        email: adminRow.email,
-        fullName: adminRow.full_name,
+        id: adminDoc.id,
+        email,
+        fullName,
         roleCode,
         permissions,
-        mfaEnabled: Boolean(adminRow.mfa_enabled),
+        mfaEnabled,
         mfaRequired,
         mfaVerified: false,
-        lastLoginAt: adminRow.last_login_at ?? null
+        lastLoginAt: toIsoOrNull(adminRow.lastLoginAt ?? adminRow.last_login_at)
       }
     });
   }
 
   const nowIso = new Date().toISOString();
-  await conn.client
-    .from("admin_users")
-    .update({ last_login_at: nowIso, updated_at: nowIso })
-    .eq("id", adminRow.id);
+  await adminDoc.ref.update({
+    lastLoginAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
 
   await writeAdminAuditLog({
-    supabase: conn.client,
-    admin: { id: adminRow.id, email: adminRow.email, roleCode },
+    db: conn.db,
+    admin: { id: adminDoc.id, email, roleCode },
     action: "ADMIN_SIGN_IN",
     resourceType: "SESSION",
-    resourceId: adminRow.id,
+    resourceId: adminDoc.id,
     req
   });
 
   const token = signSessionToken({
-    sub: adminRow.id,
-    email: adminRow.email,
+    sub: adminDoc.id,
+    email,
     roleCode,
     mfaVerified: false
   });
@@ -143,9 +144,9 @@ export async function POST(req: Request) {
     mfaChallengeRequired: false,
     needsMfaEnrollment: false,
     admin: {
-      id: adminRow.id,
-      email: adminRow.email,
-      fullName: adminRow.full_name,
+      id: adminDoc.id,
+      email,
+      fullName,
       roleCode,
       permissions,
       mfaEnabled: false,

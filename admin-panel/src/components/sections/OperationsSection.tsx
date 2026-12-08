@@ -122,7 +122,7 @@ export function MonitoringSection({ token }: { token: string }) {
       ) : logs.length === 0 ? (
         <EmptyState
           title="No Technical Logs"
-          description="No Edge Function, webhook, or sync error events match your selected filters."
+          description="No payment webhook, auth, or Firestore sync error events match your selected filters."
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[#E2EAE5] bg-white shadow-sm">
@@ -217,7 +217,7 @@ export function BackupsSection({ token, admin }: { token: string; admin: AdminPr
         body: { backupType: "MANUAL_VERIFICATION", notes }
       });
       setNotes("");
-      setNotice("Live PostgreSQL integrity snapshot verified and recorded.");
+      setNotice("Live Cloud Firestore integrity snapshot verified and recorded.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Snapshot verification failed");
@@ -237,9 +237,9 @@ export function BackupsSection({ token, admin }: { token: string; admin: AdminPr
             <Database className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-[#18231D]">Supabase PostgreSQL Backup Monitor</h3>
+            <h3 className="text-sm font-bold text-[#18231D]">Cloud Firestore Backup Monitor</h3>
             <p className="text-xs text-[#5A6B62]">
-              Verify live row counts and record SHA-256 deterministic integrity checkpoints.
+              Verify live collection counts and record SHA-256 deterministic integrity checkpoints.
             </p>
           </div>
         </div>
@@ -269,7 +269,7 @@ export function BackupsSection({ token, admin }: { token: string; admin: AdminPr
       ) : items.length === 0 ? (
         <EmptyState
           title="No Backup Checkpoints Yet"
-          description="Click Verify & Record Snapshot to log a SHA-256 PostgreSQL integrity verification record."
+          description="Click Verify & Record Snapshot to log a SHA-256 Cloud Firestore integrity verification record."
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[#E2EAE5] bg-white shadow-sm">
@@ -374,7 +374,7 @@ export function AuditSecuritySection({ token }: { token: string }) {
         <div>
           <p className="font-bold">Append-Only Immutable Audit Trail</p>
           <p className="text-[#5A6B62]">
-            Protected by PostgreSQL database trigger (`prevent_audit_log_mutation`). Audit events cannot be modified or deleted even by privileged roles.
+            Protected by Cloud Firestore Zero-Trust Security Rules (`allow read, write: if false;` on client SDK). Audit events cannot be modified or deleted by mobile clients or unauthenticated requests.
           </p>
         </div>
       </div>
