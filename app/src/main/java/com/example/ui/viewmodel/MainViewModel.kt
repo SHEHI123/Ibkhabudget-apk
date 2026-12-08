@@ -133,10 +133,20 @@ class MainViewModel(
             authRepo.seedReferenceDataIfNeeded()
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
             if (firebaseUser != null && firebaseUser.uid == userId) {
-                runCatching { authRepo.syncFirebaseGoogleUser(firebaseUser) }
+                var cloudWarning: String? = null
+                runCatching {
+                    authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                        if (cloudWarning == null) cloudWarning = msg
+                    }
+                }.onFailure { err ->
+                    cloudWarning = err.message ?: "Firebase sync failed"
+                }
+                if (!cloudWarning.isNullOrBlank()) {
+                    _uiMessage.value = "Firebase sync notice: $cloudWarning"
+                }
             }
             _initialCloudReady.value = true
-            SyncWorker.enqueueImmediateSync(app)
+            SyncWorker.runSyncPass(app)
         }
         viewModelScope.launch {
             authRepo.observeCloudAccountState(
@@ -622,8 +632,24 @@ class MainViewModel(
     }
 
     fun triggerManualSync() {
-        SyncWorker.enqueueImmediateSync(app)
-        _uiMessage.value = "Firebase cloud sync scheduled"
+        viewModelScope.launch {
+            when (val outcome = SyncWorker.runSyncPass(app)) {
+                is com.example.data.remote.SyncOutcome.Success -> {
+                    _uiMessage.value = if (outcome.syncedCount > 0) {
+                        "Synced ${outcome.syncedCount} record(s) to Firebase"
+                    } else {
+                        "All records synced with Firebase"
+                    }
+                }
+                is com.example.data.remote.SyncOutcome.Failure -> {
+                    SyncWorker.enqueueImmediateSync(app)
+                    _uiMessage.value = "Cloud sync pending: ${outcome.reason}"
+                }
+                com.example.data.remote.SyncOutcome.NotAuthenticatedOfflineMode -> {
+                    _uiMessage.value = "Sign in with Google to sync to Firebase"
+                }
+            }
+        }
     }
 
     fun refreshCloudBillingStatus() {

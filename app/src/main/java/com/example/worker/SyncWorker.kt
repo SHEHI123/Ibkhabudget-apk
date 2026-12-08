@@ -25,7 +25,13 @@ import com.example.data.remote.SyncOutcome
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
 class SyncWorker(
@@ -45,6 +51,8 @@ class SyncWorker(
         private const val PERIODIC_WORK_NAME = "ibkhabudget_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "ibkhabudget_immediate_sync"
         private const val CHANNEL_ID = "ibkhabudget_alerts"
+        private val syncMutex = Mutex()
+        private val immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         fun schedulePeriodicSync(context: Context) {
             runCatching {
@@ -64,6 +72,10 @@ class SyncWorker(
         }
 
         fun enqueueImmediateSync(context: Context) {
+            val appCtx = context.applicationContext
+            immediateScope.launch {
+                runCatching { runSyncPass(appCtx) }
+            }
             runCatching {
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -72,7 +84,7 @@ class SyncWorker(
                     .setConstraints(constraints)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .build()
-                WorkManager.getInstance(context).enqueueUniqueWork(
+                WorkManager.getInstance(appCtx).enqueueUniqueWork(
                     IMMEDIATE_WORK_NAME,
                     ExistingWorkPolicy.REPLACE,
                     request
@@ -80,9 +92,9 @@ class SyncWorker(
             }
         }
 
-        suspend fun runSyncPass(context: Context): SyncOutcome {
+        suspend fun runSyncPass(context: Context): SyncOutcome = syncMutex.withLock {
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-                ?: return SyncOutcome.NotAuthenticatedOfflineMode
+                ?: return@withLock SyncOutcome.NotAuthenticatedOfflineMode
 
             val uid = firebaseUser.uid
             val db = IbKhaDatabase.getInstance(context)
@@ -146,7 +158,7 @@ class SyncWorker(
                         postLocalNotification(context, "IBKHABUDGET Sync", "$syncedCount record(s) synced to cloud.")
                     }
                 }
-                return SyncOutcome.Success(syncedCount)
+                return@withLock SyncOutcome.Success(syncedCount)
             }
 
             if (prefs.activeBusinessId != null) {
@@ -160,7 +172,7 @@ class SyncWorker(
                     )
                 )
             }
-            return SyncOutcome.Failure(lastError)
+            return@withLock SyncOutcome.Failure(lastError)
         }
 
         fun postLocalNotification(context: Context, title: String, body: String) {

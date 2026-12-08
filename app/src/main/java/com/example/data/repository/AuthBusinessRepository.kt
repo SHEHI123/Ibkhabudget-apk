@@ -196,7 +196,10 @@ class AuthBusinessRepository(
         return Result.success(user)
     }
 
-    suspend fun syncFirebaseGoogleUser(firebaseUser: FirebaseUser): Result<UserEntity> {
+    suspend fun syncFirebaseGoogleUser(
+        firebaseUser: FirebaseUser,
+        onCloudError: (String) -> Unit = {}
+    ): Result<UserEntity> {
         val email = firebaseUser.email?.trim()?.lowercase()
             ?: return Result.failure(IllegalStateException("Google account has no email address"))
         val displayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
@@ -214,7 +217,9 @@ class AuthBusinessRepository(
 
         firestoreSync?.syncUserProfileAndEnsureFreeSub(firebaseUser)
             ?.onSuccess { suspended -> prefs.setAccountSuspended(suspended) }
+            ?.onFailure { err -> onCloudError(err.message ?: "Could not sync account to Firebase") }
         firestoreSync?.pullAllForUser(firebaseUser.uid)
+            ?.onFailure { err -> onCloudError(err.message ?: "Could not restore cloud data from Firebase") }
 
         val refreshed = authDao.getUserById(firebaseUser.uid) ?: localRes.getOrThrow()
         val businesses = authDao.getBusinessesForOwner(refreshed.id)

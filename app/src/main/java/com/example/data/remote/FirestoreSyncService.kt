@@ -61,25 +61,25 @@ class FirestoreSyncService(
             val uid = firebaseUser.uid
             val email = firebaseUser.email?.trim()?.lowercase()
                 ?: return@withContext Result.failure(IllegalStateException("Google account has no email address"))
-            val displayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
-                ?: email.substringBefore("@")
-            val phone = firebaseUser.phoneNumber?.trim().orEmpty()
-            val photoUrl = firebaseUser.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+            val displayName = (firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: email.substringBefore("@")).take(120)
+            val phone = firebaseUser.phoneNumber?.trim().orEmpty().take(40)
+            val photoUrl = firebaseUser.photoUrl?.toString()?.takeIf { it.isNotBlank() }?.take(500)
 
             try {
                 val userRef = firestore.collection("users").document(uid)
                 val userSnap = userRef.get().await()
                 val existingLocal = authDao.getUserById(uid)
-                val effectivePhone = existingLocal?.phone?.takeIf { it.isNotBlank() } ?: phone
-                val effectiveName = existingLocal?.fullName?.takeIf { it.isNotBlank() } ?: displayName
-                val effectiveAvatar = existingLocal?.avatarUri?.takeIf { it.isNotBlank() } ?: photoUrl
+                val effectivePhone = (existingLocal?.phone?.takeIf { it.isNotBlank() } ?: phone).take(40)
+                val effectiveName = (existingLocal?.fullName?.takeIf { it.isNotBlank() } ?: displayName).take(120).ifBlank { "Owner" }
+                val effectiveAvatar = (existingLocal?.avatarUri?.takeIf { it.isNotBlank() } ?: photoUrl)?.take(500)
                 var isSuspended = false
 
                 if (!userSnap.exists()) {
                     val createPayload = mutableMapOf<String, Any?>(
                         "userId" to uid,
                         "fullName" to effectiveName,
-                        "email" to email,
+                        "email" to email.take(200),
                         "phone" to effectivePhone,
                         "avatarUri" to effectiveAvatar,
                         "emailVerified" to firebaseUser.isEmailVerified,
@@ -91,9 +91,9 @@ class FirestoreSyncService(
                 } else {
                     isSuspended = userSnap.getBoolean("suspended") == true
                     val updatePayload = mutableMapOf<String, Any?>(
-                        "fullName" to (userSnap.getString("fullName")?.takeIf { it.isNotBlank() } ?: effectiveName),
-                        "phone" to (userSnap.getString("phone")?.takeIf { it.isNotBlank() } ?: effectivePhone),
-                        "avatarUri" to (userSnap.getString("avatarUri")?.takeIf { it.isNotBlank() } ?: effectiveAvatar),
+                        "fullName" to (userSnap.getString("fullName")?.takeIf { it.isNotBlank() } ?: effectiveName).take(120),
+                        "phone" to (userSnap.getString("phone")?.takeIf { it.isNotBlank() } ?: effectivePhone).take(40),
+                        "avatarUri" to (userSnap.getString("avatarUri")?.takeIf { it.isNotBlank() } ?: effectiveAvatar)?.take(500),
                         "emailVerified" to (firebaseUser.isEmailVerified || userSnap.getBoolean("emailVerified") == true),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
@@ -149,13 +149,16 @@ class FirestoreSyncService(
         try {
             val userRef = firestore.collection("users").document(user.id)
             val snap = userRef.get().await()
+            val safeName = user.fullName.trim().ifBlank { "Owner" }.take(120)
+            val safePhone = user.phone.trim().take(40)
+            val safeAvatar = user.avatarUri?.takeIf { it.isNotBlank() }?.take(500)
             if (!snap.exists()) {
                 val createMap = mutableMapOf<String, Any?>(
                     "userId" to user.id,
-                    "fullName" to user.fullName,
-                    "email" to user.email,
-                    "phone" to user.phone,
-                    "avatarUri" to user.avatarUri?.takeIf { it.isNotBlank() },
+                    "fullName" to safeName,
+                    "email" to user.email.trim().take(200),
+                    "phone" to safePhone,
+                    "avatarUri" to safeAvatar,
                     "emailVerified" to user.emailVerified,
                     "suspended" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -164,9 +167,9 @@ class FirestoreSyncService(
                 userRef.set(createMap).await()
             } else {
                 val updateMap = mutableMapOf<String, Any?>(
-                    "fullName" to user.fullName,
-                    "phone" to user.phone,
-                    "avatarUri" to user.avatarUri?.takeIf { it.isNotBlank() },
+                    "fullName" to safeName,
+                    "phone" to safePhone,
+                    "avatarUri" to safeAvatar,
                     "emailVerified" to user.emailVerified,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
