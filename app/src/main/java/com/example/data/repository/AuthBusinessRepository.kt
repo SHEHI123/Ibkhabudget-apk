@@ -19,20 +19,45 @@ import com.example.data.local.entity.SubscriptionPaymentEntity
 import com.example.data.local.entity.SubscriptionPlanEntity
 import com.example.data.local.entity.SyncQueueEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.remote.SupabaseCloudRestore
 import com.example.data.remote.SupabaseSyncClient
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 class AuthBusinessRepository(
     private val db: IbKhaDatabase,
     private val prefs: UserPreferencesStore,
-    private val syncClient: SupabaseSyncClient = SupabaseSyncClient()
+    private val syncClient: SupabaseSyncClient = SupabaseSyncClient(),
+    private val onScheduleSync: () -> Unit = {}
 ) {
     private val authDao = db.authBusinessDao()
     private val govDao = db.governanceSyncDao()
     private val invDao = db.inventorySalesDao()
     private val debtDao = db.debtFinanceDao()
+    private var lastSyncTs = 0L
+
+    private fun nextSyncTs(): Long = synchronized(this) {
+        lastSyncTs = maxOf(System.currentTimeMillis(), lastSyncTs + 1L)
+        lastSyncTs
+    }
+
+    private suspend fun enqueue(businessId: String, tableName: String, recordId: String, operation: String, payloadJson: String) {
+        val ts = nextSyncTs()
+        govDao.enqueueSync(
+            SyncQueueEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                tableName = tableName,
+                recordId = recordId,
+                operation = operation,
+                payloadJson = payloadJson,
+                createdAt = ts,
+                updatedAt = ts
+            )
+        )
+    }
 
     suspend fun seedReferenceDataIfNeeded() {
         val roles = listOf(
@@ -243,13 +268,19 @@ class AuthBusinessRepository(
 
         val activeUser = user
         prefs.setSession(activeUser.id, accessToken)
-        val businesses = authDao.getBusinessesForOwner(activeUser.id)
+        if (!accessToken.isNullOrBlank() && syncClient.isConfigured()) {
+            runCatching {
+                SupabaseCloudRestore(db, syncClient).pullAllForUser(activeUser.id, accessToken)
+            }
+        }
+        val refreshedUser = authDao.getUserById(activeUser.id) ?: activeUser
+        val businesses = authDao.getBusinessesForOwner(refreshedUser.id)
         if (businesses.isNotEmpty()) {
             val first = businesses.first()
             val branch = authDao.getDefaultBranch(first.id)
             prefs.setActiveBusiness(first.id, branch?.id)
         }
-        return Result.success(activeUser)
+        return Result.success(refreshedUser)
     }
 
     suspend fun hasBusinessesForUser(userId: String): Boolean {
@@ -281,16 +312,28 @@ class AuthBusinessRepository(
         avatarUri: String?
     ): Result<Unit> {
         val user = authDao.getUserById(userId) ?: return Result.failure(IllegalStateException("User not found"))
-        authDao.updateUser(
-            user.copy(
-                fullName = fullName.trim().ifBlank { user.fullName },
-                phone = phone.trim(),
-                avatarUri = avatarUri ?: user.avatarUri,
-                emailVerified = true,
-                updatedAt = System.currentTimeMillis(),
-                syncStatus = "PENDING"
-            )
+        val updated = user.copy(
+            fullName = fullName.trim().ifBlank { user.fullName },
+            phone = phone.trim(),
+            avatarUri = avatarUri ?: user.avatarUri,
+            emailVerified = true,
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = "PENDING"
         )
+        authDao.updateUser(updated)
+        val token = prefs.preferencesFlow.first().supabaseAccessToken
+        if (!token.isNullOrBlank() && syncClient.isConfigured()) {
+            runCatching {
+                syncClient.upsertUserProfile(
+                    userId = updated.id,
+                    fullName = updated.fullName,
+                    email = updated.email,
+                    phone = updated.phone,
+                    emailVerified = updated.emailVerified,
+                    accessToken = token
+                )
+            }
+        }
         return Result.success(Unit)
     }
 
@@ -451,6 +494,18 @@ class AuthBusinessRepository(
             put("allow_negative_stock", settings.allowNegativeStock)
         }.toString()
 
+        val auditLog = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = ownerMember.staffName,
+            actorRole = "OWNER",
+            action = "BUSINESS_CREATED",
+            entityType = "businesses",
+            entityId = businessId,
+            details = "Registered ${business.name} ($currencyCode)",
+            createdAt = now
+        )
+
         db.withTransaction {
             authDao.insertBusiness(business)
             authDao.insertBranch(mainBranch)
@@ -458,51 +513,53 @@ class AuthBusinessRepository(
             authDao.insertMember(ownerMember)
             defaultCategories.forEach { invDao.insertCategory(it) }
             debtDao.insertExpenseCategories(defaultExpenseCats)
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = ownerMember.staffName,
-                    actorRole = "OWNER",
-                    action = "BUSINESS_CREATED",
-                    entityType = "businesses",
-                    entityId = businessId,
-                    details = "Registered ${business.name} ($currencyCode)"
-                )
-            )
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    tableName = "businesses",
-                    recordId = businessId,
-                    operation = "UPSERT",
-                    payloadJson = syncPayload
-                )
-            )
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    tableName = "branches",
-                    recordId = mainBranch.id,
-                    operation = "UPSERT",
-                    payloadJson = branchPayload
-                )
-            )
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    tableName = "business_settings",
-                    recordId = settings.id,
-                    operation = "UPSERT",
-                    payloadJson = settingsPayload
-                )
-            )
+            govDao.insertAuditLog(auditLog)
+
+            enqueue(businessId, "businesses", businessId, "UPSERT", syncPayload)
+            enqueue(businessId, "branches", mainBranch.id, "UPSERT", branchPayload)
+            enqueue(businessId, "business_settings", settings.id, "UPSERT", settingsPayload)
+            enqueue(businessId, "business_members", ownerMember.id, "UPSERT", buildJsonObject {
+                put("id", ownerMember.id)
+                put("business_id", businessId)
+                put("user_id", ownerUserId)
+                put("staff_name", ownerMember.staffName)
+                put("staff_email", ownerMember.staffEmail)
+                put("staff_phone", ownerMember.staffPhone)
+                put("role_code", ownerMember.roleCode)
+                put("branch_id", branchId)
+                put("is_active", ownerMember.isActive)
+            }.toString())
+            defaultCategories.forEach { cat ->
+                enqueue(businessId, "categories", cat.id, "UPSERT", buildJsonObject {
+                    put("id", cat.id)
+                    put("business_id", businessId)
+                    put("name", cat.name)
+                    put("description", cat.description)
+                }.toString())
+            }
+            defaultExpenseCats.forEach { expCat ->
+                enqueue(businessId, "expense_categories", expCat.id, "UPSERT", buildJsonObject {
+                    put("id", expCat.id)
+                    put("business_id", businessId)
+                    put("name", expCat.name)
+                    put("icon_key", expCat.iconKey)
+                }.toString())
+            }
+            enqueue(businessId, "audit_logs", auditLog.id, "UPSERT", buildJsonObject {
+                put("id", auditLog.id)
+                put("business_id", businessId)
+                put("actor_name", auditLog.actorName)
+                put("actor_role", auditLog.actorRole)
+                put("action", auditLog.action)
+                put("entity_type", auditLog.entityType)
+                put("entity_id", auditLog.entityId)
+                put("details", auditLog.details)
+                put("created_at", SupabaseSyncClient.isoTimestamp(auditLog.createdAt))
+            }.toString())
         }
 
         prefs.setActiveBusiness(businessId, branchId)
+        onScheduleSync()
         return Result.success(business)
     }
 
@@ -560,6 +617,7 @@ class AuthBusinessRepository(
                 )
             )
         }
+        onScheduleSync()
     }
 
     suspend fun addBranch(businessId: String, name: String, address: String, phone: String): Result<Unit> {
@@ -574,24 +632,22 @@ class AuthBusinessRepository(
         )
         db.withTransaction {
             authDao.insertBranch(branch)
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    tableName = "branches",
-                    recordId = branch.id,
-                    operation = "UPSERT",
-                    payloadJson = buildJsonObject {
-                        put("id", branch.id)
-                        put("business_id", businessId)
-                        put("name", branch.name)
-                        put("address", branch.address)
-                        put("phone", branch.phone)
-                        put("is_default", branch.isDefault)
-                    }.toString()
-                )
+            enqueue(
+                businessId = businessId,
+                tableName = "branches",
+                recordId = branch.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("id", branch.id)
+                    put("business_id", businessId)
+                    put("name", branch.name)
+                    put("address", branch.address)
+                    put("phone", branch.phone)
+                    put("is_default", branch.isDefault)
+                }.toString()
             )
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
@@ -614,40 +670,54 @@ class AuthBusinessRepository(
             roleCode = roleCode,
             branchId = branchId
         )
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = actorName,
+            actorRole = "OWNER",
+            action = "STAFF_ADDED",
+            entityType = "business_members",
+            entityId = member.id,
+            details = "Added ${member.staffName} as $roleCode"
+        )
         db.withTransaction {
             authDao.insertMember(member)
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = actorName,
-                    actorRole = "OWNER",
-                    action = "STAFF_ADDED",
-                    entityType = "business_members",
-                    entityId = member.id,
-                    details = "Added ${member.staffName} as $roleCode"
-                )
+            govDao.insertAuditLog(audit)
+            enqueue(
+                businessId = businessId,
+                tableName = "business_members",
+                recordId = member.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("id", member.id)
+                    put("business_id", businessId)
+                    put("staff_name", member.staffName)
+                    put("staff_email", member.staffEmail)
+                    put("staff_phone", member.staffPhone)
+                    put("role_code", member.roleCode)
+                    if (branchId != null) put("branch_id", branchId)
+                    put("is_active", member.isActive)
+                }.toString()
             )
-            govDao.enqueueSync(
-                SyncQueueEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    tableName = "business_members",
-                    recordId = member.id,
-                    operation = "UPSERT",
-                    payloadJson = buildJsonObject {
-                        put("id", member.id)
-                        put("business_id", businessId)
-                        put("staff_name", member.staffName)
-                        put("staff_email", member.staffEmail)
-                        put("staff_phone", member.staffPhone)
-                        put("role_code", member.roleCode)
-                        if (branchId != null) put("branch_id", branchId)
-                        put("is_active", member.isActive)
-                    }.toString()
-                )
+            enqueue(
+                businessId = businessId,
+                tableName = "audit_logs",
+                recordId = audit.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("id", audit.id)
+                    put("business_id", businessId)
+                    put("actor_name", audit.actorName)
+                    put("actor_role", audit.actorRole)
+                    put("action", audit.action)
+                    put("entity_type", audit.entityType)
+                    put("entity_id", audit.entityId)
+                    put("details", audit.details)
+                    put("created_at", SupabaseSyncClient.isoTimestamp(audit.createdAt))
+                }.toString()
             )
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
@@ -694,18 +764,49 @@ class AuthBusinessRepository(
                 )
             }
             if (businessId != null) {
-                govDao.insertNotification(
-                    NotificationEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        type = "SUBSCRIPTION",
-                        title = "Payment Reference Created",
-                        message = "Reference $reference submitted for $planCode ($billingCycle). Awaiting Paystack webhook verification.",
-                        referenceId = reference
-                    )
+                val notif = NotificationEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    type = "SUBSCRIPTION",
+                    title = "Payment Reference Created",
+                    message = "Reference $reference submitted for $planCode ($billingCycle). Awaiting Paystack webhook verification.",
+                    referenceId = reference
+                )
+                govDao.insertNotification(notif)
+                enqueue(
+                    businessId = businessId,
+                    tableName = "notifications",
+                    recordId = notif.id,
+                    operation = "UPSERT",
+                    payloadJson = buildJsonObject {
+                        put("id", notif.id)
+                        put("business_id", businessId)
+                        put("type", notif.type)
+                        put("title", notif.title)
+                        put("message", notif.message)
+                        put("is_read", notif.isRead)
+                        put("created_at", SupabaseSyncClient.isoTimestamp(notif.createdAt))
+                    }.toString()
                 )
             }
         }
+        val token = prefs.preferencesFlow.first().supabaseAccessToken
+        if (!token.isNullOrBlank() && syncClient.isConfigured()) {
+            runCatching {
+                syncClient.upsertSubscriptionPaymentPending(
+                    paymentId = payment.id,
+                    userId = userId,
+                    subscriptionId = subId,
+                    planCode = planCode,
+                    billingCycle = billingCycle,
+                    amountMinor = amountMinor,
+                    provider = provider,
+                    reference = reference,
+                    accessToken = token
+                )
+            }
+        }
+        onScheduleSync()
         return payment
     }
 

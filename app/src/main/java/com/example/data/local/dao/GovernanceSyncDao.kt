@@ -69,8 +69,11 @@ interface GovernanceSyncDao {
     @Update
     suspend fun updateSyncItem(item: SyncQueueEntity)
 
-    @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPendingSyncItems(): List<SyncQueueEntity>
+
+    @Query("SELECT recordId FROM sync_queue WHERE tableName = :tableName AND status IN ('PENDING', 'FAILED', 'IN_PROGRESS')")
+    suspend fun getPendingRecordIdsForTable(tableName: String): List<String>
 
     @Query("SELECT COUNT(*) FROM sync_queue WHERE businessId = :businessId AND status IN ('PENDING', 'FAILED')")
     fun observePendingSyncCount(businessId: String): Flow<Int>

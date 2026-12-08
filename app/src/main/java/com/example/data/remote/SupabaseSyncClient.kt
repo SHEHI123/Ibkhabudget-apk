@@ -4,8 +4,10 @@ import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -17,6 +19,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 sealed class SyncOutcome {
@@ -75,7 +78,8 @@ class SupabaseSyncClient {
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(IllegalStateException("HTTP ${response.code}: ${response.message}"))
+                    val errBody = response.body?.string()?.take(200).orEmpty()
+                    Result.failure(IllegalStateException("HTTP ${response.code}: $errBody"))
                 }
             }
         } catch (e: Exception) {
@@ -108,6 +112,41 @@ class SupabaseSyncClient {
                     Result.success(Unit)
                 } else {
                     Result.failure(IllegalStateException("HTTP ${response.code}: ${response.message}"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchTableRows(
+        tableName: String,
+        filterQuery: String = "",
+        accessToken: String? = null
+    ): Result<JsonArray> = withContext(Dispatchers.IO) {
+        if (!isConfigured()) {
+            return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        }
+        val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+        val anonKey = BuildConfig.SUPABASE_ANON_KEY
+        val bearer = accessToken?.takeIf { it.isNotBlank() } ?: anonKey
+        val query = if (filterQuery.isNotBlank()) "select=*&$filterQuery" else "select=*"
+
+        val request = Request.Builder()
+            .url("$baseUrl/rest/v1/$tableName?$query")
+            .addHeader("apikey", anonKey)
+            .addHeader("Authorization", "Bearer $bearer")
+            .get()
+            .build()
+
+        return@withContext try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val arr = if (raw.isBlank()) JsonArray(emptyList()) else jsonParser.parseToJsonElement(raw).jsonArray
+                    Result.success(arr)
+                } else {
+                    Result.failure(IllegalStateException("HTTP ${response.code}: ${raw.take(200)}"))
                 }
             }
         } catch (e: Exception) {
@@ -239,6 +278,31 @@ class SupabaseSyncClient {
         return upsertRecord("subscriptions", payload, accessToken)
     }
 
+    suspend fun upsertSubscriptionPaymentPending(
+        paymentId: String,
+        userId: String,
+        subscriptionId: String,
+        planCode: String,
+        billingCycle: String,
+        amountMinor: Long,
+        provider: String,
+        reference: String,
+        accessToken: String?
+    ): Result<Unit> {
+        val payload = buildJsonObject {
+            put("id", paymentId)
+            put("user_id", userId)
+            put("subscription_id", subscriptionId)
+            put("plan_code", planCode)
+            put("billing_cycle", billingCycle)
+            put("amount_minor", amountMinor)
+            put("provider", provider)
+            put("reference", reference)
+            put("verification_status", "PENDING_WEBHOOK")
+        }.toString()
+        return upsertRecord("subscription_payments", payload, accessToken)
+    }
+
     private fun parseAuthSession(rawJson: String): SupabaseAuthSession? {
         return runCatching {
             val root = jsonParser.parseToJsonElement(rawJson).jsonObject
@@ -261,6 +325,34 @@ class SupabaseSyncClient {
             val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             sdf.timeZone = TimeZone.getTimeZone("UTC")
             return sdf.format(Date(epochMillis))
+        }
+
+        fun parseIsoMillis(raw: String?): Long? {
+            if (raw.isNullOrBlank()) return null
+            val normalized = raw.trim()
+                .replace("+00:00", "Z")
+                .replace(Regex("\\.\\d+(?=Z$)"), "")
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss",
+                "yyyy-MM-dd HH:mm:ss"
+            )
+            for (pattern in patterns) {
+                val parsed = runCatching {
+                    SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.parse(normalized)?.time
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return runCatching {
+                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).parse(raw.trim())?.time
+            }.getOrNull()
+        }
+
+        fun isUuid(value: String?): Boolean {
+            if (value.isNullOrBlank()) return false
+            return runCatching { UUID.fromString(value) }.isSuccess
         }
     }
 }

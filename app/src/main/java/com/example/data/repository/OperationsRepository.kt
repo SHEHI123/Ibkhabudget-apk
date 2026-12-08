@@ -24,6 +24,7 @@ import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.SupplierEntity
 import com.example.data.local.entity.SupplierPaymentEntity
 import com.example.data.local.entity.SyncQueueEntity
+import com.example.data.remote.SupabaseSyncClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -40,11 +41,20 @@ data class PurchaseLineRequest(
     val unitPurchasePriceMinor: Long
 )
 
-class OperationsRepository(private val db: IbKhaDatabase) {
+class OperationsRepository(
+    private val db: IbKhaDatabase,
+    private val onScheduleSync: () -> Unit = {}
+) {
     private val authDao = db.authBusinessDao()
     private val invDao = db.inventorySalesDao()
     private val debtDao = db.debtFinanceDao()
     private val govDao = db.governanceSyncDao()
+    private var lastSyncTs = 0L
+
+    private fun nextSyncTs(): Long = synchronized(this) {
+        lastSyncTs = maxOf(System.currentTimeMillis(), lastSyncTs + 1L)
+        lastSyncTs
+    }
 
     // --- INVENTORY & CATEGORIES ---
 
@@ -65,6 +75,7 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("description", cat.description)
             }.toString())
         }
+        onScheduleSync()
         return Result.success(cat)
     }
 
@@ -76,6 +87,7 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("business_id", businessId)
             }.toString())
         }
+        onScheduleSync()
     }
 
     suspend fun addProduct(
@@ -135,42 +147,28 @@ class OperationsRepository(private val db: IbKhaDatabase) {
 
         db.withTransaction {
             invDao.insertProduct(product)
+            enqueueSync(businessId, "products", product.id, "UPSERT", productJson(product))
             if (product.quantity > 0.0) {
-                invDao.insertStockMovement(
-                    StockMovementEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = product.id,
-                        productName = product.name,
-                        movementType = "OPENING_STOCK",
-                        quantityDelta = product.quantity,
-                        quantityAfter = product.quantity,
-                        unitCostMinor = product.purchasePriceMinor,
-                        reason = "Initial opening stock",
-                        performedBy = performedBy,
-                        createdAt = now
-                    )
+                val openingMove = StockMovementEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = branchId,
+                    productId = product.id,
+                    productName = product.name,
+                    movementType = "OPENING_STOCK",
+                    quantityDelta = product.quantity,
+                    quantityAfter = product.quantity,
+                    unitCostMinor = product.purchasePriceMinor,
+                    reason = "Initial opening stock",
+                    performedBy = performedBy,
+                    createdAt = now
                 )
+                invDao.insertStockMovement(openingMove)
+                enqueueSync(businessId, "stock_movements", openingMove.id, "UPSERT", stockMovementJson(openingMove))
             }
             checkAndNotifyStockLevel(product)
-            enqueueSync(businessId, "products", product.id, "UPSERT", buildJsonObject {
-                put("id", product.id)
-                put("business_id", businessId)
-                put("branch_id", branchId)
-                put("category_name", product.categoryName)
-                put("name", product.name)
-                put("sku", product.sku)
-                put("barcode", product.barcode)
-                put("purchase_price_minor", product.purchasePriceMinor)
-                put("selling_price_minor", product.sellingPriceMinor)
-                put("wholesale_price_minor", product.wholesalePriceMinor)
-                put("quantity", product.quantity)
-                put("min_stock_level", product.minStockLevel)
-                put("unit", product.unit)
-                put("is_archived", product.isArchived)
-            }.toString())
         }
+        onScheduleSync()
         return Result.success(product)
     }
 
@@ -210,69 +208,49 @@ class OperationsRepository(private val db: IbKhaDatabase) {
             updatedAt = now,
             syncStatus = "PENDING"
         )
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = performedBy,
+            actorRole = "STAFF",
+            action = "PRODUCT_UPDATED",
+            entityType = "products",
+            entityId = productId,
+            details = "Updated metadata/pricing for ${updated.name}",
+            createdAt = now
+        )
         db.withTransaction {
             invDao.updateProduct(updated)
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = performedBy,
-                    actorRole = "STAFF",
-                    action = "PRODUCT_UPDATED",
-                    entityType = "products",
-                    entityId = productId,
-                    details = "Updated metadata/pricing for ${updated.name}"
-                )
-            )
-            enqueueSync(businessId, "products", productId, "UPSERT", buildJsonObject {
-                put("id", productId)
-                put("business_id", businessId)
-                put("branch_id", updated.branchId)
-                put("category_name", updated.categoryName)
-                put("name", updated.name)
-                put("sku", updated.sku)
-                put("barcode", updated.barcode)
-                put("purchase_price_minor", updated.purchasePriceMinor)
-                put("selling_price_minor", updated.sellingPriceMinor)
-                put("wholesale_price_minor", updated.wholesalePriceMinor)
-                put("quantity", updated.quantity)
-                put("min_stock_level", updated.minStockLevel)
-                put("unit", updated.unit)
-                put("is_archived", updated.isArchived)
-            }.toString())
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "products", productId, "UPSERT", productJson(updated))
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
     suspend fun archiveProduct(businessId: String, productId: String, archive: Boolean, actorName: String) {
         val existing = invDao.getProductById(productId, businessId) ?: return
-        val updated = existing.copy(isArchived = archive, updatedAt = System.currentTimeMillis(), syncStatus = "PENDING")
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(isArchived = archive, updatedAt = now, syncStatus = "PENDING")
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = actorName,
+            actorRole = "STAFF",
+            action = if (archive) "PRODUCT_ARCHIVED" else "PRODUCT_RESTORED",
+            entityType = "products",
+            entityId = productId,
+            details = "${if (archive) "Archived" else "Restored"} ${existing.name}",
+            createdAt = now
+        )
         db.withTransaction {
             invDao.updateProduct(updated)
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = actorName,
-                    actorRole = "STAFF",
-                    action = if (archive) "PRODUCT_ARCHIVED" else "PRODUCT_RESTORED",
-                    entityType = "products",
-                    entityId = productId,
-                    details = "${if (archive) "Archived" else "Restored"} ${existing.name}"
-                )
-            )
-            enqueueSync(businessId, "products", productId, "UPSERT", buildJsonObject {
-                put("id", updated.id)
-                put("business_id", businessId)
-                put("branch_id", updated.branchId)
-                put("name", updated.name)
-                put("sku", updated.sku)
-                put("purchase_price_minor", updated.purchasePriceMinor)
-                put("selling_price_minor", updated.sellingPriceMinor)
-                put("quantity", updated.quantity)
-                put("is_archived", updated.isArchived)
-            }.toString())
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "products", productId, "UPSERT", productJson(updated))
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
     }
 
     suspend fun adjustStock(
@@ -318,32 +296,23 @@ class OperationsRepository(private val db: IbKhaDatabase) {
             )
             invDao.insertStockMovement(mov)
             checkAndNotifyStockLevel(updated)
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = performedBy,
-                    actorRole = "STAFF",
-                    action = "STOCK_$movementType",
-                    entityType = "stock_movements",
-                    entityId = mov.id,
-                    details = "${product.name}: ${if (quantityDelta >= 0) "+" else ""}$quantityDelta ($fullReason)"
-                )
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = performedBy,
+                actorRole = "STAFF",
+                action = "STOCK_$movementType",
+                entityType = "stock_movements",
+                entityId = mov.id,
+                details = "${product.name}: ${if (quantityDelta >= 0) "+" else ""}$quantityDelta ($fullReason)",
+                createdAt = now
             )
-            enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", buildJsonObject {
-                put("id", mov.id)
-                put("business_id", businessId)
-                put("branch_id", branchId)
-                put("product_id", productId)
-                put("product_name", product.name)
-                put("movement_type", movementType)
-                put("quantity_delta", quantityDelta)
-                put("quantity_after", newQty)
-                put("unit_cost_minor", product.purchasePriceMinor)
-                put("reason", fullReason.trim())
-                put("performed_by", performedBy)
-            }.toString())
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "products", updated.id, "UPSERT", productJson(updated))
+            enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", stockMovementJson(mov))
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
@@ -451,91 +420,6 @@ class OperationsRepository(private val db: IbKhaDatabase) {
             invDao.insertSale(sale)
             invDao.insertSaleItems(saleItems)
 
-            for ((product, qtySold) in productsToUpdate) {
-                val newQty = product.quantity - qtySold
-                val updatedProduct = product.copy(quantity = newQty, updatedAt = now, syncStatus = "PENDING")
-                invDao.updateProduct(updatedProduct)
-                invDao.insertStockMovement(
-                    StockMovementEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = product.id,
-                        productName = product.name,
-                        movementType = "SALE",
-                        quantityDelta = -qtySold,
-                        quantityAfter = newQty,
-                        unitCostMinor = product.purchasePriceMinor,
-                        reason = "Sale $invoiceNo",
-                        referenceId = saleId,
-                        performedBy = cashierName,
-                        createdAt = now
-                    )
-                )
-                checkAndNotifyStockLevel(updatedProduct)
-            }
-
-            if (effectivePaid > 0L) {
-                val payMethod = if (paymentMethod == "CREDIT") "CASH" else paymentMethod
-                invDao.insertSalePayment(
-                    SalePaymentEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        saleId = saleId,
-                        paymentMethod = payMethod,
-                        amountMinor = effectivePaid,
-                        reference = invoiceNo,
-                        receivedBy = cashierName,
-                        createdAt = now
-                    )
-                )
-                debtDao.insertCashTransaction(
-                    CashTransactionEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        branchId = branchId,
-                        direction = "INFLOW",
-                        sourceType = "SALE_PAYMENT",
-                        referenceId = saleId,
-                        paymentMethod = payMethod,
-                        amountMinor = effectivePaid,
-                        description = "Sale $invoiceNo (${sale.customerName})",
-                        createdAt = now
-                    )
-                )
-            }
-
-            if (balanceDue > 0L && !customerId.isNullOrBlank()) {
-                debtDao.insertCustomerDebt(
-                    CustomerDebtEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        customerId = customerId,
-                        customerName = sale.customerName,
-                        saleId = saleId,
-                        invoiceNumber = invoiceNo,
-                        originalAmountMinor = balanceDue,
-                        dueDate = dueDateMillis ?: (now + 14L * 24 * 60 * 60 * 1000),
-                        notes = "Credit balance from $invoiceNo",
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                )
-            }
-
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = cashierName,
-                    actorRole = "STAFF",
-                    action = "SALE_COMPLETED",
-                    entityType = "sales",
-                    entityId = saleId,
-                    details = "Invoice $invoiceNo • Total ${sale.totalMinor} minor • $paymentMethod",
-                    createdAt = now
-                )
-            )
             enqueueSync(businessId, "sales", saleId, "UPSERT", buildJsonObject {
                 put("id", saleId)
                 put("business_id", businessId)
@@ -554,9 +438,124 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("status", status)
                 put("notes", sale.notes)
                 put("cashier_name", cashierName)
-                put("created_at", com.example.data.remote.SupabaseSyncClient.isoTimestamp(now))
+                put("created_at", SupabaseSyncClient.isoTimestamp(now))
             }.toString())
+
+            saleItems.forEach { item ->
+                enqueueSync(businessId, "sale_items", item.id, "UPSERT", buildJsonObject {
+                    put("id", item.id)
+                    put("business_id", businessId)
+                    put("sale_id", saleId)
+                    put("product_id", item.productId)
+                    put("product_name", item.productName)
+                    put("quantity", item.quantity)
+                    put("unit_selling_price_minor", item.unitSellingPriceMinor)
+                    put("unit_purchase_cost_minor", item.unitPurchaseCostMinor)
+                    put("line_total_minor", item.lineTotalMinor)
+                    put("line_cost_minor", item.lineCostMinor)
+                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                }.toString())
+            }
+
+            for ((product, qtySold) in productsToUpdate) {
+                val newQty = product.quantity - qtySold
+                val updatedProduct = product.copy(quantity = newQty, updatedAt = now, syncStatus = "PENDING")
+                invDao.updateProduct(updatedProduct)
+                enqueueSync(businessId, "products", updatedProduct.id, "UPSERT", productJson(updatedProduct))
+
+                val mov = StockMovementEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = branchId,
+                    productId = product.id,
+                    productName = product.name,
+                    movementType = "SALE",
+                    quantityDelta = -qtySold,
+                    quantityAfter = newQty,
+                    unitCostMinor = product.purchasePriceMinor,
+                    reason = "Sale $invoiceNo",
+                    referenceId = saleId,
+                    performedBy = cashierName,
+                    createdAt = now
+                )
+                invDao.insertStockMovement(mov)
+                enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", stockMovementJson(mov))
+                checkAndNotifyStockLevel(updatedProduct)
+            }
+
+            if (effectivePaid > 0L) {
+                val payMethod = if (paymentMethod == "CREDIT") "CASH" else paymentMethod
+                val salePay = SalePaymentEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    saleId = saleId,
+                    paymentMethod = payMethod,
+                    amountMinor = effectivePaid,
+                    reference = invoiceNo,
+                    receivedBy = cashierName,
+                    createdAt = now
+                )
+                invDao.insertSalePayment(salePay)
+                enqueueSync(businessId, "sale_payments", salePay.id, "UPSERT", buildJsonObject {
+                    put("id", salePay.id)
+                    put("business_id", businessId)
+                    put("sale_id", saleId)
+                    put("payment_method", salePay.paymentMethod)
+                    put("amount_minor", salePay.amountMinor)
+                    put("reference", salePay.reference)
+                    put("received_by", salePay.receivedBy)
+                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                }.toString())
+
+                val cashTx = CashTransactionEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = branchId,
+                    direction = "INFLOW",
+                    sourceType = "SALE_PAYMENT",
+                    referenceId = saleId,
+                    paymentMethod = payMethod,
+                    amountMinor = effectivePaid,
+                    description = "Sale $invoiceNo (${sale.customerName})",
+                    createdAt = now
+                )
+                debtDao.insertCashTransaction(cashTx)
+                enqueueSync(businessId, "cash_transactions", cashTx.id, "UPSERT", cashTxJson(cashTx))
+            }
+
+            if (balanceDue > 0L && !customerId.isNullOrBlank()) {
+                val debt = CustomerDebtEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    customerId = customerId,
+                    customerName = sale.customerName,
+                    saleId = saleId,
+                    invoiceNumber = invoiceNo,
+                    originalAmountMinor = balanceDue,
+                    dueDate = dueDateMillis ?: (now + 14L * 24 * 60 * 60 * 1000),
+                    notes = "Credit balance from $invoiceNo",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                debtDao.insertCustomerDebt(debt)
+                enqueueSync(businessId, "customer_debts", debt.id, "UPSERT", customerDebtJson(debt))
+            }
+
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = cashierName,
+                actorRole = "STAFF",
+                action = "SALE_COMPLETED",
+                entityType = "sales",
+                entityId = saleId,
+                details = "Invoice $invoiceNo • Total ${sale.totalMinor} minor • $paymentMethod",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(sale)
     }
 
@@ -575,99 +574,122 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         val now = System.currentTimeMillis()
 
         db.withTransaction {
-            invDao.updateSale(sale.copy(status = "REVERSED", updatedAt = now, syncStatus = "PENDING"))
-            invDao.insertReturn(
-                ReturnEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    saleId = saleId,
-                    returnType = "SALE_REVERSAL",
-                    totalAmountMinor = sale.totalMinor,
-                    reason = reason.ifBlank { "Authorized sale reversal" },
-                    authorizedBy = authorizedBy,
-                    createdAt = now
-                )
-            )
-            for (item in items) {
-                val product = invDao.getProductById(item.productId, businessId)
-                if (product != null) {
-                    val restoredQty = product.quantity + item.quantity
-                    invDao.updateProduct(product.copy(quantity = restoredQty, updatedAt = now, syncStatus = "PENDING"))
-                    invDao.insertStockMovement(
-                        StockMovementEntity(
-                            id = SecurityUtils.newUuid(),
-                            businessId = businessId,
-                            branchId = sale.branchId,
-                            productId = product.id,
-                            productName = product.name,
-                            movementType = "REVERSAL",
-                            quantityDelta = item.quantity,
-                            quantityAfter = restoredQty,
-                            unitCostMinor = item.unitPurchaseCostMinor,
-                            reason = "Reversal of ${sale.invoiceNumber}: $reason",
-                            referenceId = saleId,
-                            performedBy = authorizedBy,
-                            createdAt = now
-                        )
-                    )
-                }
-            }
-            if (sale.amountPaidMinor > 0L) {
-                debtDao.insertCashTransaction(
-                    CashTransactionEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        branchId = sale.branchId,
-                        direction = "OUTFLOW",
-                        sourceType = "REFUND",
-                        referenceId = saleId,
-                        paymentMethod = sale.paymentMethod,
-                        amountMinor = sale.amountPaidMinor,
-                        description = "Refund for reversed ${sale.invoiceNumber}",
-                        createdAt = now
-                    )
-                )
-            }
-            val linkedDebt = debtDao.getCustomerDebtBySaleId(saleId, businessId)
-            if (linkedDebt != null) {
-                val paidOnDebt = debtDao.getTotalPaidForDebt(linkedDebt.id, businessId)
-                val exactAdjustment = (linkedDebt.originalAmountMinor - paidOnDebt).coerceAtLeast(0L)
-                debtDao.updateCustomerDebt(
-                    linkedDebt.copy(
-                        adjustmentsMinor = exactAdjustment,
-                        notes = "${linkedDebt.notes} [Reversed]",
-                        updatedAt = now
-                    )
-                )
-            }
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = authorizedBy,
-                    actorRole = "OWNER",
-                    action = "SALE_REVERSED",
-                    entityType = "sales",
-                    entityId = saleId,
-                    details = "Reversed ${sale.invoiceNumber}: $reason",
-                    createdAt = now
-                )
-            )
+            val reversedSale = sale.copy(status = "REVERSED", updatedAt = now, syncStatus = "PENDING")
+            invDao.updateSale(reversedSale)
             enqueueSync(businessId, "sales", saleId, "UPSERT", buildJsonObject {
                 put("id", saleId)
                 put("business_id", businessId)
                 put("branch_id", sale.branchId)
                 put("invoice_number", sale.invoiceNumber)
+                if (!sale.customerId.isNullOrBlank()) put("customer_id", sale.customerId)
+                put("customer_name", sale.customerName)
                 put("subtotal_minor", sale.subtotalMinor)
+                put("discount_minor", sale.discountMinor)
+                put("tax_minor", sale.taxMinor)
                 put("total_minor", sale.totalMinor)
                 put("total_cost_minor", sale.totalCostMinor)
                 put("amount_paid_minor", sale.amountPaidMinor)
                 put("balance_due_minor", sale.balanceDueMinor)
                 put("payment_method", sale.paymentMethod)
                 put("status", "REVERSED")
+                put("notes", sale.notes)
                 put("cashier_name", sale.cashierName)
+                put("updated_at", SupabaseSyncClient.isoTimestamp(now))
             }.toString())
+
+            val ret = ReturnEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                saleId = saleId,
+                returnType = "SALE_REVERSAL",
+                totalAmountMinor = sale.totalMinor,
+                reason = reason.ifBlank { "Authorized sale reversal" },
+                authorizedBy = authorizedBy,
+                createdAt = now
+            )
+            invDao.insertReturn(ret)
+            enqueueSync(businessId, "returns", ret.id, "UPSERT", buildJsonObject {
+                put("id", ret.id)
+                put("business_id", businessId)
+                put("sale_id", saleId)
+                put("return_type", ret.returnType)
+                put("total_amount_minor", ret.totalAmountMinor)
+                put("reason", ret.reason)
+                put("authorized_by", ret.authorizedBy)
+                put("created_at", SupabaseSyncClient.isoTimestamp(now))
+            }.toString())
+
+            for (item in items) {
+                val product = invDao.getProductById(item.productId, businessId)
+                if (product != null) {
+                    val restoredQty = product.quantity + item.quantity
+                    val updatedProduct = product.copy(quantity = restoredQty, updatedAt = now, syncStatus = "PENDING")
+                    invDao.updateProduct(updatedProduct)
+                    enqueueSync(businessId, "products", updatedProduct.id, "UPSERT", productJson(updatedProduct))
+
+                    val mov = StockMovementEntity(
+                        id = SecurityUtils.newUuid(),
+                        businessId = businessId,
+                        branchId = sale.branchId,
+                        productId = product.id,
+                        productName = product.name,
+                        movementType = "REVERSAL",
+                        quantityDelta = item.quantity,
+                        quantityAfter = restoredQty,
+                        unitCostMinor = item.unitPurchaseCostMinor,
+                        reason = "Reversal of ${sale.invoiceNumber}: $reason",
+                        referenceId = saleId,
+                        performedBy = authorizedBy,
+                        createdAt = now
+                    )
+                    invDao.insertStockMovement(mov)
+                    enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", stockMovementJson(mov))
+                }
+            }
+            if (sale.amountPaidMinor > 0L) {
+                val refundTx = CashTransactionEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = sale.branchId,
+                    direction = "OUTFLOW",
+                    sourceType = "REFUND",
+                    referenceId = saleId,
+                    paymentMethod = sale.paymentMethod,
+                    amountMinor = sale.amountPaidMinor,
+                    description = "Refund for reversed ${sale.invoiceNumber}",
+                    createdAt = now
+                )
+                debtDao.insertCashTransaction(refundTx)
+                enqueueSync(businessId, "cash_transactions", refundTx.id, "UPSERT", cashTxJson(refundTx))
+            }
+            val linkedDebt = debtDao.getCustomerDebtBySaleId(saleId, businessId)
+            if (linkedDebt != null) {
+                val paidOnDebt = debtDao.getTotalPaidForDebt(linkedDebt.id, businessId)
+                val exactAdjustment = (linkedDebt.originalAmountMinor - paidOnDebt).coerceAtLeast(0L)
+                val updatedDebt = linkedDebt.copy(
+                    adjustmentsMinor = exactAdjustment,
+                    notes = "${linkedDebt.notes} [Reversed]",
+                    updatedAt = now,
+                    syncStatus = "PENDING"
+                )
+                debtDao.updateCustomerDebt(updatedDebt)
+                enqueueSync(businessId, "customer_debts", updatedDebt.id, "UPSERT", customerDebtJson(updatedDebt))
+            }
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = authorizedBy,
+                actorRole = "OWNER",
+                action = "SALE_REVERSED",
+                entityType = "sales",
+                entityId = saleId,
+                details = "Reversed ${sale.invoiceNumber}: $reason",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
@@ -703,8 +725,10 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("phone", supplier.phone)
                 put("email", supplier.email)
                 put("address", supplier.address)
+                put("notes", supplier.notes)
             }.toString())
         }
+        onScheduleSync()
         return Result.success(supplier)
     }
 
@@ -783,96 +807,107 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         db.withTransaction {
             debtDao.insertPurchase(purchase)
             debtDao.insertPurchaseItems(items)
+            enqueueSync(businessId, "purchases", purchaseId, "UPSERT", purchaseJson(purchase))
+            items.forEach { item ->
+                enqueueSync(businessId, "purchase_items", item.id, "UPSERT", buildJsonObject {
+                    put("id", item.id)
+                    put("business_id", businessId)
+                    put("purchase_id", purchaseId)
+                    put("product_id", item.productId)
+                    put("product_name", item.productName)
+                    put("quantity", item.quantity)
+                    put("unit_purchase_price_minor", item.unitPurchasePriceMinor)
+                    put("line_total_minor", item.lineTotalMinor)
+                    put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                }.toString())
+            }
             for ((product, line) in updates) {
                 val newQty = product.quantity + line.quantity
-                invDao.updateProduct(
-                    product.copy(
-                        quantity = newQty,
-                        purchasePriceMinor = if (line.unitPurchasePriceMinor > 0L) line.unitPurchasePriceMinor else product.purchasePriceMinor,
-                        updatedAt = now,
-                        syncStatus = "PENDING"
-                    )
+                val updatedProduct = product.copy(
+                    quantity = newQty,
+                    purchasePriceMinor = if (line.unitPurchasePriceMinor > 0L) line.unitPurchasePriceMinor else product.purchasePriceMinor,
+                    updatedAt = now,
+                    syncStatus = "PENDING"
                 )
-                invDao.insertStockMovement(
-                    StockMovementEntity(
-                        id = SecurityUtils.newUuid(),
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = product.id,
-                        productName = product.name,
-                        movementType = "PURCHASE",
-                        quantityDelta = line.quantity,
-                        quantityAfter = newQty,
-                        unitCostMinor = line.unitPurchasePriceMinor,
-                        reason = "Purchase $invoiceNo from ${purchase.supplierName}",
-                        referenceId = purchaseId,
-                        performedBy = recordedBy,
-                        createdAt = now
-                    )
+                invDao.updateProduct(updatedProduct)
+                enqueueSync(businessId, "products", updatedProduct.id, "UPSERT", productJson(updatedProduct))
+
+                val mov = StockMovementEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = branchId,
+                    productId = product.id,
+                    productName = product.name,
+                    movementType = "PURCHASE",
+                    quantityDelta = line.quantity,
+                    quantityAfter = newQty,
+                    unitCostMinor = line.unitPurchasePriceMinor,
+                    reason = "Purchase $invoiceNo from ${purchase.supplierName}",
+                    referenceId = purchaseId,
+                    performedBy = recordedBy,
+                    createdAt = now
                 )
+                invDao.insertStockMovement(mov)
+                enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", stockMovementJson(mov))
             }
             if (paid > 0L) {
                 if (!supplierId.isNullOrBlank()) {
-                    debtDao.insertSupplierPayment(
-                        SupplierPaymentEntity(
-                            id = SecurityUtils.newUuid(),
-                            businessId = businessId,
-                            supplierId = supplierId,
-                            purchaseId = purchaseId,
-                            amountMinor = paid,
-                            paymentMethod = paymentMethod,
-                            reference = invoiceNo,
-                            notes = "Initial payment on $invoiceNo",
-                            recordedBy = recordedBy,
-                            createdAt = now
-                        )
-                    )
-                }
-                debtDao.insertCashTransaction(
-                    CashTransactionEntity(
+                    val supPay = SupplierPaymentEntity(
                         id = SecurityUtils.newUuid(),
                         businessId = businessId,
-                        branchId = branchId,
-                        direction = "OUTFLOW",
-                        sourceType = "SUPPLIER_PAYMENT",
-                        referenceId = purchaseId,
-                        paymentMethod = paymentMethod,
+                        supplierId = supplierId,
+                        purchaseId = purchaseId,
                         amountMinor = paid,
-                        description = "Purchase $invoiceNo (${purchase.supplierName})",
+                        paymentMethod = paymentMethod,
+                        reference = invoiceNo,
+                        notes = "Initial payment on $invoiceNo",
+                        recordedBy = recordedBy,
                         createdAt = now
                     )
-                )
-            }
-            govDao.insertAuditLog(
-                AuditLogEntity(
+                    debtDao.insertSupplierPayment(supPay)
+                    enqueueSync(businessId, "supplier_payments", supPay.id, "UPSERT", buildJsonObject {
+                        put("id", supPay.id)
+                        put("business_id", businessId)
+                        put("supplier_id", supplierId)
+                        put("purchase_id", purchaseId)
+                        put("amount_minor", paid)
+                        put("payment_method", paymentMethod)
+                        put("reference", invoiceNo)
+                        put("notes", supPay.notes)
+                        put("recorded_by", recordedBy)
+                        put("created_at", SupabaseSyncClient.isoTimestamp(now))
+                    }.toString())
+                }
+                val cashTx = CashTransactionEntity(
                     id = SecurityUtils.newUuid(),
                     businessId = businessId,
-                    actorName = recordedBy,
-                    actorRole = "STAFF",
-                    action = "PURCHASE_CONFIRMED",
-                    entityType = "purchases",
-                    entityId = purchaseId,
-                    details = "PO $invoiceNo • ${purchase.supplierName}",
+                    branchId = branchId,
+                    direction = "OUTFLOW",
+                    sourceType = "SUPPLIER_PAYMENT",
+                    referenceId = purchaseId,
+                    paymentMethod = paymentMethod,
+                    amountMinor = paid,
+                    description = "Purchase $invoiceNo (${purchase.supplierName})",
                     createdAt = now
                 )
+                debtDao.insertCashTransaction(cashTx)
+                enqueueSync(businessId, "cash_transactions", cashTx.id, "UPSERT", cashTxJson(cashTx))
+            }
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = recordedBy,
+                actorRole = "STAFF",
+                action = "PURCHASE_CONFIRMED",
+                entityType = "purchases",
+                entityId = purchaseId,
+                details = "PO $invoiceNo • ${purchase.supplierName}",
+                createdAt = now
             )
-            enqueueSync(businessId, "purchases", purchaseId, "UPSERT", buildJsonObject {
-                put("id", purchaseId)
-                put("business_id", businessId)
-                put("branch_id", branchId)
-                if (!supplierId.isNullOrBlank()) put("supplier_id", supplierId)
-                put("supplier_name", purchase.supplierName)
-                put("invoice_number", invoiceNo)
-                put("subtotal_minor", subtotal)
-                put("discount_minor", discountMinor)
-                put("tax_minor", taxMinor)
-                put("total_minor", totalMinor)
-                put("amount_paid_minor", paid)
-                put("balance_due_minor", balanceDue)
-                put("status", status)
-                put("recorded_by", recordedBy)
-            }.toString())
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(purchase)
     }
 
@@ -891,20 +926,19 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         val ref = SecurityUtils.generateInvoiceNumber("SPAY")
         val payId = SecurityUtils.newUuid()
         db.withTransaction {
-            debtDao.insertSupplierPayment(
-                SupplierPaymentEntity(
-                    id = payId,
-                    businessId = businessId,
-                    supplierId = supplierId,
-                    purchaseId = purchaseId,
-                    amountMinor = amountMinor,
-                    paymentMethod = paymentMethod,
-                    reference = ref,
-                    notes = notes.trim(),
-                    recordedBy = recordedBy,
-                    createdAt = now
-                )
+            val payment = SupplierPaymentEntity(
+                id = payId,
+                businessId = businessId,
+                supplierId = supplierId,
+                purchaseId = purchaseId,
+                amountMinor = amountMinor,
+                paymentMethod = paymentMethod,
+                reference = ref,
+                notes = notes.trim(),
+                recordedBy = recordedBy,
+                createdAt = now
             )
+            debtDao.insertSupplierPayment(payment)
             if (!purchaseId.isNullOrBlank()) {
                 val po = debtDao.getPurchaseById(purchaseId, businessId)
                 if (po != null && po.status != "RETURNED") {
@@ -915,31 +949,17 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                         newPaid == 0L -> "CREDIT"
                         else -> "PARTIAL"
                     }
-                    debtDao.updatePurchase(
-                        po.copy(
-                            amountPaidMinor = newPaid,
-                            balanceDueMinor = newBalance,
-                            status = newStatus,
-                            updatedAt = now,
-                            syncStatus = "PENDING"
-                        )
+                    val updatedPo = po.copy(
+                        amountPaidMinor = newPaid,
+                        balanceDueMinor = newBalance,
+                        status = newStatus,
+                        updatedAt = now,
+                        syncStatus = "PENDING"
                     )
+                    debtDao.updatePurchase(updatedPo)
+                    enqueueSync(businessId, "purchases", updatedPo.id, "UPSERT", purchaseJson(updatedPo))
                 }
             }
-            debtDao.insertCashTransaction(
-                CashTransactionEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    branchId = branchId,
-                    direction = "OUTFLOW",
-                    sourceType = "SUPPLIER_PAYMENT",
-                    referenceId = supplierId,
-                    paymentMethod = paymentMethod,
-                    amountMinor = amountMinor,
-                    description = "Supplier payment $ref",
-                    createdAt = now
-                )
-            )
             enqueueSync(businessId, "supplier_payments", payId, "UPSERT", buildJsonObject {
                 put("id", payId)
                 put("business_id", businessId)
@@ -948,9 +968,26 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("amount_minor", amountMinor)
                 put("payment_method", paymentMethod)
                 put("reference", ref)
+                put("notes", payment.notes)
                 put("recorded_by", recordedBy)
+                put("created_at", SupabaseSyncClient.isoTimestamp(now))
             }.toString())
+            val cashTx = CashTransactionEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                branchId = branchId,
+                direction = "OUTFLOW",
+                sourceType = "SUPPLIER_PAYMENT",
+                referenceId = supplierId,
+                paymentMethod = paymentMethod,
+                amountMinor = amountMinor,
+                description = "Supplier payment $ref",
+                createdAt = now
+            )
+            debtDao.insertCashTransaction(cashTx)
+            enqueueSync(businessId, "cash_transactions", cashTx.id, "UPSERT", cashTxJson(cashTx))
         }
+        onScheduleSync()
         return Result.success(Unit)
     }
 
@@ -983,8 +1020,10 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("phone", customer.phone)
                 put("address", customer.address)
                 put("email", customer.email)
+                put("notes", customer.notes)
             }.toString())
         }
+        onScheduleSync()
         return Result.success(customer)
     }
 
@@ -1029,33 +1068,6 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         db.withTransaction {
             // Never overwrite debt.originalAmountMinor
             debtDao.insertDebtPayment(payment)
-            debtDao.insertCashTransaction(
-                CashTransactionEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    branchId = branchId,
-                    direction = "INFLOW",
-                    sourceType = "DEBT_PAYMENT",
-                    referenceId = payment.id,
-                    paymentMethod = paymentMethod,
-                    amountMinor = amountMinor,
-                    description = "Debt repayment $receiptNo (${debt.customerName})",
-                    createdAt = now
-                )
-            )
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = recordedBy,
-                    actorRole = "STAFF",
-                    action = "DEBT_PAYMENT_RECORDED",
-                    entityType = "debt_payments",
-                    entityId = payment.id,
-                    details = "Received $amountMinor minor from ${debt.customerName} ($receiptNo)",
-                    createdAt = now
-                )
-            )
             enqueueSync(businessId, "debt_payments", payment.id, "UPSERT", buildJsonObject {
                 put("id", payment.id)
                 put("business_id", businessId)
@@ -1064,9 +1076,39 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("amount_minor", amountMinor)
                 put("payment_method", paymentMethod)
                 put("receipt_number", receiptNo)
+                put("notes", payment.notes)
                 put("recorded_by", recordedBy)
+                put("created_at", SupabaseSyncClient.isoTimestamp(now))
             }.toString())
+            val cashTx = CashTransactionEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                branchId = branchId,
+                direction = "INFLOW",
+                sourceType = "DEBT_PAYMENT",
+                referenceId = payment.id,
+                paymentMethod = paymentMethod,
+                amountMinor = amountMinor,
+                description = "Debt repayment $receiptNo (${debt.customerName})",
+                createdAt = now
+            )
+            debtDao.insertCashTransaction(cashTx)
+            enqueueSync(businessId, "cash_transactions", cashTx.id, "UPSERT", cashTxJson(cashTx))
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = recordedBy,
+                actorRole = "STAFF",
+                action = "DEBT_PAYMENT_RECORDED",
+                entityType = "debt_payments",
+                entityId = payment.id,
+                details = "Received $amountMinor minor from ${debt.customerName} ($receiptNo)",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(payment)
     }
 
@@ -1104,33 +1146,6 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         )
         db.withTransaction {
             debtDao.insertExpense(expense)
-            debtDao.insertCashTransaction(
-                CashTransactionEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    branchId = branchId,
-                    direction = "OUTFLOW",
-                    sourceType = "EXPENSE",
-                    referenceId = expense.id,
-                    paymentMethod = paymentMethod,
-                    amountMinor = amountMinor,
-                    description = "${expense.title} (${expense.categoryName})",
-                    createdAt = transactionDate
-                )
-            )
-            govDao.insertAuditLog(
-                AuditLogEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = businessId,
-                    actorName = recordedBy,
-                    actorRole = "STAFF",
-                    action = "EXPENSE_RECORDED",
-                    entityType = "expenses",
-                    entityId = expense.id,
-                    details = "${expense.title} • ${expense.amountMinor} minor",
-                    createdAt = now
-                )
-            )
             enqueueSync(businessId, "expenses", expense.id, "UPSERT", buildJsonObject {
                 put("id", expense.id)
                 put("business_id", businessId)
@@ -1138,38 +1153,75 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 put("title", expense.title)
                 put("category_name", expense.categoryName)
                 put("amount_minor", amountMinor)
+                put("description", expense.description)
                 put("payment_method", paymentMethod)
-                put("transaction_date", com.example.data.remote.SupabaseSyncClient.isoTimestamp(transactionDate))
+                put("transaction_date", SupabaseSyncClient.isoTimestamp(transactionDate))
                 put("recorded_by", recordedBy)
+                put("created_at", SupabaseSyncClient.isoTimestamp(now))
             }.toString())
+            val cashTx = CashTransactionEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                branchId = branchId,
+                direction = "OUTFLOW",
+                sourceType = "EXPENSE",
+                referenceId = expense.id,
+                paymentMethod = paymentMethod,
+                amountMinor = amountMinor,
+                description = "${expense.title} (${expense.categoryName})",
+                createdAt = transactionDate
+            )
+            debtDao.insertCashTransaction(cashTx)
+            enqueueSync(businessId, "cash_transactions", cashTx.id, "UPSERT", cashTxJson(cashTx))
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = recordedBy,
+                actorRole = "STAFF",
+                action = "EXPENSE_RECORDED",
+                entityType = "expenses",
+                entityId = expense.id,
+                details = "${expense.title} • ${expense.amountMinor} minor",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
         }
+        onScheduleSync()
         return Result.success(expense)
     }
 
     private suspend fun checkAndNotifyStockLevel(product: ProductEntity) {
-        if (product.quantity <= 0.0) {
-            govDao.insertNotification(
-                NotificationEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = product.businessId,
-                    type = "OUT_OF_STOCK",
-                    title = "Out of Stock: ${product.name}",
-                    message = "${product.name} (${product.sku}) has 0 ${product.unit} left.",
-                    referenceId = product.id
-                )
+        val notif = when {
+            product.quantity <= 0.0 -> NotificationEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = product.businessId,
+                type = "OUT_OF_STOCK",
+                title = "Out of Stock: ${product.name}",
+                message = "${product.name} (${product.sku}) has 0 ${product.unit} left.",
+                referenceId = product.id
             )
-        } else if (product.quantity <= product.minStockLevel) {
-            govDao.insertNotification(
-                NotificationEntity(
-                    id = SecurityUtils.newUuid(),
-                    businessId = product.businessId,
-                    type = "LOW_STOCK",
-                    title = "Low Stock Alert: ${product.name}",
-                    message = "${product.name} has ${product.quantity} ${product.unit} remaining (min ${product.minStockLevel}).",
-                    referenceId = product.id
-                )
+            product.quantity <= product.minStockLevel -> NotificationEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = product.businessId,
+                type = "LOW_STOCK",
+                title = "Low Stock Alert: ${product.name}",
+                message = "${product.name} has ${product.quantity} ${product.unit} remaining (min ${product.minStockLevel}).",
+                referenceId = product.id
             )
-        }
+            else -> null
+        } ?: return
+        govDao.insertNotification(notif)
+        enqueueSync(product.businessId, "notifications", notif.id, "UPSERT", buildJsonObject {
+            put("id", notif.id)
+            put("business_id", notif.businessId)
+            put("type", notif.type)
+            put("title", notif.title)
+            put("message", notif.message)
+            if (SupabaseSyncClient.isUuid(notif.referenceId)) put("reference_id", notif.referenceId)
+            put("is_read", notif.isRead)
+            put("created_at", SupabaseSyncClient.isoTimestamp(notif.createdAt))
+        }.toString())
     }
 
     private suspend fun enqueueSync(
@@ -1179,6 +1231,7 @@ class OperationsRepository(private val db: IbKhaDatabase) {
         operation: String,
         payloadJson: String
     ) {
+        val ts = nextSyncTs()
         govDao.enqueueSync(
             SyncQueueEntity(
                 id = SecurityUtils.newUuid(),
@@ -1186,10 +1239,108 @@ class OperationsRepository(private val db: IbKhaDatabase) {
                 tableName = tableName,
                 recordId = recordId,
                 operation = operation,
-                payloadJson = payloadJson
+                payloadJson = payloadJson,
+                createdAt = ts,
+                updatedAt = ts
             )
         )
     }
+
+    private fun productJson(p: ProductEntity): String = buildJsonObject {
+        put("id", p.id)
+        put("business_id", p.businessId)
+        put("branch_id", p.branchId)
+        if (!p.categoryId.isNullOrBlank()) put("category_id", p.categoryId)
+        put("category_name", p.categoryName)
+        put("name", p.name)
+        put("sku", p.sku)
+        put("barcode", p.barcode)
+        put("purchase_price_minor", p.purchasePriceMinor)
+        put("selling_price_minor", p.sellingPriceMinor)
+        put("wholesale_price_minor", p.wholesalePriceMinor)
+        put("quantity", p.quantity)
+        put("min_stock_level", p.minStockLevel)
+        put("unit", p.unit)
+        p.expiryDate?.let { put("expiry_date", SupabaseSyncClient.isoTimestamp(it)) }
+        put("is_archived", p.isArchived)
+        put("updated_at", SupabaseSyncClient.isoTimestamp(p.updatedAt))
+    }.toString()
+
+    private fun stockMovementJson(m: StockMovementEntity): String = buildJsonObject {
+        put("id", m.id)
+        put("business_id", m.businessId)
+        put("branch_id", m.branchId)
+        put("product_id", m.productId)
+        put("product_name", m.productName)
+        put("movement_type", m.movementType)
+        put("quantity_delta", m.quantityDelta)
+        put("quantity_after", m.quantityAfter)
+        put("unit_cost_minor", m.unitCostMinor)
+        put("reason", m.reason)
+        if (SupabaseSyncClient.isUuid(m.referenceId)) put("reference_id", m.referenceId)
+        put("performed_by", m.performedBy)
+        put("created_at", SupabaseSyncClient.isoTimestamp(m.createdAt))
+    }.toString()
+
+    private fun purchaseJson(p: PurchaseEntity): String = buildJsonObject {
+        put("id", p.id)
+        put("business_id", p.businessId)
+        put("branch_id", p.branchId)
+        if (!p.supplierId.isNullOrBlank()) put("supplier_id", p.supplierId)
+        put("supplier_name", p.supplierName)
+        put("invoice_number", p.invoiceNumber)
+        put("subtotal_minor", p.subtotalMinor)
+        put("discount_minor", p.discountMinor)
+        put("tax_minor", p.taxMinor)
+        put("total_minor", p.totalMinor)
+        put("amount_paid_minor", p.amountPaidMinor)
+        put("balance_due_minor", p.balanceDueMinor)
+        put("status", p.status)
+        put("notes", p.notes)
+        put("recorded_by", p.recordedBy)
+        put("created_at", SupabaseSyncClient.isoTimestamp(p.createdAt))
+        put("updated_at", SupabaseSyncClient.isoTimestamp(p.updatedAt))
+    }.toString()
+
+    private fun customerDebtJson(d: CustomerDebtEntity): String = buildJsonObject {
+        put("id", d.id)
+        put("business_id", d.businessId)
+        put("customer_id", d.customerId)
+        put("customer_name", d.customerName)
+        if (!d.saleId.isNullOrBlank()) put("sale_id", d.saleId)
+        put("invoice_number", d.invoiceNumber)
+        put("original_amount_minor", d.originalAmountMinor)
+        put("adjustments_minor", d.adjustmentsMinor)
+        d.dueDate?.let { put("due_date", SupabaseSyncClient.isoTimestamp(it)) }
+        put("notes", d.notes)
+        put("created_at", SupabaseSyncClient.isoTimestamp(d.createdAt))
+        put("updated_at", SupabaseSyncClient.isoTimestamp(d.updatedAt))
+    }.toString()
+
+    private fun cashTxJson(c: CashTransactionEntity): String = buildJsonObject {
+        put("id", c.id)
+        put("business_id", c.businessId)
+        put("branch_id", c.branchId)
+        put("direction", c.direction)
+        put("source_type", c.sourceType)
+        put("reference_id", c.referenceId)
+        put("payment_method", c.paymentMethod)
+        put("amount_minor", c.amountMinor)
+        put("description", c.description)
+        put("created_at", SupabaseSyncClient.isoTimestamp(c.createdAt))
+    }.toString()
+
+    private fun auditJson(a: AuditLogEntity): String = buildJsonObject {
+        put("id", a.id)
+        put("business_id", a.businessId)
+        put("actor_name", a.actorName)
+        put("actor_role", a.actorRole)
+        put("action", a.action)
+        put("entity_type", a.entityType)
+        put("entity_id", a.entityId)
+        put("details", a.details)
+        put("created_at", SupabaseSyncClient.isoTimestamp(a.createdAt))
+    }.toString()
 
     // --- OBSERVATION STREAMS ---
     fun observeCategories(businessId: String): Flow<List<CategoryEntity>> = invDao.observeCategories(businessId)

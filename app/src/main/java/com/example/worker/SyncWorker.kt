@@ -132,6 +132,13 @@ class SyncWorker(
 
             val now = System.currentTimeMillis()
             if (lastError == null) {
+                val uid = prefs.currentUserId
+                val token = prefs.supabaseAccessToken
+                if (!uid.isNullOrBlank() && !token.isNullOrBlank()) {
+                    runCatching {
+                        com.example.data.remote.SupabaseCloudRestore(db, syncClient).pullAllForUser(uid, token)
+                    }
+                }
                 prefsStore.setLastSyncedAt(now)
                 govDao.pruneSyncedItems(now - 7L * 24 * 60 * 60 * 1000)
                 if (syncedCount > 0 && prefs.activeBusinessId != null) {
