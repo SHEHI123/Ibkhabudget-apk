@@ -92,14 +92,24 @@ jobs:
 
       - name: Prepare and verify debug keystore
         shell: bash
+        env:
+          CI_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           EXPECTED_SHA1="6C:2E:01:3A:10:87:03:AD:F7:E6:33:7C:63:47:B9:75:DE:A2:FA:29"
           if [ ! -f "./debug.keystore" ]; then
-            if [ ! -f "./debug.keystore.base64" ]; then
-              echo "::error::./debug.keystore.base64 is missing. Refusing to generate a mismatched keystore that would break Google Sign-In and APK updates."
+            if [ -f "./debug.keystore.base64" ] && [ -s "./debug.keystore.base64" ]; then
+              echo "Decoding ./debug.keystore.base64..."
+              tr -d '[:space:]' < ./debug.keystore.base64 | base64 -d > ./debug.keystore
+            elif [ -f "./.github/ci-debug-signing.txt" ] && [ -s "./.github/ci-debug-signing.txt" ]; then
+              echo "Decoding ./.github/ci-debug-signing.txt..."
+              tr -d '[:space:]' < ./.github/ci-debug-signing.txt | base64 -d > ./debug.keystore
+            elif [ -n "${CI_KEYSTORE_B64_SECRET:-}" ]; then
+              echo "Decoding DEBUG_KEYSTORE_BASE64 repository secret..."
+              printf '%s' "$CI_KEYSTORE_B64_SECRET" | tr -d '[:space:]' | base64 -d > ./debug.keystore
+            else
+              echo "::error::No debug keystore source found (./debug.keystore, ./debug.keystore.base64, or ./.github/ci-debug-signing.txt)."
               exit 1
             fi
-            tr -d '[:space:]' < ./debug.keystore.base64 | base64 -d > ./debug.keystore
           fi
           if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
             echo "::error::./debug.keystore is missing or empty."
@@ -229,7 +239,7 @@ jobs:
             --latest
 
       - name: Report APK download result
-        if: always()
+        if: always() && steps.verify_apk.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
