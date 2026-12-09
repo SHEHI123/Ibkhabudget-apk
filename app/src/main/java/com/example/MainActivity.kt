@@ -39,6 +39,7 @@ import com.example.data.local.AppPreferences
 import com.example.ui.components.IbkhaBottomNavBar
 import com.example.ui.components.IbkhaNavigationRail
 import com.example.ui.navigation.AppRoute
+import com.example.ui.screens.AccountSetupChoiceScreen
 import com.example.ui.screens.AddCustomerScreen
 import com.example.ui.screens.AddEditProductScreen
 import com.example.ui.screens.AddExpenseScreen
@@ -118,6 +119,7 @@ class MainActivity : AppCompatActivity() {
             var firebaseUser by remember { mutableStateOf<FirebaseUser?>(null) }
             var authReady by remember { mutableStateOf(false) }
             var isAutoSigningIn by remember { mutableStateOf(false) }
+            var requestedCreateAccountFlow by remember { mutableStateOf(false) }
 
             DisposableEffect(Unit) {
                 runCatching {
@@ -162,7 +164,10 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             GoogleAuthGateScreen(
                                 isAutoSigningIn = isAutoSigningIn,
-                                onSignedIn = { user -> firebaseUser = user }
+                                onSignedIn = { user, isCreateFlow ->
+                                    requestedCreateAccountFlow = isCreateFlow
+                                    firebaseUser = user
+                                }
                             )
                         }
                     }
@@ -182,21 +187,29 @@ class MainActivity : AppCompatActivity() {
                                 userPrefs.accountSuspended -> {
                                     SuspendedAccountScreen(
                                         email = activeUser.email.orEmpty(),
-                                        onSignOut = { viewModel.logout(context) }
+                                        onSignOut = {
+                                            requestedCreateAccountFlow = false
+                                            viewModel.logout(context)
+                                        }
                                     )
                                 }
                                 !initialCloudReady -> {
                                     SplashScreen(onFinished = {})
                                 }
                                 else -> {
+                                    val needsSetupChoice = requestedCreateAccountFlow ||
+                                        (userPrefs.accountSetupCompletedUid != activeUser.uid && businesses.isEmpty())
                                     val startDest: AppRoute = when {
                                         userPrefs.pinLockEnabled && !pinUnlocked -> AppRoute.PinLock
+                                        needsSetupChoice -> AppRoute.AccountSetupChoice
                                         userPrefs.activeBusinessId == null && businesses.isEmpty() -> AppRoute.BusinessRegister
                                         else -> AppRoute.Dashboard
                                     }
                                     IbKhaBudgetRoot(
                                         viewModel = viewModel,
-                                        startDestination = startDest
+                                        startDestination = startDest,
+                                        needsSetupChoiceAfterPin = needsSetupChoice,
+                                        onAccountSetupFinished = { requestedCreateAccountFlow = false }
                                     )
                                 }
                             }
@@ -211,8 +224,11 @@ class MainActivity : AppCompatActivity() {
 @Composable
 private fun IbKhaBudgetRoot(
     viewModel: MainViewModel,
-    startDestination: AppRoute
+    startDestination: AppRoute,
+    needsSetupChoiceAfterPin: Boolean,
+    onAccountSetupFinished: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -290,14 +306,41 @@ private fun IbKhaBudgetRoot(
                             userId = viewModel.userId,
                             biometricEnabled = prefs.biometricLockEnabled,
                             onUnlocked = {
-                                val dest = if (prefs.activeBusinessId != null || businesses.isNotEmpty()) {
-                                    AppRoute.Dashboard
-                                } else {
-                                    AppRoute.BusinessRegister
+                                val dest = when {
+                                    needsSetupChoiceAfterPin -> AppRoute.AccountSetupChoice
+                                    prefs.activeBusinessId != null || businesses.isNotEmpty() -> AppRoute.Dashboard
+                                    else -> AppRoute.BusinessRegister
                                 }
                                 navController.navigate(dest) {
                                     popUpTo<AppRoute.PinLock> { inclusive = true }
                                 }
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.AccountSetupChoice> {
+                        val proceedAfterSetup = {
+                            onAccountSetupFinished()
+                            val dest = if (prefs.activeBusinessId != null || businesses.isNotEmpty()) {
+                                AppRoute.Dashboard
+                            } else {
+                                AppRoute.BusinessRegister
+                            }
+                            navController.navigate(dest) {
+                                popUpTo<AppRoute.AccountSetupChoice> { inclusive = true }
+                            }
+                        }
+                        AccountSetupChoiceScreen(
+                            viewModel = viewModel,
+                            email = currentUser?.email ?: Firebase.auth.currentUser?.email.orEmpty(),
+                            defaultFullName = currentUser?.fullName
+                                ?: Firebase.auth.currentUser?.displayName.orEmpty(),
+                            defaultPhone = currentUser?.phone ?: "",
+                            onContinueWithGmail = proceedAfterSetup,
+                            onManualCompleted = proceedAfterSetup,
+                            onSignOut = {
+                                onAccountSetupFinished()
+                                viewModel.logout(context)
                             }
                         )
                     }

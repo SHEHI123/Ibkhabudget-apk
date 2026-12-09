@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,13 +34,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,6 +62,9 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -251,12 +261,14 @@ fun OnboardingScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GoogleAuthGateScreen(
     isAutoSigningIn: Boolean,
-    onSignedIn: (FirebaseUser) -> Unit
+    onSignedIn: (FirebaseUser, isCreateAccountFlow: Boolean) -> Unit
 ) {
     var error by remember { mutableStateOf<String?>(null) }
+    var isCreateTab by remember { mutableStateOf(false) }
 
     Scaffold { innerPadding ->
         Box(
@@ -293,14 +305,47 @@ fun GoogleAuthGateScreen(
                     color = MaterialTheme.colorScheme.secondary,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(18.dp))
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SegmentedButton(
+                        selected = !isCreateTab,
+                        onClick = {
+                            isCreateTab = false
+                            error = null
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        modifier = Modifier.testTag("auth_tab_sign_in")
+                    ) {
+                        Text("Sign In")
+                    }
+                    SegmentedButton(
+                        selected = isCreateTab,
+                        onClick = {
+                            isCreateTab = true
+                            error = null
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        modifier = Modifier.testTag("auth_tab_create_account")
+                    ) {
+                        Text("Create Account")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = "Sign in with Google to synchronize your shops, inventory, sales, and customer ledgers securely in the cloud.",
+                    text = if (isCreateTab) {
+                        "Verify with Google first, then choose to continue with your Gmail profile or complete your account manually."
+                    } else {
+                        "Sign in with Google to synchronize your shops, inventory, sales, and customer ledgers across all your devices."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -308,17 +353,36 @@ fun GoogleAuthGateScreen(
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CloudDone, contentDescription = null, tint = EmeraldGreen)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text("Offline-first POS with automatic Firebase sync", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Security, contentDescription = null, tint = EmeraldGreen)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text("Protected multi-business backup & subscription control", style = MaterialTheme.typography.bodyMedium)
+                        if (isCreateTab) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Email, contentDescription = null, tint = EmeraldGreen)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    "Option 1: Continue directly with your Gmail name & email",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, tint = EmeraldGreen)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    "Option 2: Create Account Manually (Full Name, Phone & App PIN) synced to Firebase",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CloudDone, contentDescription = null, tint = EmeraldGreen)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Cloud-synced shops & inventory across every phone", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Security, contentDescription = null, tint = EmeraldGreen)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Quick PIN & Fingerprint unlock available after sign-in", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
@@ -337,12 +401,338 @@ fun GoogleAuthGateScreen(
 
                 GoogleSignInButton(
                     isLoadingExternal = isAutoSigningIn,
+                    buttonText = if (isCreateTab) "Continue with Google to Create Account" else "Sign in with Google",
                     onSignedIn = { user ->
                         error = null
-                        onSignedIn(user)
+                        onSignedIn(user, isCreateTab)
                     },
                     onError = { msg -> error = msg }
                 )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Accounts use Google Sign-In so every device restores your data securely from Firebase.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AccountSetupChoiceScreen(
+    viewModel: MainViewModel,
+    email: String,
+    defaultFullName: String,
+    defaultPhone: String,
+    onContinueWithGmail: () -> Unit,
+    onManualCompleted: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    var showManualForm by remember { mutableStateOf(false) }
+    var fullName by remember { mutableStateOf(defaultFullName) }
+    var phone by remember { mutableStateOf(defaultPhone) }
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(defaultFullName, defaultPhone) {
+        if (fullName.isBlank() && defaultFullName.isNotBlank()) fullName = defaultFullName
+        if (phone.isBlank() && defaultPhone.isNotBlank()) phone = defaultPhone
+    }
+
+    if (showManualForm) {
+        BackHandler(enabled = !saving) {
+            showManualForm = false
+            error = null
+        }
+    }
+
+    Scaffold { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 500.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ibkha_launcher_fg),
+                    contentDescription = "IBKHABUDGET Logo",
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = if (showManualForm) "Create Account Manually" else "Choose How to Continue",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Signed in as $email",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+
+                AnimatedVisibility(visible = !showManualForm) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !saving) {
+                                    saving = true
+                                    scope.launch {
+                                        viewModel.completeAccountSetupWithGmail()
+                                        withContext(Dispatchers.Main) {
+                                            saving = false
+                                            onContinueWithGmail()
+                                        }
+                                    }
+                                }
+                                .testTag("option_continue_gmail"),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Email,
+                                    contentDescription = "Continue with Gmail",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Continue with Gmail",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Use your Gmail profile ($defaultFullName) and go straight into the app.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !saving) {
+                                    error = null
+                                    showManualForm = true
+                                }
+                                .testTag("option_create_manual"),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Create Account Manually",
+                                    tint = EmeraldGreen,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Create Account Manually",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Set your custom Full Name, Phone Number, and optional App Security PIN.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = EmeraldGreen
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showManualForm) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = fullName,
+                            onValueChange = { fullName = it; error = null },
+                            label = { Text("Full Name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("manual_fullname_input")
+                        )
+
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it; error = null },
+                            label = { Text("Phone Number") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("manual_phone_input")
+                        )
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Verified Email (Firebase Cloud Sync)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = {
+                                if (it.length <= 6 && it.all { c -> c.isDigit() }) {
+                                    pin = it
+                                    error = null
+                                }
+                            },
+                            label = { Text("App Lock PIN (4-6 digits, Optional)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("manual_pin_input")
+                        )
+
+                        if (pin.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = {
+                                    if (it.length <= 6 && it.all { c -> c.isDigit() }) {
+                                        confirmPin = it
+                                        error = null
+                                    }
+                                },
+                                label = { Text("Confirm PIN") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("manual_confirm_pin_input")
+                            )
+                        }
+
+                        if (error != null) {
+                            Text(
+                                text = error!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Button(
+                            onClick = {
+                                if (pin.isNotEmpty() && pin != confirmPin) {
+                                    error = "PINs do not match"
+                                    return@Button
+                                }
+                                saving = true
+                                viewModel.completeManualAccountSetup(
+                                    fullName = fullName,
+                                    phone = phone,
+                                    pin = pin,
+                                    onSuccess = {
+                                        saving = false
+                                        onManualCompleted()
+                                    },
+                                    onError = { msg ->
+                                        saving = false
+                                        error = msg
+                                    }
+                                )
+                            },
+                            enabled = !saving,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("manual_save_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Save Account & Continue")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                showManualForm = false
+                                error = null
+                            },
+                            enabled = !saving,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Back to Options")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+                TextButton(
+                    onClick = onSignOut,
+                    enabled = !saving,
+                    modifier = Modifier.testTag("setup_switch_account_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Use Different Google Account")
+                }
             }
         }
     }

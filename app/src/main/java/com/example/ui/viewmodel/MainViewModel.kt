@@ -695,6 +695,52 @@ class MainViewModel(
         prefsStore.setNotificationPrefs(low, debt, sync)
     }
 
+    suspend fun completeAccountSetupWithGmail() {
+        prefsStore.setAccountSetupCompletedUid(userId)
+    }
+
+    fun completeManualAccountSetup(
+        fullName: String,
+        phone: String,
+        pin: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanName = fullName.trim()
+        if (cleanName.isBlank()) {
+            onError("Full name is required")
+            return
+        }
+        val cleanPin = pin.trim()
+        if (cleanPin.isNotEmpty() && (cleanPin.length !in 4..6 || !cleanPin.all { it.isDigit() })) {
+            onError("PIN must be 4 to 6 digits (or leave empty)")
+            return
+        }
+        viewModelScope.launch {
+            val profileRes = authRepo.updateUserProfile(
+                userId = userId,
+                fullName = cleanName,
+                phone = phone.trim(),
+                avatarUri = null
+            )
+            if (profileRes.isFailure) {
+                onError(profileRes.exceptionOrNull()?.message ?: "Could not save account profile")
+                return@launch
+            }
+            if (cleanPin.isNotEmpty()) {
+                val pinRes = authRepo.setUserPin(userId, cleanPin, enableBiometric = false)
+                if (pinRes.isFailure) {
+                    onError(pinRes.exceptionOrNull()?.message ?: "Could not save PIN")
+                    return@launch
+                }
+            }
+            prefsStore.setAccountSetupCompletedUid(userId)
+            SyncWorker.runSyncPass(app)
+            _uiMessage.value = "Account profile saved & synced to Firebase"
+            onSuccess()
+        }
+    }
+
     fun logout(context: Context) = viewModelScope.launch {
         GoogleAuthHelper.signOutWithCredentialClear(context) {
             authRepo.logout()

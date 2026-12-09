@@ -23,6 +23,7 @@ import com.example.data.local.entity.NotificationEntity
 import com.example.data.remote.FirestoreSyncService
 import com.example.data.remote.SyncOutcome
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
@@ -93,12 +94,18 @@ class SyncWorker(
         }
 
         suspend fun runSyncPass(context: Context): SyncOutcome = syncMutex.withLock {
+            val appCtx = context.applicationContext
+            runCatching {
+                if (FirebaseApp.getApps(appCtx).isEmpty()) {
+                    FirebaseApp.initializeApp(appCtx)
+                }
+            }
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                 ?: return@withLock SyncOutcome.NotAuthenticatedOfflineMode
 
             val uid = firebaseUser.uid
-            val db = IbKhaDatabase.getInstance(context)
-            val prefsStore = UserPreferencesStore(context)
+            val db = IbKhaDatabase.getInstance(appCtx)
+            val prefsStore = UserPreferencesStore(appCtx)
             val prefs = prefsStore.preferencesFlow.first()
             val govDao = db.governanceSyncDao()
             val firestore = FirebaseFirestore.getInstance(

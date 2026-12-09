@@ -30,10 +30,18 @@ class RegistrationFlowTest {
         composeRule.onNodeWithTag("onboarding_skip_button").performClick()
         composeRule.waitUntil(timeoutMillis = 8000) {
             composeRule.onAllNodesWithTag("google_sign_in_button").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("Continue with Google").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithTag("auth_tab_sign_in").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Sign in with Google").fetchSemanticsNodes().isNotEmpty()
         }
 
         composeRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
-        composeRule.onNodeWithText("Continue with Google").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign in with Google").assertIsDisplayed()
+
+        // Switch to Create Account tab -> Continue with Google to Create Account CTA
+        composeRule.onNodeWithTag("auth_tab_create_account").performClick()
+        composeRule.waitUntil(timeoutMillis = 4000) {
+            composeRule.onAllNodesWithText("Continue with Google to Create Account").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Continue with Google to Create Account").assertIsDisplayed()
     }
 }

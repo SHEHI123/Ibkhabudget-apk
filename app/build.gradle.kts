@@ -13,12 +13,15 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val ciVersionCode = (findProperty("appVersionCode") as? String)?.toIntOrNull()
+  val ciVersionName = (findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+
   defaultConfig {
     applicationId = "com.aistudio.ibkhabudget.kxpzqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = ciVersionCode ?: 2
+    versionName = ciVersionName ?: "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

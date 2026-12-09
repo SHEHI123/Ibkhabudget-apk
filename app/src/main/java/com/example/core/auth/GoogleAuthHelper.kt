@@ -115,7 +115,8 @@ fun GoogleSignInButton(
     isLoadingExternal: Boolean = false,
     onSignedIn: (FirebaseUser) -> Unit,
     onError: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonText: String = "Continue with Google"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,7 +169,7 @@ fun GoogleSignInButton(
         } else {
             Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(22.dp))
             Spacer(modifier = Modifier.width(10.dp))
-            Text("Continue with Google")
+            Text(buttonText)
         }
     }
 }

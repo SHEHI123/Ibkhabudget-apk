@@ -16,6 +16,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class AppPreferences(
     val onboardingCompleted: Boolean = false,
     val currentUserId: String? = null,
+    val accountSetupCompletedUid: String? = null,
     val activeBusinessId: String? = null,
     val activeBranchId: String? = null,
     val darkMode: String = "SYSTEM", // SYSTEM, LIGHT, DARK
@@ -33,6 +34,7 @@ class UserPreferencesStore(private val context: Context) {
     private object Keys {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val CURRENT_USER_ID = stringPreferencesKey("current_user_id")
+        val ACCOUNT_SETUP_UID = stringPreferencesKey("account_setup_uid")
         val ACTIVE_BUSINESS_ID = stringPreferencesKey("active_business_id")
         val ACTIVE_BRANCH_ID = stringPreferencesKey("active_branch_id")
         val DARK_MODE = stringPreferencesKey("dark_mode")
@@ -50,6 +52,7 @@ class UserPreferencesStore(private val context: Context) {
         AppPreferences(
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
             currentUserId = prefs[Keys.CURRENT_USER_ID],
+            accountSetupCompletedUid = prefs[Keys.ACCOUNT_SETUP_UID],
             activeBusinessId = prefs[Keys.ACTIVE_BUSINESS_ID],
             activeBranchId = prefs[Keys.ACTIVE_BRANCH_ID],
             darkMode = prefs[Keys.DARK_MODE] ?: "SYSTEM",
@@ -66,6 +69,13 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setAccountSetupCompletedUid(uid: String?) {
+        context.dataStore.edit { prefs ->
+            if (uid.isNullOrBlank()) prefs.remove(Keys.ACCOUNT_SETUP_UID)
+            else prefs[Keys.ACCOUNT_SETUP_UID] = uid
+        }
     }
 
     suspend fun setSession(userId: String?, suspended: Boolean = false) {

@@ -53,41 +53,61 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore
+      - name: Prepare and verify debug keystore
         shell: bash
         run: |
-          if [ -f "./debug.keystore" ]; then
-            echo "./debug.keystore already exists."
-          elif [ -f "./debug.keystore.base64" ]; then
-            base64 -d ./debug.keystore.base64 > ./debug.keystore
-            echo "Decoded ./debug.keystore from ./debug.keystore.base64 (matches Firebase SHA-1)."
-          else
-            KEYTOOL_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
-            if ! command -v "$KEYTOOL_BIN" >/dev/null 2>&1; then
-              KEYTOOL_BIN="keytool"
+          EXPECTED_SHA1="6C:2E:01:3A:10:87:03:AD:F7:E6:33:7C:63:47:B9:75:DE:A2:FA:29"
+          if [ ! -f "./debug.keystore" ]; then
+            if [ ! -f "./debug.keystore.base64" ]; then
+              echo "::error::./debug.keystore.base64 is missing. Refusing to generate a mismatched keystore that would break Google Sign-In and APK updates."
+              exit 1
             fi
-            "$KEYTOOL_BIN" -genkeypair \
-              -keystore ./debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 >/dev/null 2>&1 || {
-                echo "::error::Failed to generate temporary ./debug.keystore."
-                exit 1
-              }
+            base64 -d ./debug.keystore.base64 > ./debug.keystore
           fi
           if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
             echo "::error::./debug.keystore is missing or empty."
             exit 1
           fi
-          echo "./debug.keystore is verified."
+          KEYTOOL_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
+          if ! command -v "$KEYTOOL_BIN" >/dev/null 2>&1; then
+            KEYTOOL_BIN="keytool"
+          fi
+          ACTUAL_SHA1=$("$KEYTOOL_BIN" -list -v -keystore ./debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep "SHA1:" | sed 's/.*SHA1: *//' | tr -d '[:space:]')
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "::error::Debug keystore SHA-1 mismatch ($ACTUAL_SHA1 != $EXPECTED_SHA1). Google Sign-In requires the registered keystore."
+            exit 1
+          fi
+          echo "Verified debug keystore SHA-1 matches Firebase app/google-services.json."
 
-      - name: Build debug APK
+      - name: Verify production Firebase config
         shell: bash
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          if [ ! -f "./app/google-services.json" ]; then
+            echo "::error::app/google-services.json is missing."
+            exit 1
+          fi
+          grep -q '"package_name": "com.aistudio.ibkhabudget.kxpzqm"' ./app/google-services.json || {
+            echo "::error::app/google-services.json package_name mismatch."
+            exit 1
+          }
+          grep -q 'ai-studio-android-ibkhabud-c8233dbb-c587-4a7c-bf28-4af6035ac2d4' ./app/src/main/res/values/firebase_applet_config.xml || {
+            echo "::error::firebase_applet_config.xml database ID mismatch."
+            exit 1
+          }
+          echo "Verified Firebase project and named Firestore configuration."
+
+      - name: Build fresh debug APK
+        shell: bash
+        run: |
+          rm -rf app/build/outputs/apk
+          CI_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          CI_VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          echo "CI_VERSION_CODE=${CI_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "CI_VERSION_NAME=${CI_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "Building APK version ${CI_VERSION_NAME} (versionCode=${CI_VERSION_CODE})..."
+          gradle :app:assembleDebug --no-build-cache --stacktrace --no-daemon \
+            -PappVersionCode="${CI_VERSION_CODE}" \
+            -PappVersionName="${CI_VERSION_NAME}"
 
       - name: Verify debug APK
         id: verify_apk
@@ -124,7 +144,6 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         id: publish_release
-        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,16 +165,13 @@ jobs:
           fi
 
           RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
+          RELEASE_TITLE="IBKHABUDGET v${CI_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})"
           RELEASE_NOTES=$(printf '%s\n' \
-            "- This is an automatically generated debug APK." \
-            "- The APK was built by GitHub Actions." \
-            "- GitHub Actions run number: ${GITHUB_RUN_NUMBER}" \
-            "- GitHub Actions run attempt: ${GITHUB_RUN_ATTEMPT}" \
+            "- Version: ${CI_VERSION_NAME} (versionCode ${CI_VERSION_CODE})" \
             "- Source commit SHA: ${GITHUB_SHA}" \
-            "- APK is intended for testing." \
-            "- APK is not a Play Store production release." \
-            "- APK is signed only with a temporary debug keystore.")
+            "- GitHub Actions run: #${GITHUB_RUN_NUMBER} (attempt ${GITHUB_RUN_ATTEMPT})" \
+            "- Signed with verified project debug keystore matching Firebase OAuth SHA-1." \
+            "- Connected to production Firebase project gen-lang-client-0468854742.")
 
           gh release create "$RELEASE_TAG" "$ASSET_PATH" \
             --title "$RELEASE_TITLE" \
@@ -175,7 +191,7 @@ jobs:
             gh release view "$RELEASE_TAG" --json tagName,name,url
             RELEASE_URL=$(gh release view "$RELEASE_TAG" --json url --jq .url)
             echo "Release Tag: ${RELEASE_TAG}"
-            echo "Release Title: Debug APK Build #${GITHUB_RUN_NUMBER}"
+            echo "Release Title: IBKHABUDGET v${CI_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})"
             echo "Release Page URL: ${RELEASE_URL}"
             echo "APK Filename: app-debug.apk"
             echo "DIRECT APK DOWNLOAD: ${DIRECT_URL}"
@@ -185,29 +201,13 @@ jobs:
               echo ""
               echo "${DIRECT_URL}"
               echo ""
+              echo "- **Version:** ${CI_VERSION_NAME} (\`versionCode=${CI_VERSION_CODE}\`)"
               echo "- **Release Tag:** \`${RELEASE_TAG}\`"
-              echo "- **Release Title:** Debug APK Build #${GITHUB_RUN_NUMBER}"
               echo "- **Release Page:** ${RELEASE_URL}"
               echo "- **APK Filename:** \`app-debug.apk\`"
               echo "- **Backup Actions Artifact:** \`app-debug-apk\` remains available."
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::GitHub Release publishing failed for tag ${RELEASE_TAG}."
-            if [ "${{ steps.verify_apk.outcome }}" = "success" ]; then
-              echo "The debug APK build succeeded."
-            fi
-            if [ "${{ steps.upload_artifact.outcome }}" = "success" ]; then
-              echo "The backup Actions artifact named app-debug-apk remains available."
-            fi
-            {
-              echo "### GitHub Release Publishing Failed"
-              echo ""
-              if [ "${{ steps.verify_apk.outcome }}" = "success" ]; then
-                echo "- The debug APK build succeeded (\`app/build/outputs/apk/debug/app-debug.apk\`)."
-              fi
-              if [ "${{ steps.upload_artifact.outcome }}" = "success" ]; then
-                echo "- Backup Actions artifact \`app-debug-apk\` remains available."
-              fi
-              echo "- Warning: Release publishing failed, so the latest direct-download link does not reflect this run."
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::GitHub Release publishing failed for tag ${RELEASE_TAG}."
+            exit 1
           fi

@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 
 sealed interface AppRoute {
     @Serializable data object PinLock : AppRoute
+    @Serializable data object AccountSetupChoice : AppRoute
     @Serializable data object BusinessRegister : AppRoute
     @Serializable data object BusinessSelect : AppRoute
 
