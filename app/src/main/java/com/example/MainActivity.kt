@@ -39,7 +39,6 @@ import com.example.data.local.AppPreferences
 import com.example.ui.components.IbkhaBottomNavBar
 import com.example.ui.components.IbkhaNavigationRail
 import com.example.ui.navigation.AppRoute
-import com.example.ui.screens.AccountSetupChoiceScreen
 import com.example.ui.screens.AddCustomerScreen
 import com.example.ui.screens.AddEditProductScreen
 import com.example.ui.screens.AddExpenseScreen
@@ -88,6 +87,7 @@ import com.example.ui.screens.SupplierListScreen
 import com.example.ui.screens.SuspendedAccountScreen
 import com.example.ui.screens.UserProfileEditScreen
 import com.example.ui.theme.IbkhabudgetTheme
+import com.example.ui.viewmodel.LaunchState
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -119,7 +119,8 @@ class MainActivity : AppCompatActivity() {
             var firebaseUser by remember { mutableStateOf<FirebaseUser?>(null) }
             var authReady by remember { mutableStateOf(false) }
             var isAutoSigningIn by remember { mutableStateOf(false) }
-            var requestedCreateAccountFlow by remember { mutableStateOf(false) }
+            var skipNextAutoSignIn by remember { mutableStateOf(false) }
+            var hadSignedInUser by remember { mutableStateOf(false) }
 
             DisposableEffect(Unit) {
                 runCatching {
@@ -133,7 +134,14 @@ class MainActivity : AppCompatActivity() {
                     onDispose {}
                 } else {
                     val listener = FirebaseAuth.AuthStateListener { fa ->
-                        firebaseUser = fa.currentUser
+                        val nextUser = fa.currentUser
+                        if (nextUser != null) {
+                            hadSignedInUser = true
+                        } else if (hadSignedInUser) {
+                            skipNextAutoSignIn = true
+                            hadSignedInUser = false
+                        }
+                        firebaseUser = nextUser
                         authReady = true
                     }
                     auth.addAuthStateListener(listener)
@@ -143,9 +151,13 @@ class MainActivity : AppCompatActivity() {
 
             LaunchedEffect(authReady, prefs.onboardingCompleted, firebaseUser?.uid) {
                 if (authReady && prefs.onboardingCompleted && firebaseUser == null) {
-                    isAutoSigningIn = true
-                    GoogleAuthHelper.attemptAutoSignIn(context)
-                    isAutoSigningIn = false
+                    if (skipNextAutoSignIn) {
+                        skipNextAutoSignIn = false
+                    } else {
+                        isAutoSigningIn = true
+                        GoogleAuthHelper.attemptAutoSignIn(context)
+                        isAutoSigningIn = false
+                    }
                 }
             }
 
@@ -164,8 +176,9 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             GoogleAuthGateScreen(
                                 isAutoSigningIn = isAutoSigningIn,
-                                onSignedIn = { user, isCreateFlow ->
-                                    requestedCreateAccountFlow = isCreateFlow
+                                onSignedIn = { user ->
+                                    skipNextAutoSignIn = false
+                                    hadSignedInUser = true
                                     firebaseUser = user
                                 }
                             )
@@ -179,37 +192,31 @@ class MainActivity : AppCompatActivity() {
                                 factory = MainViewModel.Factory(application, activeUser.uid)
                             )
                             val userPrefs by viewModel.preferences.collectAsStateWithLifecycle()
-                            val initialCloudReady by viewModel.initialCloudReady.collectAsStateWithLifecycle()
-                            val pinUnlocked by viewModel.pinUnlocked.collectAsStateWithLifecycle()
-                            val businesses by viewModel.userBusinesses.collectAsStateWithLifecycle()
+                            val launchState by viewModel.launchState.collectAsStateWithLifecycle()
 
                             when {
                                 userPrefs.accountSuspended -> {
                                     SuspendedAccountScreen(
                                         email = activeUser.email.orEmpty(),
                                         onSignOut = {
-                                            requestedCreateAccountFlow = false
+                                            skipNextAutoSignIn = true
                                             viewModel.logout(context)
                                         }
                                     )
                                 }
-                                !initialCloudReady -> {
+                                launchState is LaunchState.Loading -> {
                                     SplashScreen(onFinished = {})
                                 }
                                 else -> {
-                                    val needsSetupChoice = requestedCreateAccountFlow ||
-                                        (userPrefs.accountSetupCompletedUid != activeUser.uid && businesses.isEmpty())
+                                    val ready = launchState as LaunchState.Ready
                                     val startDest: AppRoute = when {
-                                        userPrefs.pinLockEnabled && !pinUnlocked -> AppRoute.PinLock
-                                        needsSetupChoice -> AppRoute.AccountSetupChoice
-                                        userPrefs.activeBusinessId == null && businesses.isEmpty() -> AppRoute.BusinessRegister
+                                        ready.pinLockRequired -> AppRoute.PinLock
+                                        !ready.hasBusiness -> AppRoute.BusinessRegister
                                         else -> AppRoute.Dashboard
                                     }
                                     IbKhaBudgetRoot(
                                         viewModel = viewModel,
-                                        startDestination = startDest,
-                                        needsSetupChoiceAfterPin = needsSetupChoice,
-                                        onAccountSetupFinished = { requestedCreateAccountFlow = false }
+                                        startDestination = startDest
                                     )
                                 }
                             }
@@ -224,9 +231,7 @@ class MainActivity : AppCompatActivity() {
 @Composable
 private fun IbKhaBudgetRoot(
     viewModel: MainViewModel,
-    startDestination: AppRoute,
-    needsSetupChoiceAfterPin: Boolean,
-    onAccountSetupFinished: () -> Unit
+    startDestination: AppRoute
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -261,6 +266,19 @@ private fun IbKhaBudgetRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+
+    LaunchedEffect(businesses, startDestination, currentDest) {
+        if (startDestination == AppRoute.BusinessRegister &&
+            businesses.isNotEmpty() &&
+            currentDest?.hasRoute<AppRoute.BusinessRegister>() == true
+        ) {
+            viewModel.authRepo.ensureActiveBusinessSelected(viewModel.userId)
+            navController.navigate(AppRoute.Dashboard) {
+                popUpTo<AppRoute.BusinessRegister> { inclusive = true }
+            }
+        }
+    }
+
     val activeBottomTab: AppRoute? = when {
         currentDest?.hasRoute<AppRoute.Dashboard>() == true -> AppRoute.Dashboard
         currentDest?.hasRoute<AppRoute.ProductList>() == true -> AppRoute.ProductList
@@ -306,41 +324,14 @@ private fun IbKhaBudgetRoot(
                             userId = viewModel.userId,
                             biometricEnabled = prefs.biometricLockEnabled,
                             onUnlocked = {
-                                val dest = when {
-                                    needsSetupChoiceAfterPin -> AppRoute.AccountSetupChoice
-                                    prefs.activeBusinessId != null || businesses.isNotEmpty() -> AppRoute.Dashboard
-                                    else -> AppRoute.BusinessRegister
+                                val dest = if (prefs.activeBusinessId != null || businesses.isNotEmpty()) {
+                                    AppRoute.Dashboard
+                                } else {
+                                    AppRoute.BusinessRegister
                                 }
                                 navController.navigate(dest) {
                                     popUpTo<AppRoute.PinLock> { inclusive = true }
                                 }
-                            }
-                        )
-                    }
-
-                    composable<AppRoute.AccountSetupChoice> {
-                        val proceedAfterSetup = {
-                            onAccountSetupFinished()
-                            val dest = if (prefs.activeBusinessId != null || businesses.isNotEmpty()) {
-                                AppRoute.Dashboard
-                            } else {
-                                AppRoute.BusinessRegister
-                            }
-                            navController.navigate(dest) {
-                                popUpTo<AppRoute.AccountSetupChoice> { inclusive = true }
-                            }
-                        }
-                        AccountSetupChoiceScreen(
-                            viewModel = viewModel,
-                            email = currentUser?.email ?: Firebase.auth.currentUser?.email.orEmpty(),
-                            defaultFullName = currentUser?.fullName
-                                ?: Firebase.auth.currentUser?.displayName.orEmpty(),
-                            defaultPhone = currentUser?.phone ?: "",
-                            onContinueWithGmail = proceedAfterSetup,
-                            onManualCompleted = proceedAfterSetup,
-                            onSignOut = {
-                                onAccountSetupFinished()
-                                viewModel.logout(context)
                             }
                         )
                     }

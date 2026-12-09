@@ -93,6 +93,14 @@ class SyncWorker(
             }
         }
 
+        private fun collectionPriority(tableName: String): Int = when (tableName) {
+            "businesses" -> 0
+            "branches", "business_settings", "business_members", "categories",
+            "expense_categories", "customers", "suppliers" -> 1
+            "products", "purchases", "sales", "expenses" -> 2
+            else -> 3
+        }
+
         suspend fun runSyncPass(context: Context): SyncOutcome = syncMutex.withLock {
             val appCtx = context.applicationContext
             runCatching {
@@ -107,6 +115,7 @@ class SyncWorker(
             val db = IbKhaDatabase.getInstance(appCtx)
             val prefsStore = UserPreferencesStore(appCtx)
             val prefs = prefsStore.preferencesFlow.first()
+            val authDao = db.authBusinessDao()
             val govDao = db.governanceSyncDao()
             val firestore = FirebaseFirestore.getInstance(
                 context.applicationContext.getString(R.string.firestore_database_id)
@@ -117,10 +126,19 @@ class SyncWorker(
                 .onSuccess { suspended -> prefsStore.setAccountSuspended(suspended) }
 
             val pending = govDao.getPendingSyncItems()
+                .sortedWith(compareBy({ collectionPriority(it.tableName) }, { it.createdAt }))
             var syncedCount = 0
             var lastError: String? = null
 
             for (item in pending) {
+                val biz = authDao.getBusiness(item.businessId)
+                val belongsToCurrentUser = when {
+                    biz != null -> biz.ownerUserId == uid
+                    item.tableName == "subscription_payments" -> item.businessId == uid
+                    else -> false
+                }
+                if (!belongsToCurrentUser) continue
+
                 govDao.updateSyncItem(item.copy(status = "IN_PROGRESS", updatedAt = System.currentTimeMillis()))
                 val result = syncService.pushSyncQueueItem(item, uid)
                 if (result.isSuccess) {
@@ -131,6 +149,13 @@ class SyncWorker(
                             updatedAt = System.currentTimeMillis()
                         )
                     )
+                    if (item.tableName == "businesses" && item.operation != "DELETE") {
+                        authDao.getBusiness(item.recordId)?.let { existingBiz ->
+                            if (existingBiz.syncStatus != "SYNCED") {
+                                authDao.updateBusiness(existingBiz.copy(syncStatus = "SYNCED"))
+                            }
+                        }
+                    }
                     syncedCount++
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Firestore sync error"

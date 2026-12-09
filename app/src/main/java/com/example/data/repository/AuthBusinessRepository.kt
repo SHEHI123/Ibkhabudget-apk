@@ -222,18 +222,28 @@ class AuthBusinessRepository(
             ?.onFailure { err -> onCloudError(err.message ?: "Could not restore cloud data from Firebase") }
 
         val refreshed = authDao.getUserById(firebaseUser.uid) ?: localRes.getOrThrow()
-        val businesses = authDao.getBusinessesForOwner(refreshed.id)
-        val currentPrefBiz = prefs.preferencesFlow.first().activeBusinessId
-        if (businesses.isNotEmpty() && (currentPrefBiz == null || businesses.none { it.id == currentPrefBiz })) {
-            val first = businesses.first()
-            val branch = authDao.getDefaultBranch(first.id)
-            prefs.setActiveBusiness(first.id, branch?.id)
-        }
+        ensureActiveBusinessSelected(refreshed.id)
         return Result.success(refreshed)
+    }
+
+    suspend fun ensureActiveBusinessSelected(userId: String): String? {
+        val businesses = authDao.getBusinessesForOwner(userId)
+        if (businesses.isEmpty()) return null
+        val currentPrefBiz = prefs.preferencesFlow.first().activeBusinessId
+        val chosen = businesses.firstOrNull { it.id == currentPrefBiz } ?: businesses.first()
+        val branch = authDao.getDefaultBranch(chosen.id)
+        if (currentPrefBiz != chosen.id || branch != null) {
+            prefs.setActiveBusiness(chosen.id, branch?.id)
+        }
+        return chosen.id
     }
 
     suspend fun hasBusinessesForUser(userId: String): Boolean {
         return authDao.getBusinessesForOwner(userId).isNotEmpty()
+    }
+
+    suspend fun hasPinConfigured(userId: String): Boolean {
+        return !authDao.getUserById(userId)?.pinHash.isNullOrBlank()
     }
 
     suspend fun updateUserProfile(

@@ -184,13 +184,29 @@ class FirestoreSyncService(
         }
     }
 
+    private val immutableCollections = setOf(
+        "stock_movements",
+        "sale_items",
+        "sale_payments",
+        "purchase_items",
+        "supplier_payments",
+        "debt_payments",
+        "cash_transactions",
+        "returns",
+        "audit_logs",
+        "subscription_payments"
+    )
+
     suspend fun pushSyncQueueItem(item: SyncQueueEntity, ownerUserId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             val path = "${item.tableName}/${item.recordId}"
             try {
                 val docRef = firestore.collection(item.tableName).document(item.recordId)
                 if (item.operation == "DELETE") {
-                    docRef.delete().await()
+                    runCatching { docRef.delete().await() }.onFailure { err ->
+                        val fsErr = unwrapFirestoreException(err)
+                        if (fsErr?.code != FirebaseFirestoreException.Code.NOT_FOUND) throw err
+                    }
                     return@withContext Result.success(Unit)
                 }
 
@@ -203,13 +219,25 @@ class FirestoreSyncService(
                 val createMap = buildCreatePayload(item.tableName, json, ownerUserId)
                     ?: return@withContext Result.failure(IllegalArgumentException("Unsupported collection ${item.tableName}"))
 
-                val snap = docRef.get().await()
-                if (!snap.exists()) {
+                try {
+                    // Create directly so Firestore rules never evaluate `existing().ownerUserId` on a missing document.
                     docRef.set(createMap).await()
-                } else {
-                    val updateMap = buildUpdatePayload(item.tableName, json, snap)
-                    if (updateMap != null) {
-                        docRef.update(updateMap).await()
+                } catch (createErr: Exception) {
+                    val fsErr = unwrapFirestoreException(createErr)
+                    val mightAlreadyExist = fsErr?.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ||
+                        fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    if (!mightAlreadyExist) throw createErr
+
+                    val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+                    if (existingSnap != null && existingSnap.exists()) {
+                        if (item.tableName !in immutableCollections) {
+                            val updateMap = buildUpdatePayload(item.tableName, json, existingSnap)
+                            if (updateMap != null) {
+                                docRef.update(updateMap).await()
+                            }
+                        }
+                    } else {
+                        throw createErr
                     }
                 }
                 Result.success(Unit)
@@ -584,17 +612,17 @@ class FirestoreSyncService(
         val raw: Map<String, Any?> = when (collection) {
             "businesses" -> mapOf(
                 "ownerUserId" to (json.strOrNull("ownerUserId") ?: ownerUserId),
-                "name" to json.str("name", "Business"),
-                "category" to json.str("category", "General"),
-                "logoUri" to json.strOrNull("logoUri"),
-                "ownerName" to json.str("ownerName", "Owner"),
-                "phone" to json.str("phone"),
-                "email" to json.str("email"),
-                "address" to json.str("address"),
-                "country" to json.str("country", "Nigeria"),
-                "currencyCode" to json.str("currencyCode", "NGN"),
-                "openingDate" to json.longVal("openingDate", System.currentTimeMillis()),
-                "taxRatePercent" to json.doubleVal("taxRatePercent", 0.0),
+                "name" to json.strNonBlank("name", "Business").take(120),
+                "category" to json.strNonBlank("category", "General").take(80),
+                "logoUri" to json.strOrNull("logoUri")?.take(1000),
+                "ownerName" to json.strNonBlank("ownerName", "Owner").take(120),
+                "phone" to json.str("phone").take(40),
+                "email" to json.str("email").take(200),
+                "address" to json.str("address").take(300),
+                "country" to json.strNonBlank("country", "Nigeria").take(80),
+                "currencyCode" to json.strNonBlank("currencyCode", "NGN").take(10),
+                "openingDate" to json.longVal("openingDate", System.currentTimeMillis()).coerceAtLeast(0L),
+                "taxRatePercent" to json.doubleVal("taxRatePercent", 0.0).coerceIn(0.0, 100.0),
                 "taxEnabled" to json.boolVal("taxEnabled", false),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -602,9 +630,9 @@ class FirestoreSyncService(
             "branches" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "name" to json.str("name", "Main Branch"),
-                "address" to json.str("address"),
-                "phone" to json.str("phone"),
+                "name" to json.strNonBlank("name", "Main Branch").take(120),
+                "address" to json.str("address").take(300),
+                "phone" to json.str("phone").take(40),
                 "defaultBranch" to json.boolVal("defaultBranch", false),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -613,9 +641,9 @@ class FirestoreSyncService(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
                 "lowStockAlertEnabled" to json.boolVal("lowStockAlertEnabled", true),
-                "expiryAlertDays" to json.intVal("expiryAlertDays", 30),
+                "expiryAlertDays" to json.intVal("expiryAlertDays", 30).coerceIn(1, 3650),
                 "overdueDebtAlertEnabled" to json.boolVal("overdueDebtAlertEnabled", true),
-                "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!"),
+                "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!").take(300),
                 "enableWholesalePricing" to json.boolVal("enableWholesalePricing", true),
                 "allowNegativeStock" to json.boolVal("allowNegativeStock", false),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -624,12 +652,12 @@ class FirestoreSyncService(
             "business_members" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "userId" to json.strOrNull("userId"),
-                "staffName" to json.str("staffName", "Staff"),
-                "staffEmail" to json.str("staffEmail"),
-                "staffPhone" to json.str("staffPhone"),
-                "roleCode" to json.str("roleCode", "CASHIER"),
-                "branchId" to json.strOrNull("branchId"),
+                "userId" to json.strOrNull("userId")?.take(128),
+                "staffName" to json.strNonBlank("staffName", "Staff").take(120),
+                "staffEmail" to json.str("staffEmail").take(200),
+                "staffPhone" to json.str("staffPhone").take(40),
+                "roleCode" to json.strNonBlank("roleCode", "CASHIER").take(40),
+                "branchId" to json.strOrNull("branchId")?.take(128),
                 "active" to json.boolVal("active", true),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -637,35 +665,35 @@ class FirestoreSyncService(
             "categories" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "name" to json.str("name", "General"),
-                "description" to json.str("description"),
+                "name" to json.strNonBlank("name", "General").take(120),
+                "description" to json.str("description").take(300),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "expense_categories" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "name" to json.str("name", "Other"),
-                "iconKey" to json.str("iconKey", "receipt"),
+                "name" to json.strNonBlank("name", "Other").take(120),
+                "iconKey" to json.strNonBlank("iconKey", "receipt").take(60),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "products" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "categoryId" to json.strOrNull("categoryId"),
-                "categoryName" to json.str("categoryName", "General"),
-                "name" to json.str("name", "Product"),
-                "sku" to json.str("sku"),
-                "barcode" to json.str("barcode"),
-                "imageUri" to json.strOrNull("imageUri"),
+                "branchId" to json.str("branchId").take(128),
+                "categoryId" to json.strOrNull("categoryId")?.take(128),
+                "categoryName" to json.strNonBlank("categoryName", "General").take(120),
+                "name" to json.strNonBlank("name", "Product").take(160),
+                "sku" to json.str("sku").take(80),
+                "barcode" to json.str("barcode").take(120),
+                "imageUri" to json.strOrNull("imageUri")?.take(1000),
                 "purchasePriceMinor" to json.longVal("purchasePriceMinor", 0L).coerceAtLeast(0L),
                 "sellingPriceMinor" to json.longVal("sellingPriceMinor", 0L).coerceAtLeast(0L),
                 "wholesalePriceMinor" to json.longVal("wholesalePriceMinor", 0L).coerceAtLeast(0L),
                 "quantity" to json.doubleVal("quantity", 0.0).coerceAtLeast(0.0),
                 "minStockLevel" to json.doubleVal("minStockLevel", 5.0).coerceAtLeast(0.0),
-                "unit" to json.str("unit", "pcs"),
+                "unit" to json.strNonBlank("unit", "pcs").take(40),
                 "expiryDate" to json.longOrNull("expiryDate"),
                 "archived" to json.boolVal("archived", false),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -674,26 +702,26 @@ class FirestoreSyncService(
             "stock_movements" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "productId" to json.str("productId"),
-                "productName" to json.str("productName", "Product"),
-                "movementType" to json.str("movementType", "ADJUSTMENT"),
+                "branchId" to json.str("branchId").take(128),
+                "productId" to json.str("productId").take(128),
+                "productName" to json.strNonBlank("productName", "Product").take(160),
+                "movementType" to json.strNonBlank("movementType", "ADJUSTMENT").take(50),
                 "quantityDelta" to json.doubleVal("quantityDelta", 0.0),
                 "quantityAfter" to json.doubleVal("quantityAfter", 0.0),
                 "unitCostMinor" to json.longVal("unitCostMinor", 0L).coerceAtLeast(0L),
-                "reason" to json.str("reason"),
-                "referenceId" to json.strOrNull("referenceId"),
-                "performedBy" to json.str("performedBy", "Staff"),
+                "reason" to json.str("reason").take(300),
+                "referenceId" to json.strOrNull("referenceId")?.take(128),
+                "performedBy" to json.strNonBlank("performedBy", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "sales" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "invoiceNumber" to json.str("invoiceNumber", "INV"),
-                "customerId" to json.strOrNull("customerId"),
-                "customerName" to json.str("customerName", "Walk-in Customer"),
+                "branchId" to json.str("branchId").take(128),
+                "invoiceNumber" to json.strNonBlank("invoiceNumber", "INV").take(80),
+                "customerId" to json.strOrNull("customerId")?.take(128),
+                "customerName" to json.strNonBlank("customerName", "Walk-in Customer").take(120),
                 "subtotalMinor" to json.longVal("subtotalMinor", 0L).coerceAtLeast(0L),
                 "discountMinor" to json.longVal("discountMinor", 0L).coerceAtLeast(0L),
                 "taxMinor" to json.longVal("taxMinor", 0L).coerceAtLeast(0L),
@@ -701,19 +729,19 @@ class FirestoreSyncService(
                 "totalCostMinor" to json.longVal("totalCostMinor", 0L).coerceAtLeast(0L),
                 "amountPaidMinor" to json.longVal("amountPaidMinor", 0L).coerceAtLeast(0L),
                 "balanceDueMinor" to json.longVal("balanceDueMinor", 0L).coerceAtLeast(0L),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
-                "status" to json.str("status", "COMPLETED"),
-                "notes" to json.str("notes"),
-                "cashierName" to json.str("cashierName", "Staff"),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH"),
+                "status" to json.strNonBlank("status", "COMPLETED"),
+                "notes" to json.str("notes").take(500),
+                "cashierName" to json.strNonBlank("cashierName", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "sale_items" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "saleId" to json.str("saleId"),
-                "productId" to json.str("productId"),
-                "productName" to json.str("productName", "Product"),
+                "saleId" to json.str("saleId").take(128),
+                "productId" to json.str("productId").take(128),
+                "productName" to json.strNonBlank("productName", "Product").take(160),
                 "quantity" to json.doubleVal("quantity", 0.0).coerceAtLeast(0.0),
                 "unitSellingPriceMinor" to json.longVal("unitSellingPriceMinor", 0L).coerceAtLeast(0L),
                 "unitPurchaseCostMinor" to json.longVal("unitPurchaseCostMinor", 0L).coerceAtLeast(0L),
@@ -725,39 +753,39 @@ class FirestoreSyncService(
             "sale_payments" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "saleId" to json.str("saleId"),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
+                "saleId" to json.str("saleId").take(128),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "reference" to json.str("reference"),
-                "receivedBy" to json.str("receivedBy", "Staff"),
+                "reference" to json.str("reference").take(120),
+                "receivedBy" to json.strNonBlank("receivedBy", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "purchases" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "supplierId" to json.strOrNull("supplierId"),
-                "supplierName" to json.str("supplierName", "General Supplier"),
-                "invoiceNumber" to json.str("invoiceNumber", "PO"),
+                "branchId" to json.str("branchId").take(128),
+                "supplierId" to json.strOrNull("supplierId")?.take(128),
+                "supplierName" to json.strNonBlank("supplierName", "General Supplier").take(120),
+                "invoiceNumber" to json.strNonBlank("invoiceNumber", "PO").take(80),
                 "subtotalMinor" to json.longVal("subtotalMinor", 0L).coerceAtLeast(0L),
                 "discountMinor" to json.longVal("discountMinor", 0L).coerceAtLeast(0L),
                 "taxMinor" to json.longVal("taxMinor", 0L).coerceAtLeast(0L),
                 "totalMinor" to json.longVal("totalMinor", 0L).coerceAtLeast(0L),
                 "amountPaidMinor" to json.longVal("amountPaidMinor", 0L).coerceAtLeast(0L),
                 "balanceDueMinor" to json.longVal("balanceDueMinor", 0L).coerceAtLeast(0L),
-                "status" to json.str("status", "CONFIRMED"),
-                "notes" to json.str("notes"),
-                "recordedBy" to json.str("recordedBy", "Staff"),
+                "status" to json.strNonBlank("status", "CONFIRMED"),
+                "notes" to json.str("notes").take(500),
+                "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "purchase_items" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "purchaseId" to json.str("purchaseId"),
-                "productId" to json.str("productId"),
-                "productName" to json.str("productName", "Product"),
+                "purchaseId" to json.str("purchaseId").take(128),
+                "productId" to json.str("productId").take(128),
+                "productName" to json.strNonBlank("productName", "Product").take(160),
                 "quantity" to json.doubleVal("quantity", 0.0).coerceAtLeast(0.0),
                 "unitPurchasePriceMinor" to json.longVal("unitPurchasePriceMinor", 0L).coerceAtLeast(0L),
                 "lineTotalMinor" to json.longVal("lineTotalMinor", 0L).coerceAtLeast(0L),
@@ -767,115 +795,115 @@ class FirestoreSyncService(
             "suppliers" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "name" to json.str("name", "Supplier"),
-                "contactPerson" to json.str("contactPerson"),
-                "phone" to json.str("phone"),
-                "email" to json.str("email"),
-                "address" to json.str("address"),
-                "notes" to json.str("notes"),
+                "name" to json.strNonBlank("name", "Supplier").take(120),
+                "contactPerson" to json.str("contactPerson").take(120),
+                "phone" to json.str("phone").take(40),
+                "email" to json.str("email").take(200),
+                "address" to json.str("address").take(300),
+                "notes" to json.str("notes").take(500),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "supplier_payments" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "supplierId" to json.str("supplierId"),
-                "purchaseId" to json.strOrNull("purchaseId"),
+                "supplierId" to json.str("supplierId").take(128),
+                "purchaseId" to json.strOrNull("purchaseId")?.take(128),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
-                "reference" to json.str("reference"),
-                "notes" to json.str("notes"),
-                "recordedBy" to json.str("recordedBy", "Staff"),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
+                "reference" to json.str("reference").take(120),
+                "notes" to json.str("notes").take(500),
+                "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "customers" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "fullName" to json.str("fullName", "Customer"),
-                "phone" to json.str("phone"),
-                "address" to json.str("address"),
-                "email" to json.str("email"),
-                "notes" to json.str("notes"),
-                "registeredAt" to json.longVal("registeredAt", System.currentTimeMillis()),
+                "fullName" to json.strNonBlank("fullName", "Customer").take(120),
+                "phone" to json.str("phone").take(40),
+                "address" to json.str("address").take(300),
+                "email" to json.str("email").take(200),
+                "notes" to json.str("notes").take(500),
+                "registeredAt" to json.longVal("registeredAt", System.currentTimeMillis()).coerceAtLeast(0L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "customer_debts" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "customerId" to json.str("customerId"),
-                "customerName" to json.str("customerName", "Customer"),
-                "saleId" to json.strOrNull("saleId"),
-                "invoiceNumber" to json.str("invoiceNumber"),
+                "customerId" to json.str("customerId").take(128),
+                "customerName" to json.strNonBlank("customerName", "Customer").take(120),
+                "saleId" to json.strOrNull("saleId")?.take(128),
+                "invoiceNumber" to json.str("invoiceNumber").take(80),
                 "originalAmountMinor" to json.longVal("originalAmountMinor", 0L).coerceAtLeast(0L),
                 "adjustmentsMinor" to json.longVal("adjustmentsMinor", 0L).coerceAtLeast(0L),
                 "dueDate" to json.longOrNull("dueDate"),
-                "notes" to json.str("notes"),
+                "notes" to json.str("notes").take(500),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "debt_payments" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "debtId" to json.str("debtId"),
-                "customerId" to json.str("customerId"),
+                "debtId" to json.str("debtId").take(128),
+                "customerId" to json.str("customerId").take(128),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
-                "receiptNumber" to json.str("receiptNumber"),
-                "notes" to json.str("notes"),
-                "recordedBy" to json.str("recordedBy", "Staff"),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
+                "receiptNumber" to json.str("receiptNumber").take(80),
+                "notes" to json.str("notes").take(500),
+                "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "expenses" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "title" to json.str("title", "Expense"),
-                "categoryName" to json.str("categoryName", "Other"),
+                "branchId" to json.str("branchId").take(128),
+                "title" to json.strNonBlank("title", "Expense").take(160),
+                "categoryName" to json.strNonBlank("categoryName", "Other").take(120),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "description" to json.str("description"),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
-                "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()),
-                "receiptImageUri" to json.strOrNull("receiptImageUri"),
-                "recordedBy" to json.str("recordedBy", "Staff"),
-                "editHistoryJson" to json.str("editHistoryJson", "[]"),
+                "description" to json.str("description").take(500),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
+                "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
+                "receiptImageUri" to json.strOrNull("receiptImageUri")?.take(1000),
+                "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
+                "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "cash_transactions" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "branchId" to json.str("branchId"),
-                "direction" to json.str("direction", "INFLOW"),
-                "sourceType" to json.str("sourceType", "SALE_PAYMENT"),
-                "referenceId" to json.str("referenceId"),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
+                "branchId" to json.str("branchId").take(128),
+                "direction" to json.strNonBlank("direction", "INFLOW"),
+                "sourceType" to json.strNonBlank("sourceType", "SALE_PAYMENT").take(60),
+                "referenceId" to json.str("referenceId").take(128),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "description" to json.str("description"),
+                "description" to json.str("description").take(300),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "returns" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "saleId" to json.strOrNull("saleId"),
-                "purchaseId" to json.strOrNull("purchaseId"),
-                "returnType" to json.str("returnType", "SALE_REVERSAL"),
+                "saleId" to json.strOrNull("saleId")?.take(128),
+                "purchaseId" to json.strOrNull("purchaseId")?.take(128),
+                "returnType" to json.strNonBlank("returnType", "SALE_REVERSAL").take(60),
                 "totalAmountMinor" to json.longVal("totalAmountMinor", 0L).coerceAtLeast(0L),
-                "reason" to json.str("reason"),
-                "authorizedBy" to json.str("authorizedBy", "Owner"),
+                "reason" to json.str("reason").take(500),
+                "authorizedBy" to json.strNonBlank("authorizedBy", "Owner").take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "notifications" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "type" to json.str("type", "SUMMARY"),
-                "title" to json.str("title", "Alert"),
-                "message" to json.str("message"),
-                "referenceId" to json.strOrNull("referenceId"),
+                "type" to json.strNonBlank("type", "SUMMARY").take(60),
+                "title" to json.strNonBlank("title", "Alert").take(160),
+                "message" to json.str("message").take(1000),
+                "referenceId" to json.strOrNull("referenceId")?.take(128),
                 "read" to json.boolVal("read", false),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -883,23 +911,23 @@ class FirestoreSyncService(
             "audit_logs" -> mapOf(
                 "ownerUserId" to ownerUserId,
                 "businessId" to bid,
-                "actorName" to json.str("actorName", "Staff"),
-                "actorRole" to json.str("actorRole", "STAFF"),
-                "action" to json.str("action", "EVENT"),
-                "entityType" to json.str("entityType", "system"),
-                "entityId" to json.str("entityId", "none"),
-                "details" to json.str("details"),
+                "actorName" to json.strNonBlank("actorName", "Staff").take(120),
+                "actorRole" to json.strNonBlank("actorRole", "STAFF").take(60),
+                "action" to json.strNonBlank("action", "EVENT").take(80),
+                "entityType" to json.strNonBlank("entityType", "system").take(80),
+                "entityId" to json.strNonBlank("entityId", "none").take(128),
+                "details" to json.str("details").take(500),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "subscription_payments" -> mapOf(
                 "userId" to (json.strOrNull("userId") ?: ownerUserId),
-                "subscriptionId" to json.str("subscriptionId", ownerUserId),
-                "planCode" to json.str("planCode", "STARTER"),
-                "billingCycle" to json.str("billingCycle", "MONTHLY"),
+                "subscriptionId" to json.strNonBlank("subscriptionId", ownerUserId).take(128),
+                "planCode" to json.strNonBlank("planCode", "STARTER"),
+                "billingCycle" to json.strNonBlank("billingCycle", "MONTHLY"),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "provider" to json.str("provider", "PAYSTACK"),
-                "reference" to json.str("reference", "SUB"),
+                "provider" to json.strNonBlank("provider", "PAYSTACK"),
+                "reference" to json.strNonBlank("reference", "SUB").take(120),
                 "verificationStatus" to "PENDING_WEBHOOK",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -918,69 +946,69 @@ class FirestoreSyncService(
     ): Map<String, Any>? {
         val raw: Map<String, Any?> = when (collection) {
             "businesses" -> mapOf(
-                "name" to json.str("name", existingSnap.getString("name") ?: "Business"),
-                "category" to json.str("category", existingSnap.getString("category") ?: "General"),
-                "logoUri" to json.strOrNull("logoUri"),
-                "ownerName" to json.str("ownerName", existingSnap.getString("ownerName") ?: "Owner"),
-                "phone" to json.str("phone"),
-                "email" to json.str("email"),
-                "address" to json.str("address"),
-                "country" to json.str("country", "Nigeria"),
-                "currencyCode" to json.str("currencyCode", "NGN"),
-                "taxRatePercent" to json.doubleVal("taxRatePercent", 0.0),
+                "name" to json.strNonBlank("name", existingSnap.getString("name") ?: "Business").take(120),
+                "category" to json.strNonBlank("category", existingSnap.getString("category") ?: "General").take(80),
+                "logoUri" to json.strOrNull("logoUri")?.take(1000),
+                "ownerName" to json.strNonBlank("ownerName", existingSnap.getString("ownerName") ?: "Owner").take(120),
+                "phone" to json.str("phone").take(40),
+                "email" to json.str("email").take(200),
+                "address" to json.str("address").take(300),
+                "country" to json.strNonBlank("country", "Nigeria").take(80),
+                "currencyCode" to json.strNonBlank("currencyCode", "NGN").take(10),
+                "taxRatePercent" to json.doubleVal("taxRatePercent", 0.0).coerceIn(0.0, 100.0),
                 "taxEnabled" to json.boolVal("taxEnabled", false),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "branches" -> mapOf(
-                "name" to json.str("name", "Branch"),
-                "address" to json.str("address"),
-                "phone" to json.str("phone"),
+                "name" to json.strNonBlank("name", "Branch").take(120),
+                "address" to json.str("address").take(300),
+                "phone" to json.str("phone").take(40),
                 "defaultBranch" to json.boolVal("defaultBranch", false),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "business_settings" -> mapOf(
                 "lowStockAlertEnabled" to json.boolVal("lowStockAlertEnabled", true),
-                "expiryAlertDays" to json.intVal("expiryAlertDays", 30),
+                "expiryAlertDays" to json.intVal("expiryAlertDays", 30).coerceIn(1, 3650),
                 "overdueDebtAlertEnabled" to json.boolVal("overdueDebtAlertEnabled", true),
-                "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!"),
+                "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!").take(300),
                 "enableWholesalePricing" to json.boolVal("enableWholesalePricing", true),
                 "allowNegativeStock" to json.boolVal("allowNegativeStock", false),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "business_members" -> mapOf(
-                "userId" to json.strOrNull("userId"),
-                "staffName" to json.str("staffName", "Staff"),
-                "staffEmail" to json.str("staffEmail"),
-                "staffPhone" to json.str("staffPhone"),
-                "roleCode" to json.str("roleCode", "CASHIER"),
-                "branchId" to json.strOrNull("branchId"),
+                "userId" to json.strOrNull("userId")?.take(128),
+                "staffName" to json.strNonBlank("staffName", "Staff").take(120),
+                "staffEmail" to json.str("staffEmail").take(200),
+                "staffPhone" to json.str("staffPhone").take(40),
+                "roleCode" to json.strNonBlank("roleCode", "CASHIER").take(40),
+                "branchId" to json.strOrNull("branchId")?.take(128),
                 "active" to json.boolVal("active", true),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "categories" -> mapOf(
-                "name" to json.str("name", "General"),
-                "description" to json.str("description"),
+                "name" to json.strNonBlank("name", "General").take(120),
+                "description" to json.str("description").take(300),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "expense_categories" -> mapOf(
-                "name" to json.str("name", "Other"),
-                "iconKey" to json.str("iconKey", "receipt"),
+                "name" to json.strNonBlank("name", "Other").take(120),
+                "iconKey" to json.strNonBlank("iconKey", "receipt").take(60),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "products" -> mapOf(
-                "branchId" to json.str("branchId"),
-                "categoryId" to json.strOrNull("categoryId"),
-                "categoryName" to json.str("categoryName", "General"),
-                "name" to json.str("name", "Product"),
-                "sku" to json.str("sku"),
-                "barcode" to json.str("barcode"),
-                "imageUri" to json.strOrNull("imageUri"),
+                "branchId" to json.str("branchId").take(128),
+                "categoryId" to json.strOrNull("categoryId")?.take(128),
+                "categoryName" to json.strNonBlank("categoryName", "General").take(120),
+                "name" to json.strNonBlank("name", "Product").take(160),
+                "sku" to json.str("sku").take(80),
+                "barcode" to json.str("barcode").take(120),
+                "imageUri" to json.strOrNull("imageUri")?.take(1000),
                 "purchasePriceMinor" to json.longVal("purchasePriceMinor", 0L).coerceAtLeast(0L),
                 "sellingPriceMinor" to json.longVal("sellingPriceMinor", 0L).coerceAtLeast(0L),
                 "wholesalePriceMinor" to json.longVal("wholesalePriceMinor", 0L).coerceAtLeast(0L),
                 "quantity" to json.doubleVal("quantity", 0.0).coerceAtLeast(0.0),
                 "minStockLevel" to json.doubleVal("minStockLevel", 5.0).coerceAtLeast(0.0),
-                "unit" to json.str("unit", "pcs"),
+                "unit" to json.strNonBlank("unit", "pcs").take(40),
                 "expiryDate" to json.longOrNull("expiryDate"),
                 "archived" to json.boolVal("archived", false),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -988,10 +1016,10 @@ class FirestoreSyncService(
             "sales" -> {
                 if (existingSnap.getString("status") == "REVERSED") return null
                 mapOf(
-                    "status" to json.str("status", "COMPLETED"),
+                    "status" to json.strNonBlank("status", "COMPLETED"),
                     "amountPaidMinor" to json.longVal("amountPaidMinor", 0L).coerceAtLeast(0L),
                     "balanceDueMinor" to json.longVal("balanceDueMinor", 0L).coerceAtLeast(0L),
-                    "notes" to json.str("notes"),
+                    "notes" to json.str("notes").take(500),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             }
@@ -1000,43 +1028,43 @@ class FirestoreSyncService(
                 mapOf(
                     "amountPaidMinor" to json.longVal("amountPaidMinor", 0L).coerceAtLeast(0L),
                     "balanceDueMinor" to json.longVal("balanceDueMinor", 0L).coerceAtLeast(0L),
-                    "status" to json.str("status", "CONFIRMED"),
-                    "notes" to json.str("notes"),
+                    "status" to json.strNonBlank("status", "CONFIRMED"),
+                    "notes" to json.str("notes").take(500),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             }
             "suppliers" -> mapOf(
-                "name" to json.str("name", "Supplier"),
-                "contactPerson" to json.str("contactPerson"),
-                "phone" to json.str("phone"),
-                "email" to json.str("email"),
-                "address" to json.str("address"),
-                "notes" to json.str("notes"),
+                "name" to json.strNonBlank("name", "Supplier").take(120),
+                "contactPerson" to json.str("contactPerson").take(120),
+                "phone" to json.str("phone").take(40),
+                "email" to json.str("email").take(200),
+                "address" to json.str("address").take(300),
+                "notes" to json.str("notes").take(500),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "customers" -> mapOf(
-                "fullName" to json.str("fullName", "Customer"),
-                "phone" to json.str("phone"),
-                "address" to json.str("address"),
-                "email" to json.str("email"),
-                "notes" to json.str("notes"),
+                "fullName" to json.strNonBlank("fullName", "Customer").take(120),
+                "phone" to json.str("phone").take(40),
+                "address" to json.str("address").take(300),
+                "email" to json.str("email").take(200),
+                "notes" to json.str("notes").take(500),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "customer_debts" -> mapOf(
                 "adjustmentsMinor" to json.longVal("adjustmentsMinor", 0L).coerceAtLeast(0L),
                 "dueDate" to json.longOrNull("dueDate"),
-                "notes" to json.str("notes"),
+                "notes" to json.str("notes").take(500),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "expenses" -> mapOf(
-                "title" to json.str("title", "Expense"),
-                "categoryName" to json.str("categoryName", "Other"),
+                "title" to json.strNonBlank("title", "Expense").take(160),
+                "categoryName" to json.strNonBlank("categoryName", "Other").take(120),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "description" to json.str("description"),
-                "paymentMethod" to json.str("paymentMethod", "CASH"),
-                "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()),
-                "receiptImageUri" to json.strOrNull("receiptImageUri"),
-                "editHistoryJson" to json.str("editHistoryJson", "[]"),
+                "description" to json.str("description").take(500),
+                "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
+                "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
+                "receiptImageUri" to json.strOrNull("receiptImageUri")?.take(1000),
+                "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "notifications" -> mapOf(
@@ -1055,6 +1083,9 @@ class FirestoreSyncService(
         if (el is JsonNull) return fallback
         return (el as? JsonPrimitive)?.content ?: fallback
     }
+
+    private fun JsonObject.strNonBlank(key: String, fallback: String): String =
+        str(key, fallback).trim().ifBlank { fallback }
 
     private fun JsonObject.strOrNull(key: String): String? {
         val el = this[key] ?: return null

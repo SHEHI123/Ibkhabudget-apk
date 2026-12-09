@@ -45,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -111,6 +112,7 @@ fun ProfileScreen(
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val pendingSync by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isLoggingOut by viewModel.isLoggingOut.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -184,12 +186,23 @@ fun ProfileScreen(
         item {
             OutlinedButton(
                 onClick = { viewModel.logout(context) },
+                enabled = !isLoggingOut,
                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("sign_out_button"),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = DangerRed)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Sign Out", color = DangerRed)
+                if (isLoggingOut) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = DangerRed,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Syncing & Signing Out...", color = DangerRed)
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = DangerRed)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sign Out", color = DangerRed)
+                }
             }
         }
 

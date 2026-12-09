@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.ibkhabudget.kxpzqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = ciVersionCode ?: 2
-    versionName = ciVersionName ?: "1.1"
+    versionCode = ciVersionCode ?: 3
+    versionName = ciVersionName ?: "1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

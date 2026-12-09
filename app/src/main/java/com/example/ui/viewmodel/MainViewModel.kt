@@ -51,10 +51,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 
 enum class DateRangeFilter(val label: String) {
@@ -94,6 +96,14 @@ data class DashboardMetrics(
     val chartPoints: List<Pair<String, Long>> = emptyList()
 )
 
+sealed interface LaunchState {
+    data object Loading : LaunchState
+    data class Ready(
+        val pinLockRequired: Boolean,
+        val hasBusiness: Boolean
+    ) : LaunchState
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     application: Application,
@@ -107,8 +117,11 @@ class MainViewModel(
     val preferences: StateFlow<AppPreferences> = prefsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
 
-    private val _initialCloudReady = MutableStateFlow(false)
-    val initialCloudReady: StateFlow<Boolean> = _initialCloudReady
+    private val _launchState = MutableStateFlow<LaunchState>(LaunchState.Loading)
+    val launchState: StateFlow<LaunchState> = _launchState
+
+    private val _isLoggingOut = MutableStateFlow(false)
+    val isLoggingOut: StateFlow<Boolean> = _isLoggingOut
 
     private val _pinUnlocked = MutableStateFlow(false)
     val pinUnlocked: StateFlow<Boolean> = _pinUnlocked
@@ -132,21 +145,55 @@ class MainViewModel(
         viewModelScope.launch {
             authRepo.seedReferenceDataIfNeeded()
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            var activeBizId: String? = null
+            var hasBiz = false
             if (firebaseUser != null && firebaseUser.uid == userId) {
                 var cloudWarning: String? = null
-                runCatching {
-                    authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
-                        if (cloudWarning == null) cloudWarning = msg
+                withTimeoutOrNull(15_000L) {
+                    runCatching {
+                        authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                            if (cloudWarning == null) cloudWarning = msg
+                        }
+                    }.onFailure { err ->
+                        cloudWarning = err.message ?: "Firebase sync failed"
                     }
-                }.onFailure { err ->
-                    cloudWarning = err.message ?: "Firebase sync failed"
+                    when (val syncOutcome = SyncWorker.runSyncPass(app)) {
+                        is com.example.data.remote.SyncOutcome.Failure -> {
+                            if (cloudWarning == null) cloudWarning = syncOutcome.reason
+                        }
+                        else -> Unit
+                    }
+                } ?: run {
+                    if (cloudWarning == null) {
+                        cloudWarning = "Sync is finishing in the background"
+                    }
+                    SyncWorker.enqueueImmediateSync(app)
                 }
                 if (!cloudWarning.isNullOrBlank()) {
                     _uiMessage.value = "Firebase sync notice: $cloudWarning"
                 }
+                activeBizId = authRepo.ensureActiveBusinessSelected(userId)
+                hasBiz = authRepo.hasBusinessesForUser(userId)
+            } else {
+                activeBizId = authRepo.ensureActiveBusinessSelected(userId)
+                hasBiz = authRepo.hasBusinessesForUser(userId)
             }
-            _initialCloudReady.value = true
-            SyncWorker.runSyncPass(app)
+            if (hasBiz) {
+                withTimeoutOrNull(2_000L) {
+                    if (activeBizId != null) {
+                        preferences.first { it.activeBusinessId == activeBizId }
+                    }
+                    userBusinesses.first { it.isNotEmpty() }
+                }
+            }
+            val currentPrefs = prefsStore.preferencesFlow.first()
+            val pinRequired = currentPrefs.pinLockEnabled &&
+                authRepo.hasPinConfigured(userId) &&
+                !_pinUnlocked.value
+            _launchState.value = LaunchState.Ready(
+                pinLockRequired = pinRequired,
+                hasBusiness = hasBiz
+            )
         }
         viewModelScope.launch {
             authRepo.observeCloudAccountState(
@@ -695,57 +742,22 @@ class MainViewModel(
         prefsStore.setNotificationPrefs(low, debt, sync)
     }
 
-    suspend fun completeAccountSetupWithGmail() {
-        prefsStore.setAccountSetupCompletedUid(userId)
-    }
-
-    fun completeManualAccountSetup(
-        fullName: String,
-        phone: String,
-        pin: String,
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        val cleanName = fullName.trim()
-        if (cleanName.isBlank()) {
-            onError("Full name is required")
-            return
-        }
-        val cleanPin = pin.trim()
-        if (cleanPin.isNotEmpty() && (cleanPin.length !in 4..6 || !cleanPin.all { it.isDigit() })) {
-            onError("PIN must be 4 to 6 digits (or leave empty)")
-            return
-        }
+    fun logout(context: Context) {
+        if (_isLoggingOut.value) return
+        _isLoggingOut.value = true
         viewModelScope.launch {
-            val profileRes = authRepo.updateUserProfile(
-                userId = userId,
-                fullName = cleanName,
-                phone = phone.trim(),
-                avatarUri = null
-            )
-            if (profileRes.isFailure) {
-                onError(profileRes.exceptionOrNull()?.message ?: "Could not save account profile")
-                return@launch
-            }
-            if (cleanPin.isNotEmpty()) {
-                val pinRes = authRepo.setUserPin(userId, cleanPin, enableBiometric = false)
-                if (pinRes.isFailure) {
-                    onError(pinRes.exceptionOrNull()?.message ?: "Could not save PIN")
-                    return@launch
+            try {
+                withTimeoutOrNull(8_000L) {
+                    SyncWorker.runSyncPass(app)
                 }
+                GoogleAuthHelper.signOutWithCredentialClear(context) {
+                    authRepo.logout()
+                    _pinUnlocked.value = false
+                    clearCart()
+                }
+            } finally {
+                _isLoggingOut.value = false
             }
-            prefsStore.setAccountSetupCompletedUid(userId)
-            SyncWorker.runSyncPass(app)
-            _uiMessage.value = "Account profile saved & synced to Firebase"
-            onSuccess()
-        }
-    }
-
-    fun logout(context: Context) = viewModelScope.launch {
-        GoogleAuthHelper.signOutWithCredentialClear(context) {
-            authRepo.logout()
-            _pinUnlocked.value = false
-            clearCart()
         }
     }
 
