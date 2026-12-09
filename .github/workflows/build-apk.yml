@@ -17,11 +17,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Verify Java environment
         shell: bash
@@ -48,6 +48,43 @@ jobs:
           fi
           echo "Verified Java major version: ${JAVA_MAJOR}"
 
+      - name: Configure Android SDK and accept licenses
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found at ${SDK_ROOT}."
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          mkdir -p "${SDK_ROOT}/licenses"
+
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" \
+            "${SDK_ROOT}/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager || true)
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Accepting Android SDK licenses using ${SDKMANAGER}..."
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
+          else
+            echo "::warning::sdkmanager not found; writing standard Android SDK license hashes."
+            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' >> "${SDK_ROOT}/licenses/android-sdk-license"
+          fi
+
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -62,7 +99,7 @@ jobs:
               echo "::error::./debug.keystore.base64 is missing. Refusing to generate a mismatched keystore that would break Google Sign-In and APK updates."
               exit 1
             fi
-            base64 -d ./debug.keystore.base64 > ./debug.keystore
+            tr -d '[:space:]' < ./debug.keystore.base64 | base64 -d > ./debug.keystore
           fi
           if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
             echo "::error::./debug.keystore is missing or empty."
@@ -72,8 +109,10 @@ jobs:
           if ! command -v "$KEYTOOL_BIN" >/dev/null 2>&1; then
             KEYTOOL_BIN="keytool"
           fi
-          ACTUAL_SHA1=$("$KEYTOOL_BIN" -list -v -keystore ./debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep "SHA1:" | sed 's/.*SHA1: *//' | tr -d '[:space:]')
+          KEYTOOL_OUT=$("$KEYTOOL_BIN" -list -v -keystore ./debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)
+          ACTUAL_SHA1=$(printf '%s\n' "$KEYTOOL_OUT" | grep "SHA1:" | sed 's/.*SHA1: *//' | tr -d '[:space:]')
           if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "$KEYTOOL_OUT"
             echo "::error::Debug keystore SHA-1 mismatch ($ACTUAL_SHA1 != $EXPECTED_SHA1). Google Sign-In requires the registered keystore."
             exit 1
           fi
@@ -105,7 +144,17 @@ jobs:
           echo "CI_VERSION_CODE=${CI_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "CI_VERSION_NAME=${CI_VERSION_NAME}" >> "$GITHUB_ENV"
           echo "Building APK version ${CI_VERSION_NAME} (versionCode=${CI_VERSION_CODE})..."
-          gradle :app:assembleDebug --no-build-cache --stacktrace --no-daemon \
+
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          "$GRADLE_CMD" :app:assembleDebug --no-build-cache --no-configuration-cache --stacktrace --no-daemon \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             -PappVersionCode="${CI_VERSION_CODE}" \
             -PappVersionName="${CI_VERSION_NAME}"
 
