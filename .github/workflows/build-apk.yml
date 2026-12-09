@@ -130,11 +130,29 @@ jobs:
 
       - name: Verify production Firebase config
         shell: bash
+        env:
+          CI_GOOGLE_SERVICES_B64_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
-          if [ ! -f "./app/google-services.json" ]; then
-            echo "::error::app/google-services.json is missing."
+          if [ ! -f "./app/google-services.json" ] || [ ! -s "./app/google-services.json" ]; then
+            if [ -f "./.github/ci-firebase-client.txt" ] && [ -s "./.github/ci-firebase-client.txt" ]; then
+              echo "Restoring ./app/google-services.json from ./.github/ci-firebase-client.txt..."
+              tr -d '[:space:]' < ./.github/ci-firebase-client.txt | base64 -d > ./app/google-services.json
+            elif [ -n "${CI_GOOGLE_SERVICES_B64_SECRET:-}" ]; then
+              echo "Restoring ./app/google-services.json from GOOGLE_SERVICES_JSON_B64 secret..."
+              printf '%s' "$CI_GOOGLE_SERVICES_B64_SECRET" | tr -d '[:space:]' | base64 -d > ./app/google-services.json
+            else
+              echo "::error::app/google-services.json is missing and no CI Firebase client payload was found."
+              exit 1
+            fi
+          fi
+          if [ ! -f "./app/google-services.json" ] || [ ! -s "./app/google-services.json" ]; then
+            echo "::error::app/google-services.json is missing or empty."
             exit 1
           fi
+          grep -q '"project_id": "gen-lang-client-0468854742"' ./app/google-services.json || {
+            echo "::error::app/google-services.json project_id mismatch."
+            exit 1
+          }
           grep -q '"package_name": "com.aistudio.ibkhabudget.kxpzqm"' ./app/google-services.json || {
             echo "::error::app/google-services.json package_name mismatch."
             exit 1
