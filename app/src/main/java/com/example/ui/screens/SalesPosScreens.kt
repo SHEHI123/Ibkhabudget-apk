@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCartCheckout
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,14 +72,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
-import com.example.core.finance.FinancialSummary
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.IbkhaLogoAvatar
+import com.example.ui.components.IbkhaProductImage
 import com.example.ui.components.IbkhaTopBar
 import com.example.ui.components.StatusPill
 import com.example.ui.navigation.AppRoute
@@ -244,6 +249,13 @@ fun PosScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                IbkhaProductImage(
+                                    imageUri = p.imageUri,
+                                    contentDescription = p.name,
+                                    size = 48.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("Stock: ${p.quantity} ${p.unit} • ${p.sku}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -320,6 +332,13 @@ fun CartCheckoutScreen(
             cart.forEach { item ->
                 Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IbkhaProductImage(
+                            imageUri = item.product.imageUri,
+                            contentDescription = item.product.name,
+                            size = 44.dp,
+                            cornerRadius = 10.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.product.name, style = MaterialTheme.typography.titleMedium)
                             Text(
@@ -473,6 +492,7 @@ fun SalesHistoryScreen(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val sales by viewModel.sales.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
@@ -483,7 +503,84 @@ fun SalesHistoryScreen(
         sales.filter { search.isBlank() || it.invoiceNumber.contains(search, true) || it.customerName.contains(search, true) }
     }
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Sales History", onBack = onBack) }) { innerPadding ->
+    Scaffold(
+        topBar = {
+            IbkhaTopBar(
+                title = "Sales History",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = {
+                            viewModel.runWithExportQuota {
+                                val rows = filtered.map { s ->
+                                    listOf(
+                                        s.invoiceNumber,
+                                        fmt.format(Date(s.createdAt)),
+                                        s.customerName,
+                                        s.paymentMethod,
+                                        s.status,
+                                        FinanceEngine.formatMoney(s.totalMinor, currency)
+                                    )
+                                }
+                                val totalSalesMinor = filtered.filter { it.status != "REVERSED" }.sumOf { it.totalMinor }
+                                val file = ReportExporter.exportTablePdf(
+                                    context = context,
+                                    business = business,
+                                    title = "Sales History Register",
+                                    subtitle = "${filtered.size} invoices shown",
+                                    headers = listOf("Invoice #", "Date", "Customer", "Method", "Status", "Total"),
+                                    rows = rows,
+                                    summaryHighlights = listOf(
+                                        "INVOICES" to "${filtered.size}",
+                                        "ACTIVE VOLUME" to FinanceEngine.formatMoney(totalSalesMinor, currency)
+                                    ),
+                                    columnWeights = listOf(0.18f, 0.22f, 0.22f, 0.12f, 0.12f, 0.14f),
+                                    rightAlignedColumns = setOf(5)
+                                )
+                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Sales History PDF")
+                            }
+                        },
+                        modifier = Modifier.testTag("export_sales_pdf_button")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Sales PDF")
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.runWithExportQuota {
+                                val rows = filtered.map { s ->
+                                    listOf(
+                                        s.invoiceNumber,
+                                        fmt.format(Date(s.createdAt)),
+                                        s.customerName,
+                                        s.cashierName,
+                                        s.paymentMethod,
+                                        s.status,
+                                        FinanceEngine.minorToEditableString(s.totalMinor).ifBlank { "0" },
+                                        FinanceEngine.minorToEditableString(s.amountPaidMinor).ifBlank { "0" },
+                                        FinanceEngine.minorToEditableString(s.balanceDueMinor).ifBlank { "0" }
+                                    )
+                                }
+                                val file = ReportExporter.exportExcelXlsx(
+                                    context = context,
+                                    fileNamePrefix = "IBKHA_Sales_History",
+                                    sheetTitle = "Sales History",
+                                    businessName = business?.name ?: "IBKHABUDGET",
+                                    subtitle = "Currency: $currency • ${filtered.size} invoices",
+                                    headers = listOf("Invoice #", "Date", "Customer", "Cashier", "Method", "Status", "Total ($currency)", "Paid ($currency)", "Balance ($currency)"),
+                                    rows = rows,
+                                    numericColumns = setOf(6, 7, 8)
+                                )
+                                ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Sales History Excel (.xlsx)")
+                            }
+                        },
+                        modifier = Modifier.testTag("export_sales_excel_button")
+                    ) {
+                        Icon(Icons.Default.TableChart, contentDescription = "Export Sales Excel")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
             OutlinedTextField(
                 value = search,
@@ -639,45 +736,236 @@ fun DigitalReceiptScreen(
 
     val sale by viewModel.opsRepo.observeSale(saleId, bizId).collectAsStateWithLifecycle(initialValue = null)
     val items by viewModel.opsRepo.observeSaleItems(saleId, bizId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val fmt = SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Digital Receipt", onBack = onBack) }) { innerPadding ->
+    Scaffold(topBar = { IbkhaTopBar(title = "Official Receipt", onBack = onBack) }) { innerPadding ->
         val s = sale ?: return@Scaffold
+        val bizName = business?.name?.takeIf { it.isNotBlank() } ?: "IBKHABUDGET"
+        val statusBg = when (s.status) {
+            "REVERSED" -> DangerRedContainer
+            "CREDIT", "PARTIAL" -> WarningAmberContainer
+            else -> EmeraldContainer
+        }
+        val statusFg = when (s.status) {
+            "REVERSED" -> DangerRed
+            "CREDIT", "PARTIAL" -> WarningAmber
+            else -> OnEmeraldContainer
+        }
+
         Column(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(business?.name ?: "IBKHABUDGET", style = MaterialTheme.typography.headlineSmall)
-                    if (!business?.address.isNullOrBlank()) Text(business!!.address, style = MaterialTheme.typography.bodyMedium)
-                    Text("Receipt #: ${s.invoiceNumber}", style = MaterialTheme.typography.labelLarge)
-                    Text("Date: ${fmt.format(Date(s.createdAt))}", style = MaterialTheme.typography.labelSmall)
-                    Text("Customer: ${s.customerName} • Cashier: ${s.cashierName}", style = MaterialTheme.typography.bodyMedium)
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                    items.forEach { item ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${item.productName} x${item.quantity.toInt()}", modifier = Modifier.weight(1f))
-                            Text(FinanceEngine.formatMoney(item.lineTotalMinor, currency), fontFamily = MonoFontFamily)
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Branded Business Header with Logo
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IbkhaLogoAvatar(
+                            logoUri = business?.logoUri,
+                            businessName = bizName,
+                            size = 56.dp,
+                            cornerRadius = 14.dp
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = bizName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (!business?.address.isNullOrBlank()) {
+                                Text(
+                                    text = business!!.address,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            val contactLine = listOfNotNull(
+                                business?.phone?.takeIf { it.isNotBlank() },
+                                business?.email?.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            if (contactLine.isNotBlank()) {
+                                Text(
+                                    text = contactLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        StatusPill(
+                            text = s.status,
+                            containerColor = statusBg,
+                            contentColor = statusFg
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Invoice & Transaction Metadata
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Receipt No.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(s.invoiceNumber, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Date", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(fmt.format(Date(s.createdAt)), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Customer", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(s.customerName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Cashier • Method", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${s.cashierName} • ${s.paymentMethod}", style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("TOTAL", fontWeight = FontWeight.Bold)
-                        Text(FinanceEngine.formatMoney(s.totalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+
+                    // Itemized Table Header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("ITEM", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.3f))
+                        Text("QTY × PRICE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                        Text("TOTAL", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
                     }
+
+                    items.forEachIndexed { idx, item ->
+                        val qtyText = if (item.quantity % 1.0 == 0.0) item.quantity.toInt().toString() else String.format(Locale.US, "%.2f", item.quantity)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.productName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1.3f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$qtyText × ${FinanceEngine.formatMoney(item.unitSellingPriceMinor, currency)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.End
+                            )
+                            Text(
+                                text = FinanceEngine.formatMoney(item.lineTotalMinor, currency),
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(0.9f),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                        if (idx < items.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Paid (${s.paymentMethod})")
-                        Text(FinanceEngine.formatMoney(s.amountPaidMinor, currency), fontFamily = MonoFontFamily)
+                        Text("Subtotal", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(FinanceEngine.formatMoney(s.subtotalMinor, currency), fontFamily = MonoFontFamily)
+                    }
+                    if (s.discountMinor > 0L) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Discount", style = MaterialTheme.typography.bodyMedium, color = EmeraldGreen)
+                            Text("-${FinanceEngine.formatMoney(s.discountMinor, currency)}", fontFamily = MonoFontFamily, color = EmeraldGreen)
+                        }
+                    }
+                    if (s.taxMinor > 0L) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("VAT / Tax", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(FinanceEngine.formatMoney(s.taxMinor, currency), fontFamily = MonoFontFamily)
+                        }
+                    }
+
+                    Surface(
+                        color = DeepGreen,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("GRAND TOTAL", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                FinanceEngine.formatMoney(s.totalMinor, currency),
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Paid (${s.paymentMethod})", fontWeight = FontWeight.Medium)
+                        Text(FinanceEngine.formatMoney(s.amountPaidMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold)
                     }
                     if (s.balanceDueMinor > 0L) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Balance Due", color = DangerRed)
-                            Text(FinanceEngine.formatMoney(s.balanceDueMinor, currency), fontFamily = MonoFontFamily, color = DangerRed)
+                            Text("Balance Due", color = DangerRed, fontWeight = FontWeight.Bold)
+                            Text(FinanceEngine.formatMoney(s.balanceDueMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = DangerRed)
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(settings?.receiptFooter ?: "Thank you for your patronage!", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (s.notes.isNotBlank()) {
+                        Text("Note: ${s.notes}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = settings?.receiptFooter?.takeIf { it.isNotBlank() } ?: "Thank you for your patronage!",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Powered by IBKHABUDGET",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -685,17 +973,28 @@ fun DigitalReceiptScreen(
                 Button(
                     onClick = {
                         val text = buildString {
-                            appendLine("*${business?.name ?: "IBKHABUDGET"} RECEIPT*")
-                            appendLine("Invoice: ${s.invoiceNumber}")
+                            appendLine("*$bizName RECEIPT*")
+                            if (!business?.address.isNullOrBlank()) appendLine(business!!.address)
+                            if (!business?.phone.isNullOrBlank()) appendLine("Tel: ${business!!.phone}")
+                            appendLine("Invoice: ${s.invoiceNumber} (${s.status})")
+                            appendLine("Date: ${fmt.format(Date(s.createdAt))}")
                             appendLine("Customer: ${s.customerName}")
-                            items.forEach { appendLine("- ${it.productName} x${it.quantity.toInt()}: ${FinanceEngine.formatMoney(it.lineTotalMinor, currency)}") }
+                            appendLine("---")
+                            items.forEach {
+                                val qtyText = if (it.quantity % 1.0 == 0.0) it.quantity.toInt().toString() else it.quantity.toString()
+                                appendLine("- ${it.productName} ($qtyText × ${FinanceEngine.formatMoney(it.unitSellingPriceMinor, currency)}): ${FinanceEngine.formatMoney(it.lineTotalMinor, currency)}")
+                            }
+                            appendLine("---")
+                            if (s.discountMinor > 0L) appendLine("Discount: -${FinanceEngine.formatMoney(s.discountMinor, currency)}")
+                            if (s.taxMinor > 0L) appendLine("Tax: ${FinanceEngine.formatMoney(s.taxMinor, currency)}")
                             appendLine("*Total: ${FinanceEngine.formatMoney(s.totalMinor, currency)}*")
-                            appendLine("Paid: ${FinanceEngine.formatMoney(s.amountPaidMinor, currency)}")
+                            appendLine("Paid (${s.paymentMethod}): ${FinanceEngine.formatMoney(s.amountPaidMinor, currency)}")
                             if (s.balanceDueMinor > 0L) appendLine("Balance Due: ${FinanceEngine.formatMoney(s.balanceDueMinor, currency)}")
+                            appendLine(settings?.receiptFooter?.takeIf { it.isNotBlank() } ?: "Thank you for your patronage!")
                         }
                         ReportExporter.shareTextOnWhatsAppOrChooser(context, text)
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("receipt_share_whatsapp_button")
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
@@ -704,23 +1003,18 @@ fun DigitalReceiptScreen(
 
                 OutlinedButton(
                     onClick = {
-                        val rows = items.map { "${it.productName} x${it.quantity.toInt()}" to FinanceEngine.formatMoney(it.lineTotalMinor, currency) }
-                        val file = ReportExporter.exportFinancialReportPdf(
-                            context = context,
-                            businessName = business?.name ?: "IBKHABUDGET",
-                            periodLabel = "Receipt ${s.invoiceNumber}",
-                            currencyCode = currency,
-                            summary = FinancialSummary(
-                                grossSalesMinor = s.subtotalMinor,
-                                discountsMinor = s.discountMinor,
-                                netSalesMinor = s.totalMinor,
-                                totalCashInflowMinor = s.amountPaidMinor
-                            ),
-                            rows = rows
-                        )
-                        ReportExporter.shareFile(context, file, "application/pdf", "Receipt ${s.invoiceNumber}")
+                        viewModel.runWithExportQuota {
+                            val file = ReportExporter.exportSalesReceiptPdf(
+                                context = context,
+                                business = business,
+                                settings = settings,
+                                sale = s,
+                                items = items
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Receipt ${s.invoiceNumber}")
+                        }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("receipt_export_pdf_button")
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))

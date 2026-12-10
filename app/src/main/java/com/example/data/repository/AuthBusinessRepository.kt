@@ -99,9 +99,9 @@ class AuthBusinessRepository(
                 name = "Free Plan",
                 monthlyPriceMinor = 0L,
                 annualPriceMinor = 0L,
-                maxProducts = 30,
+                maxProducts = 20,
                 maxBusinesses = 1,
-                featuresSummary = "Up to 30 products, basic dashboard, POS sales, and expenses"
+                featuresSummary = "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
             ),
             SubscriptionPlanEntity(
                 id = "plan_starter",
@@ -292,6 +292,10 @@ class AuthBusinessRepository(
 
     suspend fun logout() {
         prefs.setSession(null, suspended = false)
+    }
+
+    suspend fun touchUserPresence(userId: String) {
+        firestoreSync?.touchUserPresence(userId)
     }
 
     suspend fun setAccountSuspended(suspended: Boolean) {
@@ -486,8 +490,21 @@ class AuthBusinessRepository(
         settings: BusinessSettingsEntity
     ) {
         val now = System.currentTimeMillis()
-        val updatedBiz = business.copy(updatedAt = now, syncStatus = "PENDING")
-        val updatedSet = settings.copy(updatedAt = now, syncStatus = "PENDING")
+        val updatedBiz = business.copy(
+            name = business.name.trim().ifBlank { "My Business" },
+            category = business.category.trim().ifBlank { "General" },
+            phone = business.phone.trim(),
+            email = business.email.trim(),
+            address = business.address.trim(),
+            taxRatePercent = business.taxRatePercent.coerceIn(0.0, 100.0),
+            updatedAt = now,
+            syncStatus = "PENDING"
+        )
+        val updatedSet = settings.copy(
+            receiptFooter = settings.receiptFooter.trim().take(300),
+            updatedAt = now,
+            syncStatus = "PENDING"
+        )
         db.withTransaction {
             authDao.updateBusiness(updatedBiz)
             authDao.insertBusinessSettings(updatedSet)
@@ -500,7 +517,7 @@ class AuthBusinessRepository(
                     put("ownerUserId", updatedBiz.ownerUserId)
                     put("name", updatedBiz.name)
                     put("category", updatedBiz.category)
-                    if (!updatedBiz.logoUri.isNullOrBlank()) put("logoUri", updatedBiz.logoUri)
+                    put("logoUri", updatedBiz.logoUri ?: "")
                     put("ownerName", updatedBiz.ownerName.ifBlank { "Owner" })
                     put("phone", updatedBiz.phone)
                     put("email", updatedBiz.email)
@@ -571,6 +588,19 @@ class AuthBusinessRepository(
         actorName: String
     ): Result<Unit> {
         if (staffName.isBlank()) return Result.failure(IllegalArgumentException("Staff name is required"))
+        val biz = authDao.getBusiness(businessId)
+        val sub = biz?.let { govDao.getSubscriptionForUser(it.ownerUserId) }
+        val maxStaff = when (sub?.planCode) {
+            "STARTER" -> 5
+            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
+            else -> 2
+        }
+        val currentStaff = authDao.countMembers(businessId)
+        if (currentStaff >= maxStaff) {
+            return Result.failure(
+                IllegalStateException("Staff limit ($maxStaff) reached on your ${sub?.planCode ?: "FREE"} plan. Upgrade to add more staff.")
+            )
+        }
         val member = BusinessMemberEntity(
             id = SecurityUtils.newUuid(),
             businessId = businessId,

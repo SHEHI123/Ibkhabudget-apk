@@ -73,7 +73,7 @@ internal object FirestoreMappers {
             name = doc.str("name", code),
             monthlyPriceMinor = doc.longVal("monthlyPriceMinor"),
             annualPriceMinor = doc.longVal("annualPriceMinor"),
-            maxProducts = doc.intVal("maxProducts", 30),
+            maxProducts = doc.intVal("maxProducts", 20),
             maxBusinesses = doc.intVal("maxBusinesses", 1),
             featuresSummary = doc.str("featuresSummary")
         )

@@ -44,6 +44,7 @@ import com.example.worker.SyncWorker
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 
@@ -145,55 +147,77 @@ class MainViewModel(
         viewModelScope.launch {
             authRepo.seedReferenceDataIfNeeded()
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-            var activeBizId: String? = null
-            var hasBiz = false
-            if (firebaseUser != null && firebaseUser.uid == userId) {
-                var cloudWarning: String? = null
-                withTimeoutOrNull(15_000L) {
-                    runCatching {
-                        authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
-                            if (cloudWarning == null) cloudWarning = msg
-                        }
-                    }.onFailure { err ->
-                        cloudWarning = err.message ?: "Firebase sync failed"
-                    }
-                    when (val syncOutcome = SyncWorker.runSyncPass(app)) {
-                        is com.example.data.remote.SyncOutcome.Failure -> {
-                            if (cloudWarning == null) cloudWarning = syncOutcome.reason
-                        }
-                        else -> Unit
-                    }
-                } ?: run {
-                    if (cloudWarning == null) {
-                        cloudWarning = "Sync is finishing in the background"
-                    }
-                    SyncWorker.enqueueImmediateSync(app)
-                }
-                if (!cloudWarning.isNullOrBlank()) {
-                    _uiMessage.value = "Firebase sync notice: $cloudWarning"
-                }
-                activeBizId = authRepo.ensureActiveBusinessSelected(userId)
-                hasBiz = authRepo.hasBusinessesForUser(userId)
-            } else {
-                activeBizId = authRepo.ensureActiveBusinessSelected(userId)
-                hasBiz = authRepo.hasBusinessesForUser(userId)
-            }
-            if (hasBiz) {
-                withTimeoutOrNull(2_000L) {
-                    if (activeBizId != null) {
-                        preferences.first { it.activeBusinessId == activeBizId }
-                    }
-                    userBusinesses.first { it.isNotEmpty() }
-                }
-            }
+            val activeBizIdLocal = authRepo.ensureActiveBusinessSelected(userId)
+            val hasLocalBiz = authRepo.hasBusinessesForUser(userId)
             val currentPrefs = prefsStore.preferencesFlow.first()
             val pinRequired = currentPrefs.pinLockEnabled &&
                 authRepo.hasPinConfigured(userId) &&
                 !_pinUnlocked.value
-            _launchState.value = LaunchState.Ready(
-                pinLockRequired = pinRequired,
-                hasBusiness = hasBiz
-            )
+
+            if (hasLocalBiz) {
+                if (activeBizIdLocal != null) {
+                    withTimeoutOrNull(600L) {
+                        preferences.first { it.activeBusinessId == activeBizIdLocal }
+                    }
+                }
+                _launchState.value = LaunchState.Ready(
+                    pinLockRequired = pinRequired,
+                    hasBusiness = true
+                )
+                launch(Dispatchers.IO) {
+                    if (firebaseUser != null && firebaseUser.uid == userId) {
+                        var cloudWarning: String? = null
+                        runCatching {
+                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                                if (cloudWarning == null) cloudWarning = msg
+                            }
+                        }.onFailure { err ->
+                            cloudWarning = err.message ?: "Firebase sync failed"
+                        }
+                        when (val syncOutcome = SyncWorker.runSyncPass(app)) {
+                            is com.example.data.remote.SyncOutcome.Failure -> {
+                                if (cloudWarning == null) cloudWarning = syncOutcome.reason
+                            }
+                            else -> Unit
+                        }
+                        if (!cloudWarning.isNullOrBlank()) {
+                            _uiMessage.value = "Firebase sync notice: $cloudWarning"
+                        }
+                    }
+                }
+            } else {
+                var hasBizAfterSync = false
+                if (firebaseUser != null && firebaseUser.uid == userId) {
+                    var cloudWarning: String? = null
+                    withTimeoutOrNull(4_500L) {
+                        runCatching {
+                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                                if (cloudWarning == null) cloudWarning = msg
+                            }
+                        }.onFailure { err ->
+                            cloudWarning = err.message ?: "Firebase sync failed"
+                        }
+                        SyncWorker.runSyncPass(app)
+                    } ?: run {
+                        SyncWorker.enqueueImmediateSync(app)
+                    }
+                    val activeAfter = authRepo.ensureActiveBusinessSelected(userId)
+                    hasBizAfterSync = authRepo.hasBusinessesForUser(userId)
+                    if (hasBizAfterSync && activeAfter != null) {
+                        withTimeoutOrNull(800L) {
+                            preferences.first { it.activeBusinessId == activeAfter }
+                            userBusinesses.first { it.isNotEmpty() }
+                        }
+                    }
+                    if (!cloudWarning.isNullOrBlank()) {
+                        _uiMessage.value = "Firebase sync notice: $cloudWarning"
+                    }
+                }
+                _launchState.value = LaunchState.Ready(
+                    pinLockRequired = pinRequired,
+                    hasBusiness = hasBizAfterSync
+                )
+            }
         }
         viewModelScope.launch {
             authRepo.observeCloudAccountState(
@@ -735,11 +759,61 @@ class MainViewModel(
         }
     }
 
+    fun maxProductsForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
+        return when (planCode) {
+            "STARTER" -> 500
+            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
+            else -> 20
+        }
+    }
+
+    fun maxStaffForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
+        return when (planCode) {
+            "STARTER" -> 5
+            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
+            else -> 2
+        }
+    }
+
+    fun monthlyExportLimitForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
+        return when (planCode) {
+            "STARTER", "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
+            else -> 5
+        }
+    }
+
+    suspend fun tryConsumeExportQuota(): Boolean {
+        val plan = activeSubscription.value?.planCode ?: "FREE"
+        val limit = monthlyExportLimitForPlan(plan)
+        if (limit == Int.MAX_VALUE) return true
+        val used = preferences.value.currentMonthExportCount()
+        if (used >= limit) {
+            _uiMessage.value = "Free plan limit ($limit monthly PDF/Excel exports) reached. Upgrade your plan for unlimited exports."
+            return false
+        }
+        prefsStore.incrementMonthlyExportCount()
+        return true
+    }
+
+    fun runWithExportQuota(block: () -> Unit) {
+        viewModelScope.launch {
+            if (tryConsumeExportQuota()) {
+                withContext(Dispatchers.Main) { block() }
+            }
+        }
+    }
+
     fun setOnboardingDone() = viewModelScope.launch { prefsStore.setOnboardingCompleted(true) }
     fun setDarkMode(mode: String) = viewModelScope.launch { prefsStore.setDarkMode(mode) }
     fun setLanguage(code: String) = viewModelScope.launch { prefsStore.setLanguage(code) }
-    fun setNotificationPrefs(low: Boolean, debt: Boolean, sync: Boolean) = viewModelScope.launch {
-        prefsStore.setNotificationPrefs(low, debt, sync)
+    fun setPaymentApiBaseUrl(url: String) = viewModelScope.launch { prefsStore.setPaymentApiBaseUrl(url) }
+    fun setNotificationPrefs(
+        low: Boolean,
+        debt: Boolean,
+        sync: Boolean,
+        transactions: Boolean = preferences.value.notifyTransactions
+    ) = viewModelScope.launch {
+        prefsStore.setNotificationPrefs(low, debt, sync, transactions)
     }
 
     fun logout(context: Context) {

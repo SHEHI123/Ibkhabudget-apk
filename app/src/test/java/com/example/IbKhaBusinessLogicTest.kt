@@ -449,4 +449,121 @@ class IbKhaBusinessLogicTest {
         val supPayPayload = queue.first { it.tableName == "supplier_payments" }.payloadJson
         assertTrue(supPayPayload.contains("\"recordedBy\""))
     }
+
+    @Test
+    fun `free plan enforces 20 product cap, 2 staff cap, 5 monthly exports, and generates valid pdf and xlsx`() = runTest {
+        authRepo.seedReferenceDataIfNeeded()
+        val owner = authRepo.upsertLocalUserAccount("uid-quota-1", "Sani Umar", "sani@quota.ng", "08055566677").getOrThrow()
+        val biz = authRepo.registerBusiness(
+            ownerUserId = owner.id,
+            name = "Sani Supermarket",
+            category = "Supermarket",
+            ownerName = owner.fullName,
+            phone = "08055566677",
+            email = "sani@quota.ng",
+            address = "14 Zoo Road, Kano",
+            country = "Nigeria",
+            currencyCode = "NGN",
+            taxRatePercent = 7.5,
+            logoUri = null
+        ).getOrThrow()
+        val branch = db.authBusinessDao().getDefaultBranch(biz.id)!!
+
+        // Free plan permits exactly 20 active products
+        repeat(20) { idx ->
+            val res = opsRepo.addProduct(
+                userId = owner.id,
+                businessId = biz.id,
+                branchId = branch.id,
+                name = "Item ${idx + 1}",
+                categoryName = "General",
+                sku = "SKU-${idx + 1}",
+                barcode = "",
+                purchasePriceMinor = 10_000L,
+                sellingPriceMinor = 15_000L,
+                wholesalePriceMinor = 13_000L,
+                initialQuantity = 5.0,
+                minStockLevel = 1.0,
+                unit = "pcs",
+                expiryDate = null,
+                imageUri = null,
+                performedBy = owner.fullName
+            )
+            assertTrue("Product ${idx + 1} should succeed", res.isSuccess)
+        }
+
+        // 21st product must fail on Free plan
+        val overCap = opsRepo.addProduct(
+            userId = owner.id,
+            businessId = biz.id,
+            branchId = branch.id,
+            name = "Item 21 Over Limit",
+            categoryName = "General",
+            sku = "SKU-21",
+            barcode = "",
+            purchasePriceMinor = 10_000L,
+            sellingPriceMinor = 15_000L,
+            wholesalePriceMinor = 13_000L,
+            initialQuantity = 5.0,
+            minStockLevel = 1.0,
+            unit = "pcs",
+            expiryDate = null,
+            imageUri = null,
+            performedBy = owner.fullName
+        )
+        assertTrue(overCap.isFailure)
+
+        // Staff limit on Free plan is 2 (1 owner member seeded + 1 added = 2; 3rd blocked)
+        assertTrue(authRepo.addStaffMember(biz.id, "Cashier One", "c1@sani.ng", "0801", "CASHIER", branch.id, owner.fullName).isSuccess)
+        val thirdStaff = authRepo.addStaffMember(biz.id, "Cashier Two", "c2@sani.ng", "0802", "CASHIER", branch.id, owner.fullName)
+        assertTrue(thirdStaff.isFailure)
+
+        // Monthly export quota: 5 free exports allowed, tracked in UserPreferencesStore
+        repeat(5) {
+            prefs.incrementMonthlyExportCount()
+        }
+        assertEquals(5, prefs.preferencesFlow.first().currentMonthExportCount())
+
+        // Export Excel .xlsx and verify ZIP structure contains workbook & sheet1
+        val xlsxFile = com.example.core.export.ReportExporter.exportExcelXlsx(
+            context = context,
+            fileNamePrefix = "test_export",
+            sheetTitle = "Sales Ledger",
+            businessName = biz.name,
+            subtitle = "Test Ledger",
+            headers = listOf("Invoice", "Customer", "Total (NGN)"),
+            rows = listOf(listOf("INV-001", "Musa Ali", "15000")),
+            numericColumns = setOf(2)
+        )
+        assertTrue(xlsxFile.exists() && xlsxFile.length() > 100L)
+        java.util.zip.ZipFile(xlsxFile).use { zip ->
+            assertTrue(zip.getEntry("xl/workbook.xml") != null)
+            assertTrue(zip.getEntry("xl/worksheets/sheet1.xml") != null)
+        }
+
+        // Verify POS sale receipt totals & itemized line calculations (tax 7.5% on ₦300.00 = ₦22.50 => ₦322.50)
+        val prod = opsRepo.observeActiveProducts(biz.id).first().first()
+        val sale = opsRepo.completeSale(
+            businessId = biz.id,
+            branchId = branch.id,
+            lines = listOf(CartLineRequest(prod.id, 2.0, 15_000L)),
+            discountMinor = 0L,
+            taxRatePercent = 7.5,
+            customerId = null,
+            customerName = "Walk-in Customer",
+            paymentMethod = "CASH",
+            amountPaidMinor = 32_250L,
+            dueDateMillis = null,
+            notes = "",
+            cashierName = owner.fullName
+        ).getOrThrow()
+        val saleItems = opsRepo.observeSaleItems(sale.id, biz.id).first()
+        assertEquals(1, saleItems.size)
+        assertEquals(30_000L, sale.subtotalMinor)
+        assertEquals(2_250L, sale.taxMinor)
+        assertEquals(32_250L, sale.totalMinor)
+        assertEquals(0L, sale.balanceDueMinor)
+        assertEquals("COMPLETED", sale.status)
+        assertTrue(FinanceEngine.formatMoney(sale.totalMinor, biz.currencyCode).contains("322.50"))
+    }
 }

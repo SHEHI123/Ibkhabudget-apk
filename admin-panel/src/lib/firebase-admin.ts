@@ -287,9 +287,10 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         name: "Free Plan",
         monthlyPriceMinor: 0,
         annualPriceMinor: 0,
-        maxProducts: 30,
+        maxProducts: 20,
         maxBusinesses: 1,
-        featuresSummary: "Up to 30 products, basic dashboard, POS sales, and expenses"
+        featuresSummary:
+          "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
       },
       {
         code: "STARTER",
@@ -298,7 +299,7 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         annualPriceMinor: 2000000,
         maxProducts: 500,
         maxBusinesses: 1,
-        featuresSummary: "Up to 500 products, debt management, PDF reports, cloud sync"
+        featuresSummary: "Up to 500 products, debt management, PDF/Excel reports, cloud sync"
       },
       {
         code: "PROFESSIONAL",
@@ -330,6 +331,23 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
       });
     }
     await batch.commit();
+  } else {
+    const freeRef = db.collection("subscription_plans").doc("FREE");
+    const freeSnap = await freeRef.get();
+    if (freeSnap.exists) {
+      const freeData = freeSnap.data() as Record<string, unknown>;
+      if (Number(freeData.maxProducts ?? 30) === 30) {
+        await freeRef.set(
+          {
+            maxProducts: 20,
+            featuresSummary:
+              "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger",
+            updatedAt: FieldValue.serverTimestamp()
+          },
+          { merge: true }
+        );
+      }
+    }
   }
 
   const settingsRef = db.collection("platform_settings").doc("global");
@@ -345,6 +363,10 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
       allowNewRegistrations: true,
       paystackEnabled: true,
       flutterwaveEnabled: true,
+      paystackPublicKey: "",
+      flutterwavePublicKey: "",
+      webhookBaseUrl: "",
+      autoWebhookEnabled: true,
       gracePeriodDays: 5,
       backupRetentionDays: 30,
       fcmNotificationsEnabled: true,

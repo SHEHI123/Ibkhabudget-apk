@@ -5,11 +5,15 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "ibkhabudget_prefs")
 
@@ -27,8 +31,17 @@ data class AppPreferences(
     val lastSyncedAt: Long = 0L,
     val notifyLowStock: Boolean = true,
     val notifyOverdueDebt: Boolean = true,
-    val notifySyncStatus: Boolean = true
-)
+    val notifySyncStatus: Boolean = true,
+    val notifyTransactions: Boolean = true,
+    val exportMonthKey: String = "",
+    val monthlyExportCount: Int = 0,
+    val paymentApiBaseUrl: String = ""
+) {
+    fun currentMonthExportCount(): Int {
+        val currentMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        return if (exportMonthKey == currentMonth) monthlyExportCount else 0
+    }
+}
 
 class UserPreferencesStore(private val context: Context) {
     private object Keys {
@@ -46,6 +59,10 @@ class UserPreferencesStore(private val context: Context) {
         val NOTIFY_LOW_STOCK = booleanPreferencesKey("notify_low_stock")
         val NOTIFY_OVERDUE_DEBT = booleanPreferencesKey("notify_overdue_debt")
         val NOTIFY_SYNC = booleanPreferencesKey("notify_sync")
+        val NOTIFY_TRANSACTIONS = booleanPreferencesKey("notify_transactions")
+        val EXPORT_MONTH_KEY = stringPreferencesKey("export_month_key")
+        val MONTHLY_EXPORT_COUNT = intPreferencesKey("monthly_export_count")
+        val PAYMENT_API_BASE_URL = stringPreferencesKey("payment_api_base_url")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -63,7 +80,11 @@ class UserPreferencesStore(private val context: Context) {
             lastSyncedAt = prefs[Keys.LAST_SYNCED_AT] ?: 0L,
             notifyLowStock = prefs[Keys.NOTIFY_LOW_STOCK] ?: true,
             notifyOverdueDebt = prefs[Keys.NOTIFY_OVERDUE_DEBT] ?: true,
-            notifySyncStatus = prefs[Keys.NOTIFY_SYNC] ?: true
+            notifySyncStatus = prefs[Keys.NOTIFY_SYNC] ?: true,
+            notifyTransactions = prefs[Keys.NOTIFY_TRANSACTIONS] ?: true,
+            exportMonthKey = prefs[Keys.EXPORT_MONTH_KEY] ?: "",
+            monthlyExportCount = prefs[Keys.MONTHLY_EXPORT_COUNT] ?: 0,
+            paymentApiBaseUrl = prefs[Keys.PAYMENT_API_BASE_URL] ?: ""
         )
     }
 
@@ -118,11 +139,35 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun setNotificationPrefs(lowStock: Boolean, overdueDebt: Boolean, syncStatus: Boolean) {
+    suspend fun setNotificationPrefs(
+        lowStock: Boolean,
+        overdueDebt: Boolean,
+        syncStatus: Boolean,
+        transactions: Boolean = true
+    ) {
         context.dataStore.edit {
             it[Keys.NOTIFY_LOW_STOCK] = lowStock
             it[Keys.NOTIFY_OVERDUE_DEBT] = overdueDebt
             it[Keys.NOTIFY_SYNC] = syncStatus
+            it[Keys.NOTIFY_TRANSACTIONS] = transactions
+        }
+    }
+
+    suspend fun incrementMonthlyExportCount() {
+        val currentMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        context.dataStore.edit { prefs ->
+            val existingMonth = prefs[Keys.EXPORT_MONTH_KEY] ?: ""
+            val currentCount = if (existingMonth == currentMonth) (prefs[Keys.MONTHLY_EXPORT_COUNT] ?: 0) else 0
+            prefs[Keys.EXPORT_MONTH_KEY] = currentMonth
+            prefs[Keys.MONTHLY_EXPORT_COUNT] = currentCount + 1
+        }
+    }
+
+    suspend fun setPaymentApiBaseUrl(url: String) {
+        context.dataStore.edit { prefs ->
+            val clean = url.trim().trimEnd('/')
+            if (clean.isBlank()) prefs.remove(Keys.PAYMENT_API_BASE_URL)
+            else prefs[Keys.PAYMENT_API_BASE_URL] = clean
         }
     }
 

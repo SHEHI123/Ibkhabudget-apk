@@ -23,9 +23,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreditScore
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -567,6 +569,78 @@ fun CustomerStatementScreen(viewModel: MainViewModel, customerId: String, onBack
                             val msg = "Statement for ${cust?.fullName} (${biz?.name}): Charged ${FinanceEngine.formatMoney(totalCharged, currency)}, Paid ${FinanceEngine.formatMoney(totalPaid, currency)}, Balance ${FinanceEngine.formatMoney(balance, currency)}."
                             ReportExporter.shareTextOnWhatsAppOrChooser(context, msg, cust?.phone)
                         }, modifier = Modifier.fillMaxWidth()) { Text("Share Statement") }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val fmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.runWithExportQuota {
+                                        val debtRows = custDebts.map { d ->
+                                            listOf(
+                                                d.debt.invoiceNumber,
+                                                fmt.format(Date(d.debt.createdAt)),
+                                                FinanceEngine.formatMoney(d.debt.originalAmountMinor, currency),
+                                                FinanceEngine.formatMoney(d.paidMinor, currency),
+                                                FinanceEngine.formatMoney(d.outstandingMinor, currency)
+                                            )
+                                        }
+                                        val file = ReportExporter.exportTablePdf(
+                                            context = context,
+                                            business = biz,
+                                            title = "Customer Account Statement",
+                                            subtitle = "Customer: ${cust?.fullName ?: "Customer"} ${cust?.phone?.takeIf { it.isNotBlank() }?.let { "• $it" } ?: ""}",
+                                            headers = listOf("Invoice", "Date", "Charged", "Paid", "Balance"),
+                                            rows = debtRows,
+                                            summaryHighlights = listOf(
+                                                "CHARGED" to FinanceEngine.formatMoney(totalCharged, currency),
+                                                "REPAID" to FinanceEngine.formatMoney(totalPaid, currency),
+                                                "BALANCE DUE" to FinanceEngine.formatMoney(balance, currency)
+                                            ),
+                                            columnWeights = listOf(0.22f, 0.22f, 0.19f, 0.19f, 0.18f),
+                                            rightAlignedColumns = setOf(2, 3, 4)
+                                        )
+                                        ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Customer Statement PDF")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export PDF")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.runWithExportQuota {
+                                        val rows = custDebts.map { d ->
+                                            listOf(
+                                                d.debt.invoiceNumber,
+                                                fmt.format(Date(d.debt.createdAt)),
+                                                if (d.isOverdue) "OVERDUE" else if (d.outstandingMinor == 0L) "SETTLED" else "OPEN",
+                                                FinanceEngine.minorToEditableString(d.debt.originalAmountMinor).ifBlank { "0" },
+                                                FinanceEngine.minorToEditableString(d.paidMinor).ifBlank { "0" },
+                                                FinanceEngine.minorToEditableString(d.outstandingMinor).ifBlank { "0" }
+                                            )
+                                        }
+                                        val file = ReportExporter.exportExcelXlsx(
+                                            context = context,
+                                            fileNamePrefix = "IBKHA_Statement_${cust?.fullName ?: "Customer"}",
+                                            sheetTitle = "Customer Statement",
+                                            businessName = biz?.name ?: "IBKHABUDGET",
+                                            subtitle = "Customer: ${cust?.fullName ?: "Customer"} • Currency: $currency",
+                                            headers = listOf("Invoice", "Date", "Status", "Charged ($currency)", "Paid ($currency)", "Outstanding ($currency)"),
+                                            rows = rows,
+                                            numericColumns = setOf(3, 4, 5)
+                                        )
+                                        ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Customer Statement Excel")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.TableChart, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Excel (.xlsx)")
+                            }
+                        }
                     }
                 }
             }

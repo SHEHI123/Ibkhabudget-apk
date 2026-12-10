@@ -26,7 +26,7 @@ export async function GET(req: Request) {
         name: String(p.name ?? d.id),
         monthly_price_minor: Number(p.monthlyPriceMinor ?? p.monthly_price_minor ?? 0),
         annual_price_minor: Number(p.annualPriceMinor ?? p.annual_price_minor ?? 0),
-        max_products: Number(p.maxProducts ?? p.max_products ?? 30),
+        max_products: Number(p.maxProducts ?? p.max_products ?? 20),
         max_businesses: Number(p.maxBusinesses ?? p.max_businesses ?? 1),
         features_summary: String(p.featuresSummary ?? p.features_summary ?? "")
       };

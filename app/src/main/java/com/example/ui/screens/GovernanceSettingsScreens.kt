@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
-import android.net.Uri
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +50,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -78,12 +81,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.BuildConfig
 import com.example.core.finance.FinanceEngine
+import com.example.core.media.MediaStorageHelper
+import com.example.core.notifications.LocalNotificationHelper
 import com.example.core.security.SecurityUtils
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
+import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.IbkhaTopBar
 import com.example.ui.components.StatusPill
 import com.example.ui.navigation.AppRoute
@@ -95,12 +101,21 @@ import com.example.ui.theme.OnEmeraldContainer
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.viewmodel.MainViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 @Composable
 fun ProfileScreen(
@@ -129,8 +144,15 @@ fun ProfileScreen(
                             .background(Color.White.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!user?.avatarUri.isNullOrBlank()) {
-                            AsyncImage(model = user?.avatarUri, contentDescription = "Profile", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        val avatarModel = MediaStorageHelper.resolveCoilModel(user?.avatarUri)
+                        if (avatarModel != null) {
+                            SubcomposeAsyncImage(
+                                model = avatarModel,
+                                contentDescription = "Profile",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                                error = { Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp)) }
+                            )
                         } else {
                             Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
                         }
@@ -240,11 +262,17 @@ private fun ProfileMenuItem(title: String, subtitle: String, icon: ImageVector, 
 }
 
 @Composable
-fun StaffManagementScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+fun StaffManagementScreen(
+    viewModel: MainViewModel,
+    onUpgrade: () -> Unit = {},
+    onBack: () -> Unit
+) {
     val members by viewModel.staffMembers.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val maxStaff = viewModel.maxStaffForPlan(activeSub?.planCode)
 
     var showAdd by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -263,6 +291,23 @@ fun StaffManagementScreen(viewModel: MainViewModel, onBack: () -> Unit) {
         }
     ) { innerPadding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (maxStaff != Int.MAX_VALUE) {
+                item {
+                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${activeSub?.planCode ?: "FREE"} Plan Staff Quota", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text("${members.size} / $maxStaff staff members used", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = onUpgrade) { Text("Upgrade") }
+                        }
+                    }
+                }
+            }
             items(members, key = { it.id }) { m ->
                 Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -315,11 +360,17 @@ fun StaffManagementScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 @Composable
 fun NotificationsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+    var hasSysPermission by remember { mutableStateOf(LocalNotificationHelper.hasNotificationPermission(context)) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasSysPermission = granted
+        if (granted) viewModel.showMessage("Transaction alerts enabled on this device")
+    }
 
     Scaffold(
         topBar = {
@@ -336,27 +387,63 @@ fun NotificationsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
         }
     ) { innerPadding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasSysPermission) {
+                item {
+                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = WarningAmberContainer)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Enable Device Alerts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Allow Android notifications for instant transaction alerts.", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier.testTag("request_notification_permission_button")
+                            ) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Transaction Alerts", style = MaterialTheme.typography.bodyLarge)
+                                Text("Sales, reversals, purchases, debt payments & expenses", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = prefs.notifyTransactions,
+                                onCheckedChange = {
+                                    viewModel.setNotificationPrefs(prefs.notifyLowStock, prefs.notifyOverdueDebt, prefs.notifySyncStatus, it)
+                                },
+                                modifier = Modifier.testTag("switch_notify_transactions")
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Low & Out-of-Stock Alerts")
-                            Switch(checked = prefs.notifyLowStock, onCheckedChange = { viewModel.setNotificationPrefs(it, prefs.notifyOverdueDebt, prefs.notifySyncStatus) })
+                            Switch(checked = prefs.notifyLowStock, onCheckedChange = { viewModel.setNotificationPrefs(it, prefs.notifyOverdueDebt, prefs.notifySyncStatus, prefs.notifyTransactions) })
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Overdue Debt Reminders")
-                            Switch(checked = prefs.notifyOverdueDebt, onCheckedChange = { viewModel.setNotificationPrefs(prefs.notifyLowStock, it, prefs.notifySyncStatus) })
+                            Switch(checked = prefs.notifyOverdueDebt, onCheckedChange = { viewModel.setNotificationPrefs(prefs.notifyLowStock, it, prefs.notifySyncStatus, prefs.notifyTransactions) })
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Sync Status Notifications")
-                            Switch(checked = prefs.notifySyncStatus, onCheckedChange = { viewModel.setNotificationPrefs(prefs.notifyLowStock, prefs.notifyOverdueDebt, it) })
+                            Switch(checked = prefs.notifySyncStatus, onCheckedChange = { viewModel.setNotificationPrefs(prefs.notifyLowStock, prefs.notifyOverdueDebt, it, prefs.notifyTransactions) })
                         }
                     }
                 }
             }
             if (notifications.isEmpty()) {
                 item {
-                    EmptyStateView(icon = Icons.Default.Notifications, title = "All Caught Up", description = "Low stock, overdue debts, and cloud sync updates appear here.")
+                    EmptyStateView(icon = Icons.Default.Notifications, title = "All Caught Up", description = "Transactions, low stock, overdue debts, and cloud sync updates appear here.")
                 }
             } else {
                 items(notifications, key = { it.id }) { n ->
@@ -451,28 +538,42 @@ fun SubscriptionCheckoutScreen(
     onCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
     val plan = plans.firstOrNull { it.code == planCode }
     val amountMinor = if (billingCycle == "ANNUAL") plan?.annualPriceMinor ?: 0L else plan?.monthlyPriceMinor ?: 0L
     var provider by remember { mutableStateOf("PAYSTACK") }
     var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("SUB")) }
+    var paymentApiUrl by remember(prefs.paymentApiBaseUrl) { mutableStateOf(prefs.paymentApiBaseUrl) }
     var awaitingWebhook by remember { mutableStateOf(false) }
+    var isInitializing by remember { mutableStateOf(false) }
+    var serverMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val httpClient = remember { OkHttpClient() }
 
     val isVerifiedActive = awaitingWebhook && activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
 
     Scaffold(topBar = { IbkhaTopBar(title = "Subscription Checkout", onBack = onBack) }) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${plan?.name ?: planCode} ($billingCycle)", style = MaterialTheme.typography.titleLarge)
                     Text(FinanceEngine.formatMoney(amountMinor, "NGN"), fontFamily = MonoFontFamily, style = MaterialTheme.typography.headlineSmall, color = EmeraldGreen)
                     Text("Reference: $reference", style = MaterialTheme.typography.labelSmall)
                     Text(
-                        "Payments are verified in Firebase by webhook or Super Admin before activating plan entitlements.",
+                        "Payments are verified automatically by Paystack/Flutterwave webhook or manually approved in the Admin Panel before unlocking plan limits.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -482,17 +583,71 @@ fun SubscriptionCheckoutScreen(
                 FilterChip(selected = provider == "PAYSTACK", onClick = { provider = "PAYSTACK" }, label = { Text("Paystack") })
                 FilterChip(selected = provider == "FLUTTERWAVE", onClick = { provider = "FLUTTERWAVE" }, label = { Text("Flutterwave") })
             }
+            OutlinedTextField(
+                value = paymentApiUrl,
+                onValueChange = { paymentApiUrl = it },
+                label = { Text("Payment Server URL (for instant checkout)") },
+                placeholder = { Text("https://your-admin-domain.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("payment_api_url_input")
+            )
             Button(
                 onClick = {
                     val uid = user?.id ?: return@Button
+                    isInitializing = true
+                    serverMessage = null
                     scope.launch {
-                        viewModel.authRepo.initiateSubscriptionCheckout(uid, biz?.id, planCode, billingCycle, amountMinor, provider, reference)
-                        viewModel.triggerManualSync()
-                        awaitingWebhook = true
+                        try {
+                            viewModel.authRepo.initiateSubscriptionCheckout(uid, biz?.id, planCode, billingCycle, amountMinor, provider, reference)
+                            viewModel.triggerManualSync()
+                            val cleanBase = paymentApiUrl.trim().trimEnd('/')
+                            if (cleanBase.startsWith("http://", ignoreCase = true) || cleanBase.startsWith("https://", ignoreCase = true)) {
+                                viewModel.setPaymentApiBaseUrl(cleanBase)
+                                val initResult = withContext(Dispatchers.IO) {
+                                    initializeOnlineCheckout(
+                                        client = httpClient,
+                                        baseUrl = cleanBase,
+                                        planCode = planCode,
+                                        billingCycle = billingCycle,
+                                        provider = provider,
+                                        businessId = biz?.id,
+                                        reference = reference
+                                    )
+                                }
+                                if (initResult.checkoutUrl != null) {
+                                    serverMessage = "Opening $provider checkout page..."
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, initResult.checkoutUrl.toUri()))
+                                    }.onFailure {
+                                        serverMessage = "Could not open browser: ${it.message}"
+                                    }
+                                } else if (!initResult.error.isNullOrBlank()) {
+                                    serverMessage = "Checkout saved offline (${initResult.error}). Complete verification in Admin Panel or tap Check Status."
+                                }
+                            } else {
+                                serverMessage = "Checkout request saved to Firebase ($reference). Add your Payment Server URL above for instant Paystack/Flutterwave redirect, or verify in Admin."
+                            }
+                            awaitingWebhook = true
+                        } finally {
+                            isInitializing = false
+                        }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) { Text("Proceed with $provider") }
+                enabled = !isInitializing,
+                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("proceed_payment_button")
+            ) {
+                if (isInitializing) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Initializing $provider...")
+                } else {
+                    Text("Proceed with $provider")
+                }
+            }
+
+            if (!serverMessage.isNullOrBlank()) {
+                Text(serverMessage!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
             if (isVerifiedActive) {
                 StatusPill("Subscription Verified & Active ($reference)", EmeraldContainer, OnEmeraldContainer)
@@ -506,12 +661,70 @@ fun SubscriptionCheckoutScreen(
                 StatusPill("Pending Verification ($reference)", WarningAmberContainer, WarningAmber)
                 OutlinedButton(
                     onClick = { viewModel.refreshCloudBillingStatus() },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("check_verification_button")
                 ) {
                     Text("Check Verification Status")
                 }
             }
         }
+    }
+}
+
+private data class CheckoutInitResponse(
+    val checkoutUrl: String? = null,
+    val error: String? = null
+)
+
+private suspend fun fetchFirebaseIdToken(): String? = suspendCancellableCoroutine { cont ->
+    val current = Firebase.auth.currentUser
+    if (current == null) {
+        if (cont.isActive) cont.resume(null)
+        return@suspendCancellableCoroutine
+    }
+    current.getIdToken(false)
+        .addOnSuccessListener { result -> if (cont.isActive) cont.resume(result.token) }
+        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+}
+
+private suspend fun initializeOnlineCheckout(
+    client: OkHttpClient,
+    baseUrl: String,
+    planCode: String,
+    billingCycle: String,
+    provider: String,
+    businessId: String?,
+    reference: String
+): CheckoutInitResponse {
+    val token = fetchFirebaseIdToken()
+        ?: return CheckoutInitResponse(error = "Sign in with Google first")
+    val bodyJson = JSONObject().apply {
+        put("planCode", planCode)
+        put("billingCycle", billingCycle)
+        put("provider", provider)
+        put("businessId", businessId ?: "")
+        put("reference", reference)
+    }.toString()
+
+    return runCatching {
+        val request = Request.Builder()
+            .url("$baseUrl/api/payments/initialize")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "application/json")
+            .post(bodyJson.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            if (resp.isSuccessful) {
+                val url = json?.optString("checkoutUrl")?.takeIf { it.startsWith("http") }
+                if (url != null) CheckoutInitResponse(checkoutUrl = url)
+                else CheckoutInitResponse(error = json?.optString("error")?.ifBlank { "No checkoutUrl returned" } ?: "No checkoutUrl returned")
+            } else {
+                CheckoutInitResponse(error = json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}")
+            }
+        }
+    }.getOrElse { err ->
+        CheckoutInitResponse(error = err.message ?: "Network error")
     }
 }
 
@@ -540,6 +753,7 @@ fun PaymentHistoryScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 @Composable
 fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val settings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
@@ -548,36 +762,152 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val biz = business ?: return
     val set = settings ?: return
 
+    var logoUriPath by remember(biz.id, biz.logoUri) { mutableStateOf(biz.logoUri) }
     var bizName by remember(biz) { mutableStateOf(biz.name) }
+    var category by remember(biz) { mutableStateOf(biz.category) }
+    var phone by remember(biz) { mutableStateOf(biz.phone) }
+    var email by remember(biz) { mutableStateOf(biz.email) }
+    var address by remember(biz) { mutableStateOf(biz.address) }
+    var taxEnabled by remember(biz) { mutableStateOf(biz.taxEnabled) }
+    var taxRateText by remember(biz) { mutableStateOf(if (biz.taxRatePercent > 0.0) biz.taxRatePercent.toString() else "7.5") }
+
     var receiptFooter by remember(set) { mutableStateOf(set.receiptFooter) }
     var lowStockAlert by remember(set) { mutableStateOf(set.lowStockAlertEnabled) }
     var allowNegativeStock by remember(set) { mutableStateOf(set.allowNegativeStock) }
     var newBranchName by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Business Settings", onBack = onBack) }) { innerPadding ->
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                logoUriPath = MediaStorageHelper.persistImage(context, uri, "logos") ?: uri.toString()
+            }
+        }
+    }
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Business Profile & Settings", onBack = onBack) }) { innerPadding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                OutlinedTextField(value = bizName, onValueChange = { bizName = it }, label = { Text("Business Name") }, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(value = receiptFooter, onValueChange = { receiptFooter = it }, label = { Text("Digital Receipt Footer") }, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Low Stock Notifications"); Switch(checked = lowStockAlert, onCheckedChange = { lowStockAlert = it })
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Allow Negative Stock on POS"); Switch(checked = allowNegativeStock, onCheckedChange = { allowNegativeStock = it })
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(onClick = {
-                    scope.launch {
-                        viewModel.authRepo.updateBusinessSettings(
-                            biz.copy(name = bizName),
-                            set.copy(receiptFooter = receiptFooter, lowStockAlertEnabled = lowStockAlert, allowNegativeStock = allowNegativeStock)
+                Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Business Logo & Identity", style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            IbkhaLogoAvatar(
+                                logoUri = logoUriPath,
+                                businessName = bizName.ifBlank { "Business" },
+                                size = 64.dp,
+                                cornerRadius = 14.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    modifier = Modifier.testTag("business_logo_pick_button")
+                                ) {
+                                    Text(if (logoUriPath.isNullOrBlank()) "Upload Business Logo" else "Change Logo")
+                                }
+                                if (!logoUriPath.isNullOrBlank()) {
+                                    TextButton(onClick = { logoUriPath = null }) {
+                                        Text("Remove Logo", color = DangerRed)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = bizName,
+                            onValueChange = { bizName = it },
+                            label = { Text("Business Name *") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_business_name_input")
                         )
-                        viewModel.showMessage("Settings updated")
+                        OutlinedTextField(
+                            value = category,
+                            onValueChange = { category = it },
+                            label = { Text("Business Category") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text("Phone Number (shown on receipts)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_business_phone_input")
+                        )
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Business Email") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = { address = it },
+                            label = { Text("Business Address (shown on receipts)") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_business_address_input")
+                        )
+
+                        HorizontalDivider()
+                        Text("Receipt & POS Controls", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = receiptFooter,
+                            onValueChange = { receiptFooter = it },
+                            label = { Text("Digital Receipt Footer") },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_receipt_footer_input")
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Charge Sales Tax / VAT")
+                            Switch(checked = taxEnabled, onCheckedChange = { taxEnabled = it })
+                        }
+                        if (taxEnabled) {
+                            OutlinedTextField(
+                                value = taxRateText,
+                                onValueChange = { taxRateText = it },
+                                label = { Text("Tax Rate (%)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Low Stock Notifications"); Switch(checked = lowStockAlert, onCheckedChange = { lowStockAlert = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Allow Negative Stock on POS"); Switch(checked = allowNegativeStock, onCheckedChange = { allowNegativeStock = it })
+                        }
+
+                        Button(
+                            onClick = {
+                                val parsedTax = taxRateText.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: biz.taxRatePercent
+                                scope.launch {
+                                    viewModel.authRepo.updateBusinessSettings(
+                                        biz.copy(
+                                            name = bizName,
+                                            category = category,
+                                            logoUri = logoUriPath,
+                                            phone = phone,
+                                            email = email,
+                                            address = address,
+                                            taxEnabled = taxEnabled,
+                                            taxRatePercent = if (taxEnabled) parsedTax else 0.0
+                                        ),
+                                        set.copy(
+                                            receiptFooter = receiptFooter,
+                                            lowStockAlertEnabled = lowStockAlert,
+                                            allowNegativeStock = allowNegativeStock
+                                        )
+                                    )
+                                    viewModel.showMessage("Business profile & settings saved")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_business_settings_button")
+                        ) { Text("Save Business Profile & Settings") }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Save Business Settings") }
+                }
             }
 
             item {
@@ -628,17 +958,22 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 @Composable
 fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val u = user ?: return
     var fullName by remember(u) { mutableStateOf(u.fullName) }
     var phone by remember(u) { mutableStateOf(u.phone) }
-    var avatarUri by remember(u) { mutableStateOf<Uri?>(u.avatarUri?.toUri()) }
+    var avatarPath by remember(u.id, u.avatarUri) { mutableStateOf(u.avatarUri) }
     var pinCode by remember { mutableStateOf("") }
     var biometricEnabled by remember(u) { mutableStateOf(u.biometricEnabled) }
     val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) avatarUri = uri
+        if (uri != null) {
+            scope.launch {
+                avatarPath = MediaStorageHelper.persistImage(context, uri, "avatars") ?: uri.toString()
+            }
+        }
     }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Account & Security", onBack = onBack) }) { innerPadding ->
@@ -647,8 +982,12 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) {
                 Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
-                    if (avatarUri != null) AsyncImage(model = avatarUri, contentDescription = "Avatar", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Icon(Icons.Default.Person, contentDescription = null)
+                    val model = MediaStorageHelper.resolveCoilModel(avatarPath)
+                    if (model != null) {
+                        SubcomposeAsyncImage(model = model, contentDescription = "Avatar", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Icon(Icons.Default.Person, contentDescription = null)
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
@@ -660,7 +999,7 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
             OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
             Button(onClick = {
                 scope.launch {
-                    viewModel.authRepo.updateUserProfile(u.id, fullName, phone, avatarUri?.toString())
+                    viewModel.authRepo.updateUserProfile(u.id, fullName, phone, avatarPath)
                     viewModel.showMessage("Profile saved")
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text("Update Profile") }

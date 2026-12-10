@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +49,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -68,13 +70,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
+import com.example.core.media.MediaStorageHelper
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
 import com.example.ui.components.IbkhaTopBar
@@ -97,6 +102,7 @@ fun ExpenseListScreen(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val expenses by viewModel.expenses.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
@@ -110,7 +116,72 @@ fun ExpenseListScreen(
     val totalMinor = filtered.sumOf { it.amountMinor }
 
     Scaffold(
-        topBar = { IbkhaTopBar(title = "Expenses", onBack = onBack) },
+        topBar = {
+            IbkhaTopBar(
+                title = "Expenses",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = {
+                            viewModel.runWithExportQuota {
+                                val rows = filtered.map { exp ->
+                                    listOf(
+                                        fmt.format(Date(exp.transactionDate)),
+                                        exp.title,
+                                        exp.categoryName,
+                                        exp.paymentMethod,
+                                        FinanceEngine.formatMoney(exp.amountMinor, currency)
+                                    )
+                                }
+                                val file = ReportExporter.exportTablePdf(
+                                    context = context,
+                                    business = biz,
+                                    title = "Operating Expenses Register",
+                                    subtitle = "Category: $selectedCategory • ${filtered.size} entries",
+                                    headers = listOf("Date", "Title", "Category", "Method", "Amount"),
+                                    rows = rows,
+                                    summaryHighlights = listOf(
+                                        "ENTRIES" to "${filtered.size}",
+                                        "TOTAL EXPENSES" to FinanceEngine.formatMoney(totalMinor, currency)
+                                    ),
+                                    columnWeights = listOf(0.18f, 0.30f, 0.20f, 0.14f, 0.18f),
+                                    rightAlignedColumns = setOf(4)
+                                )
+                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Expenses Report PDF")
+                            }
+                        }
+                    ) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Expenses PDF") }
+                    IconButton(
+                        onClick = {
+                            viewModel.runWithExportQuota {
+                                val rows = filtered.map { exp ->
+                                    listOf(
+                                        fmt.format(Date(exp.transactionDate)),
+                                        exp.title,
+                                        exp.categoryName,
+                                        exp.paymentMethod,
+                                        exp.recordedBy,
+                                        exp.description,
+                                        FinanceEngine.minorToEditableString(exp.amountMinor).ifBlank { "0" }
+                                    )
+                                }
+                                val file = ReportExporter.exportExcelXlsx(
+                                    context = context,
+                                    fileNamePrefix = "IBKHA_Expenses",
+                                    sheetTitle = "Expenses",
+                                    businessName = biz?.name ?: "IBKHABUDGET",
+                                    subtitle = "Category: $selectedCategory • Currency: $currency",
+                                    headers = listOf("Date", "Title", "Category", "Method", "Recorded By", "Notes", "Amount ($currency)"),
+                                    rows = rows,
+                                    numericColumns = setOf(6)
+                                )
+                                ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Expenses Excel (.xlsx)")
+                            }
+                        }
+                    ) { Icon(Icons.Default.TableChart, contentDescription = "Export Expenses Excel") }
+                }
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(onClick = { onNavigate(AppRoute.AddExpense) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
                 Icon(Icons.Default.Add, contentDescription = "Add Expense")
@@ -165,6 +236,7 @@ fun ExpenseListScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
@@ -179,12 +251,16 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
     var amountText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var paymentMethod by remember { mutableStateOf("CASH") }
-    var receiptUri by remember { mutableStateOf<Uri?>(null) }
+    var receiptImagePath by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) receiptUri = uri
+        if (uri != null) {
+            scope.launch {
+                receiptImagePath = MediaStorageHelper.persistImage(context, uri, "receipts") ?: uri.toString()
+            }
+        }
     }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Record Expense", onBack = onBack) }) { innerPadding ->
@@ -227,11 +303,15 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
                     modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (receiptUri != null) AsyncImage(model = receiptUri, contentDescription = "Receipt", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Icon(Icons.Default.Image, contentDescription = "Attach receipt")
+                    val model = MediaStorageHelper.resolveCoilModel(receiptImagePath)
+                    if (model != null) {
+                        SubcomposeAsyncImage(model = model, contentDescription = "Receipt", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Icon(Icons.Default.Image, contentDescription = "Attach receipt")
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Text("Attach Receipt Photo (Optional)")
+                Text(if (receiptImagePath != null) "Receipt attached • Tap to change" else "Attach Receipt Photo (Optional)")
             }
 
             if (error != null) Text(error!!, color = DangerRed)
@@ -249,7 +329,7 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
                         description = description,
                         paymentMethod = paymentMethod,
                         transactionDate = System.currentTimeMillis(),
-                        receiptImageUri = receiptUri?.toString(),
+                        receiptImageUri = receiptImagePath,
                         recordedBy = user?.fullName ?: b.ownerName
                     )
                     withContext(Dispatchers.Main) {
@@ -282,9 +362,10 @@ fun ExpenseDetailScreen(viewModel: MainViewModel, expenseId: String, onBack: () 
                     if (exp.description.isNotBlank()) Text("Note: ${exp.description}")
                 }
             }
-            if (!exp.receiptImageUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = exp.receiptImageUri,
+            val model = MediaStorageHelper.resolveCoilModel(exp.receiptImageUri)
+            if (model != null) {
+                SubcomposeAsyncImage(
+                    model = model,
                     contentDescription = "Expense receipt",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(16.dp))
@@ -306,8 +387,12 @@ fun ReportsHubScreen(
     val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val saleItems by viewModel.allSaleItems.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val summary = metrics.periodSummary
+    val exportLimit = viewModel.monthlyExportLimitForPlan(activeSub?.planCode)
+    val usedExports = prefs.currentMonthExportCount()
     var showCustomPicker by remember { mutableStateOf(false) }
 
     val topSelling = remember(saleItems) {
@@ -359,21 +444,43 @@ fun ReportsHubScreen(
             }
         }
 
+        if (exportLimit != Int.MAX_VALUE) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Free Plan Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("$usedExports / $exportLimit PDF & Excel exports used this month", style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = { onNavigate(AppRoute.Subscriptions) }) {
+                            Text("Upgrade")
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = {
-                        val file = ReportExporter.exportFinancialReportPdf(
-                            context = context,
-                            businessName = biz?.name ?: "IBKHABUDGET",
-                            periodLabel = filter.label,
-                            currencyCode = currency,
-                            summary = summary,
-                            rows = topSelling.map { "Top Item: ${it.first}" to "${it.second.toInt()} sold" }
-                        )
-                        ReportExporter.shareFile(context, file, "application/pdf", "IBKHABUDGET Financial Report")
+                        viewModel.runWithExportQuota {
+                            val file = ReportExporter.exportFinancialReportPdf(
+                                context = context,
+                                business = biz,
+                                periodLabel = filter.label,
+                                currencyCode = currency,
+                                summary = summary,
+                                rows = topSelling.map { "Top Item: ${it.first}" to "${it.second.toInt()} sold" }
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "IBKHABUDGET Financial Report")
+                        }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("reports_export_pdf_button")
                 ) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
@@ -381,30 +488,42 @@ fun ReportsHubScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        val file = ReportExporter.exportCsv(
-                            context = context,
-                            fileNamePrefix = "IBKHA_Financials_${filter.name}",
-                            headers = listOf("Metric", "Amount ($currency)"),
-                            rows = listOf(
+                        viewModel.runWithExportQuota {
+                            val rows = listOf(
                                 listOf("Gross Sales", FinanceEngine.minorToEditableString(summary.grossSalesMinor).ifBlank { "0" }),
                                 listOf("Discounts", FinanceEngine.minorToEditableString(summary.discountsMinor).ifBlank { "0" }),
-                                listOf("Refunds", FinanceEngine.minorToEditableString(summary.refundsMinor).ifBlank { "0" }),
+                                listOf("Refunds / Reversals", FinanceEngine.minorToEditableString(summary.refundsMinor).ifBlank { "0" }),
                                 listOf("Net Sales", FinanceEngine.minorToEditableString(summary.netSalesMinor).ifBlank { "0" }),
-                                listOf("COGS", FinanceEngine.minorToEditableString(summary.cogsMinor).ifBlank { "0" }),
-                                listOf("Gross Profit", FinanceEngine.minorToEditableString(summary.grossProfitMinor).ifBlank { "0" }),
+                                listOf("Cost of Goods Sold (COGS)", FinanceEngine.minorToEditableString(summary.cogsMinor).ifBlank { "0" }),
+                                listOf("Gross Profit (${summary.grossMarginPercent}%)", FinanceEngine.minorToEditableString(summary.grossProfitMinor).ifBlank { "0" }),
                                 listOf("Operating Expenses", FinanceEngine.minorToEditableString(summary.operatingExpensesMinor).ifBlank { "0" }),
-                                listOf("Net Profit", FinanceEngine.minorToEditableString(summary.netProfitMinor).ifBlank { "0" }),
+                                listOf("Net Profit (${summary.netMarginPercent}%)", FinanceEngine.minorToEditableString(summary.netProfitMinor).ifBlank { "0" }),
                                 listOf("Stock Valuation", FinanceEngine.minorToEditableString(summary.stockValuationMinor).ifBlank { "0" }),
-                                listOf("Cash Position", FinanceEngine.minorToEditableString(summary.cashPositionMinor).ifBlank { "0" })
+                                listOf("Cash Inflow", FinanceEngine.minorToEditableString(summary.totalCashInflowMinor).ifBlank { "0" }),
+                                listOf("Cash Outflow", FinanceEngine.minorToEditableString(summary.totalCashOutflowMinor).ifBlank { "0" }),
+                                listOf("Net Cash Position", FinanceEngine.minorToEditableString(summary.cashPositionMinor).ifBlank { "0" }),
+                                listOf("Customer Receivables", FinanceEngine.minorToEditableString(summary.customerOutstandingDebtMinor).ifBlank { "0" }),
+                                listOf("Supplier Payables", FinanceEngine.minorToEditableString(summary.supplierOutstandingDebtMinor).ifBlank { "0" })
+                            ) + topSelling.map { listOf("Top Item: ${it.first} (${it.second.toInt()} sold)", it.second.toInt().toString()) }
+
+                            val file = ReportExporter.exportExcelXlsx(
+                                context = context,
+                                fileNamePrefix = "IBKHA_Financials_${filter.name}",
+                                sheetTitle = "Financial Report",
+                                businessName = biz?.name ?: "IBKHABUDGET",
+                                subtitle = "Period: ${filter.label} • Currency: $currency",
+                                headers = listOf("Financial Metric", "Amount ($currency)"),
+                                rows = rows,
+                                numericColumns = setOf(1)
                             )
-                        )
-                        ReportExporter.shareFile(context, file, "text/csv", "Export CSV / Excel")
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "IBKHABUDGET Excel Report (.xlsx)")
+                        }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("reports_export_excel_button")
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("CSV / Excel")
+                    Text("Excel (.xlsx)")
                 }
             }
         }
@@ -490,13 +609,54 @@ private fun ReportLinkCard(title: String, subtitle: String, icon: androidx.compo
 
 @Composable
 fun ProfitLossScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val s = metrics.periodSummary
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Profit & Loss (${filter.label})", onBack = onBack) }) { innerPadding ->
+    Scaffold(
+        topBar = {
+            IbkhaTopBar(
+                title = "Profit & Loss (${filter.label})",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val file = ReportExporter.exportFinancialReportPdf(context, biz, filter.label, currency, s)
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Profit & Loss PDF")
+                        }
+                    }) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export P&L PDF") }
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val rows = listOf(
+                                listOf("Gross Sales", FinanceEngine.minorToEditableString(s.grossSalesMinor).ifBlank { "0" }),
+                                listOf("Discounts", FinanceEngine.minorToEditableString(s.discountsMinor).ifBlank { "0" }),
+                                listOf("Refunds", FinanceEngine.minorToEditableString(s.refundsMinor).ifBlank { "0" }),
+                                listOf("Net Sales", FinanceEngine.minorToEditableString(s.netSalesMinor).ifBlank { "0" }),
+                                listOf("Historical COGS", FinanceEngine.minorToEditableString(s.cogsMinor).ifBlank { "0" }),
+                                listOf("Gross Profit", FinanceEngine.minorToEditableString(s.grossProfitMinor).ifBlank { "0" }),
+                                listOf("Operating Expenses", FinanceEngine.minorToEditableString(s.operatingExpensesMinor).ifBlank { "0" }),
+                                listOf("Net Profit", FinanceEngine.minorToEditableString(s.netProfitMinor).ifBlank { "0" })
+                            )
+                            val file = ReportExporter.exportExcelXlsx(
+                                context = context,
+                                fileNamePrefix = "IBKHA_ProfitLoss_${filter.name}",
+                                sheetTitle = "Profit & Loss",
+                                businessName = biz?.name ?: "IBKHABUDGET",
+                                subtitle = "Period: ${filter.label} • Currency: $currency",
+                                headers = listOf("Line Item", "Amount ($currency)"),
+                                rows = rows,
+                                numericColumns = setOf(1)
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Profit & Loss Excel (.xlsx)")
+                        }
+                    }) { Icon(Icons.Default.TableChart, contentDescription = "Export P&L Excel") }
+                }
+            )
+        }
+    ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -520,13 +680,83 @@ fun ProfitLossScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 @Composable
 fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val products by viewModel.products.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val totalCost = products.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity) }
     val totalRetail = products.sumOf { FinanceEngine.computeLineTotalMinor(it.sellingPriceMinor, it.quantity) }
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Stock Valuation", onBack = onBack) }) { innerPadding ->
+    Scaffold(
+        topBar = {
+            IbkhaTopBar(
+                title = "Stock Valuation",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val rows = products.map { p ->
+                                val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+                                listOf(
+                                    p.name,
+                                    p.sku,
+                                    "${p.quantity} ${p.unit}",
+                                    FinanceEngine.formatMoney(p.purchasePriceMinor, currency),
+                                    FinanceEngine.formatMoney(valMinor, currency)
+                                )
+                            }
+                            val file = ReportExporter.exportTablePdf(
+                                context = context,
+                                business = biz,
+                                title = "Inventory Stock Valuation",
+                                subtitle = "${products.size} active products • Currency: $currency",
+                                headers = listOf("Product", "SKU", "Stock Qty", "Unit Cost", "Total Value"),
+                                rows = rows,
+                                summaryHighlights = listOf(
+                                    "COST VALUE" to FinanceEngine.formatMoney(totalCost, currency),
+                                    "RETAIL VALUE" to FinanceEngine.formatMoney(totalRetail, currency),
+                                    "EST. MARGIN" to FinanceEngine.formatMoney(totalRetail - totalCost, currency)
+                                ),
+                                columnWeights = listOf(0.32f, 0.16f, 0.16f, 0.18f, 0.18f),
+                                rightAlignedColumns = setOf(2, 3, 4)
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Stock Valuation PDF")
+                        }
+                    }) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Stock PDF") }
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val rows = products.map { p ->
+                                val costVal = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+                                val retailVal = FinanceEngine.computeLineTotalMinor(p.sellingPriceMinor, p.quantity)
+                                listOf(
+                                    p.name,
+                                    p.sku,
+                                    p.categoryName,
+                                    p.quantity.toString(),
+                                    p.unit,
+                                    FinanceEngine.minorToEditableString(p.purchasePriceMinor).ifBlank { "0" },
+                                    FinanceEngine.minorToEditableString(p.sellingPriceMinor).ifBlank { "0" },
+                                    FinanceEngine.minorToEditableString(costVal).ifBlank { "0" },
+                                    FinanceEngine.minorToEditableString(retailVal).ifBlank { "0" }
+                                )
+                            }
+                            val file = ReportExporter.exportExcelXlsx(
+                                context = context,
+                                fileNamePrefix = "IBKHA_Stock_Valuation",
+                                sheetTitle = "Stock Valuation",
+                                businessName = biz?.name ?: "IBKHABUDGET",
+                                subtitle = "${products.size} products • Currency: $currency",
+                                headers = listOf("Product", "SKU", "Category", "Quantity", "Unit", "Unit Cost ($currency)", "Selling Price ($currency)", "Cost Value ($currency)", "Retail Value ($currency)"),
+                                rows = rows,
+                                numericColumns = setOf(3, 5, 6, 7, 8)
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Stock Valuation Excel (.xlsx)")
+                        }
+                    }) { Icon(Icons.Default.TableChart, contentDescription = "Export Stock Excel") }
+                }
+            )
+        }
+    ) { innerPadding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
@@ -555,13 +785,80 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 @Composable
 fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val cashTx by viewModel.cashTransactions.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val s = metrics.periodSummary
+    val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Cash Flow & Liquidity", onBack = onBack) }) { innerPadding ->
+    Scaffold(
+        topBar = {
+            IbkhaTopBar(
+                title = "Cash Flow & Liquidity",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val rows = cashTx.take(100).map { tx ->
+                                val sign = if (tx.direction == "INFLOW") "+" else "-"
+                                listOf(
+                                    fmt.format(Date(tx.createdAt)),
+                                    tx.description,
+                                    tx.sourceType,
+                                    tx.paymentMethod,
+                                    "$sign${FinanceEngine.formatMoney(tx.amountMinor, currency)}"
+                                )
+                            }
+                            val file = ReportExporter.exportTablePdf(
+                                context = context,
+                                business = biz,
+                                title = "Cash Flow Ledger",
+                                subtitle = "Currency: $currency • ${rows.size} transactions",
+                                headers = listOf("Date", "Description", "Source", "Method", "Amount"),
+                                rows = rows,
+                                summaryHighlights = listOf(
+                                    "INFLOW" to FinanceEngine.formatMoney(s.totalCashInflowMinor, currency),
+                                    "OUTFLOW" to FinanceEngine.formatMoney(s.totalCashOutflowMinor, currency),
+                                    "NET CASH" to FinanceEngine.formatMoney(s.cashPositionMinor, currency)
+                                ),
+                                columnWeights = listOf(0.20f, 0.34f, 0.16f, 0.12f, 0.18f),
+                                rightAlignedColumns = setOf(4)
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Cash Flow PDF")
+                        }
+                    }) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Cash Flow PDF") }
+                    IconButton(onClick = {
+                        viewModel.runWithExportQuota {
+                            val rows = cashTx.map { tx ->
+                                val signedMinor = if (tx.direction == "INFLOW") tx.amountMinor else -tx.amountMinor
+                                listOf(
+                                    fmt.format(Date(tx.createdAt)),
+                                    tx.direction,
+                                    tx.sourceType,
+                                    tx.paymentMethod,
+                                    tx.description,
+                                    FinanceEngine.minorToEditableString(signedMinor).ifBlank { "0" }
+                                )
+                            }
+                            val file = ReportExporter.exportExcelXlsx(
+                                context = context,
+                                fileNamePrefix = "IBKHA_Cash_Flow",
+                                sheetTitle = "Cash Flow",
+                                businessName = biz?.name ?: "IBKHABUDGET",
+                                subtitle = "Currency: $currency • ${rows.size} entries",
+                                headers = listOf("Date", "Direction", "Source", "Method", "Description", "Signed Amount ($currency)"),
+                                rows = rows,
+                                numericColumns = setOf(5)
+                            )
+                            ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Cash Flow Excel (.xlsx)")
+                        }
+                    }) { Icon(Icons.Default.TableChart, contentDescription = "Export Cash Flow Excel") }
+                }
+            )
+        }
+    ) { innerPadding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

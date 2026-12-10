@@ -42,7 +42,8 @@ data class PurchaseLineRequest(
 
 class OperationsRepository(
     private val db: IbKhaDatabase,
-    private val onScheduleSync: () -> Unit = {}
+    private val onScheduleSync: () -> Unit = {},
+    private val onTransactionNotification: (title: String, message: String, referenceId: String) -> Unit = { _, _, _ -> }
 ) {
     private val authDao = db.authBusinessDao()
     private val invDao = db.inventorySalesDao()
@@ -114,11 +115,11 @@ class OperationsRepository(
         val maxProducts = when (sub?.planCode) {
             "STARTER" -> 500
             "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 30
+            else -> 20
         }
         val currentCount = invDao.countActiveProducts(businessId)
         if (currentCount >= maxProducts) {
-            return Result.failure(IllegalStateException("Product limit ($maxProducts) reached for your ${sub?.planCode ?: "FREE"} plan. Upgrade to add more products."))
+            return Result.failure(IllegalStateException("Free/current plan limit ($maxProducts products) reached for ${sub?.planCode ?: "FREE"}. Upgrade to add more products."))
         }
 
         val now = System.currentTimeMillis()
@@ -182,7 +183,8 @@ class OperationsRepository(
         unit: String,
         expiryDate: Long?,
         imageUri: String?,
-        performedBy: String
+        performedBy: String,
+        clearImage: Boolean = false
     ): Result<Unit> {
         val existing = invDao.getProductById(productId, businessId)
             ?: return Result.failure(IllegalStateException("Product not found"))
@@ -197,7 +199,7 @@ class OperationsRepository(
             minStockLevel = minStockLevel,
             unit = unit.ifBlank { existing.unit },
             expiryDate = expiryDate,
-            imageUri = imageUri ?: existing.imageUri,
+            imageUri = if (clearImage) null else (imageUri ?: existing.imageUri),
             updatedAt = now,
             syncStatus = "PENDING"
         )
@@ -541,7 +543,22 @@ class OperationsRepository(
             )
             govDao.insertAuditLog(audit)
             enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+
+            val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+            emitTransactionNotification(
+                businessId = businessId,
+                type = "TRANSACTION_SALE",
+                title = "Sale Completed: $invoiceNo",
+                message = "${sale.customerName} • ${FinanceEngine.formatMoney(totalMinor, currency)} via $paymentMethod (${sale.status})",
+                referenceId = saleId
+            )
         }
+        val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+        onTransactionNotification(
+            "Sale Completed: $invoiceNo",
+            "${sale.customerName} • ${FinanceEngine.formatMoney(totalMinor, currency)} ($paymentMethod)",
+            saleId
+        )
         onScheduleSync()
         return Result.success(sale)
     }
@@ -671,7 +688,22 @@ class OperationsRepository(
             )
             govDao.insertAuditLog(audit)
             enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+
+            val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+            emitTransactionNotification(
+                businessId = businessId,
+                type = "TRANSACTION_REVERSAL",
+                title = "Sale Reversed: ${sale.invoiceNumber}",
+                message = "Refunded ${FinanceEngine.formatMoney(sale.totalMinor, currency)} • By $authorizedBy",
+                referenceId = saleId
+            )
         }
+        val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+        onTransactionNotification(
+            "Sale Reversed: ${sale.invoiceNumber}",
+            "Refunded ${FinanceEngine.formatMoney(sale.totalMinor, currency)} by $authorizedBy",
+            saleId
+        )
         onScheduleSync()
         return Result.success(Unit)
     }
@@ -884,7 +916,22 @@ class OperationsRepository(
             )
             govDao.insertAuditLog(audit)
             enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+
+            val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+            emitTransactionNotification(
+                businessId = businessId,
+                type = "TRANSACTION_PURCHASE",
+                title = "Purchase Recorded: $invoiceNo",
+                message = "${purchase.supplierName} • ${FinanceEngine.formatMoney(totalMinor, currency)} ($status)",
+                referenceId = purchaseId
+            )
         }
+        val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+        onTransactionNotification(
+            "Purchase Recorded: $invoiceNo",
+            "${purchase.supplierName} • ${FinanceEngine.formatMoney(totalMinor, currency)} ($status)",
+            purchaseId
+        )
         onScheduleSync()
         return Result.success(purchase)
     }
@@ -1080,7 +1127,22 @@ class OperationsRepository(
             )
             govDao.insertAuditLog(audit)
             enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+
+            val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+            emitTransactionNotification(
+                businessId = businessId,
+                type = "TRANSACTION_DEBT_PAYMENT",
+                title = "Debt Payment Received: $receiptNo",
+                message = "${debt.customerName} paid ${FinanceEngine.formatMoney(amountMinor, currency)} ($paymentMethod)",
+                referenceId = payment.id
+            )
         }
+        val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+        onTransactionNotification(
+            "Debt Payment Received: $receiptNo",
+            "${debt.customerName} paid ${FinanceEngine.formatMoney(amountMinor, currency)} ($paymentMethod)",
+            payment.id
+        )
         onScheduleSync()
         return Result.success(payment)
     }
@@ -1159,9 +1221,50 @@ class OperationsRepository(
             )
             govDao.insertAuditLog(audit)
             enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+
+            val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+            emitTransactionNotification(
+                businessId = businessId,
+                type = "TRANSACTION_EXPENSE",
+                title = "Expense Recorded: ${expense.title}",
+                message = "${expense.categoryName} • ${FinanceEngine.formatMoney(amountMinor, currency)} ($paymentMethod)",
+                referenceId = expense.id
+            )
         }
+        val currency = authDao.getBusiness(businessId)?.currencyCode ?: "NGN"
+        onTransactionNotification(
+            "Expense Recorded: ${expense.title}",
+            "${expense.categoryName} • ${FinanceEngine.formatMoney(amountMinor, currency)} ($paymentMethod)",
+            expense.id
+        )
         onScheduleSync()
         return Result.success(expense)
+    }
+
+    private suspend fun emitTransactionNotification(
+        businessId: String,
+        type: String,
+        title: String,
+        message: String,
+        referenceId: String
+    ) {
+        val notif = NotificationEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            type = type,
+            title = title.take(160),
+            message = message.take(1000),
+            referenceId = referenceId
+        )
+        govDao.insertNotification(notif)
+        enqueueSync(businessId, "notifications", notif.id, "UPSERT", buildJsonObject {
+            put("businessId", businessId)
+            put("type", notif.type)
+            put("title", notif.title)
+            put("message", notif.message)
+            put("referenceId", referenceId)
+            put("read", notif.isRead)
+        }.toString())
     }
 
     private suspend fun checkAndNotifyStockLevel(product: ProductEntity) {
@@ -1225,7 +1328,7 @@ class OperationsRepository(
         put("name", p.name)
         put("sku", p.sku)
         put("barcode", p.barcode)
-        if (!p.imageUri.isNullOrBlank()) put("imageUri", p.imageUri)
+        put("imageUri", p.imageUri ?: "")
         put("purchasePriceMinor", p.purchasePriceMinor)
         put("sellingPriceMinor", p.sellingPriceMinor)
         put("wholesalePriceMinor", p.wholesalePriceMinor)

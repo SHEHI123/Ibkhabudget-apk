@@ -12,6 +12,8 @@
         "avatarUri": { "type": "string" },
         "emailVerified": { "type": "boolean" },
         "suspended": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
@@ -556,6 +558,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "body", "targetPlan", "channel", "deliveryStatus", "sentCount", "createdAt", "updatedAt"]
+    },
+    "WebsiteVisit": {
+      "title": "WebsiteVisit",
+      "description": "Server-recorded visitor telemetry for the IBKHABUDGET web portal.",
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "referrer": { "type": "string" },
+        "visitorHash": { "type": "string" },
+        "userAgent": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["path", "dateKey", "createdAt"]
     }
   },
   "firestore": {
@@ -587,6 +603,7 @@
     "/subscriptions/{subId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "User subscriptions" },
     "/subscription_payments/{paymentId}": { "schema": { "$ref": "#/entities/SubscriptionPayment" }, "description": "Subscription payment records" },
     "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer support tickets" },
-    "/admin_announcements/{announcementId}": { "schema": { "$ref": "#/entities/AdminAnnouncement" }, "description": "Platform-wide announcements" }
+    "/admin_announcements/{announcementId}": { "schema": { "$ref": "#/entities/AdminAnnouncement" }, "description": "Platform-wide announcements" },
+    "/website_visits/{visitId}": { "schema": { "$ref": "#/entities/WebsiteVisit" }, "description": "Server-only public website visits" }
   }
 }

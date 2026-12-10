@@ -12,20 +12,28 @@ export async function GET(req: Request) {
   const now = new Date();
   const monthStartIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   const dayAgoMs = now.getTime() - 24 * 60 * 60 * 1000;
+  const fifteenMinAgoMs = now.getTime() - 15 * 60 * 1000;
+  const todayUtcKey = now.toISOString().slice(0, 10);
+  const sevenDaysAgoUtcKey = new Date(now.getTime() - 6 * 86400_000).toISOString().slice(0, 10);
 
   const [
-    usersTotalSnap,
-    usersSuspendedSnap,
+    usersSnap,
     bizTotalSnap,
     subsSnap,
     plansSnap,
     paymentsSnap,
     ticketsOpenSnap,
     logsSnap,
-    backupsSnap
+    backupsSnap,
+    salesCountSnap,
+    purchasesCountSnap,
+    expensesCountSnap,
+    subPaymentsCountSnap,
+    visitsTotalSnap,
+    visitsTodaySnap,
+    visits7dSnap
   ] = await Promise.all([
-    db.collection("users").count().get(),
-    db.collection("users").where("suspended", "==", true).count().get(),
+    db.collection("users").get(),
     db.collection("businesses").count().get(),
     db.collection("subscriptions").get(),
     db.collection("subscription_plans").get(),
@@ -36,8 +44,40 @@ export async function GET(req: Request) {
       .count()
       .get(),
     db.collection("system_logs").where("level", "in", ["ERROR", "CRITICAL"]).limit(500).get(),
-    db.collection("database_backups").limit(50).get()
+    db.collection("database_backups").limit(50).get(),
+    db.collection("sales").count().get(),
+    db.collection("purchases").count().get(),
+    db.collection("expenses").count().get(),
+    db.collection("subscription_payments").count().get(),
+    db.collection("website_visits").count().get(),
+    db.collection("website_visits").where("dateKey", "==", todayUtcKey).count().get(),
+    db.collection("website_visits").where("dateKey", ">=", sevenDaysAgoUtcKey).count().get()
   ]);
+
+  let suspendedUsers = 0;
+  let activeUsers24h = 0;
+  let onlineUsersNow = 0;
+  for (const doc of usersSnap.docs) {
+    const u = doc.data() as Record<string, unknown>;
+    const isSuspended = Boolean(u.suspended ?? u.is_suspended ?? false);
+    if (isSuspended) {
+      suspendedUsers += 1;
+      continue;
+    }
+    const lastActivityMs = Math.max(
+      toEpochMs(u.lastSeenAt ?? u.last_seen_at, 0),
+      toEpochMs(u.lastLoginAt ?? u.last_login_at, 0),
+      toEpochMs(u.updatedAt ?? u.updated_at, 0)
+    );
+    if (lastActivityMs >= dayAgoMs) activeUsers24h += 1;
+    if (lastActivityMs >= fifteenMinAgoMs) onlineUsersNow += 1;
+  }
+
+  const salesCount = salesCountSnap.data().count;
+  const purchasesCount = purchasesCountSnap.data().count;
+  const expensesCount = expensesCountSnap.data().count;
+  const subscriptionPaymentsCount = subPaymentsCountSnap.data().count;
+  const totalTransactions = salesCount + purchasesCount + expensesCount + subscriptionPaymentsCount;
 
   const plans = plansSnap.docs.map((d) => {
     const raw = d.data() as Record<string, unknown>;
@@ -143,9 +183,21 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     kpis: {
-      totalUsers: usersTotalSnap.data().count,
-      suspendedUsers: usersSuspendedSnap.data().count,
+      totalUsers: usersSnap.size,
+      suspendedUsers,
+      activeUsers24h,
+      onlineUsersNow,
       totalBusinesses: bizTotalSnap.data().count,
+      totalTransactions,
+      transactionBreakdown: {
+        sales: salesCount,
+        purchases: purchasesCount,
+        expenses: expensesCount,
+        subscriptions: subscriptionPaymentsCount
+      },
+      totalVisits: visitsTotalSnap.data().count,
+      visitsToday: visitsTodaySnap.data().count,
+      visitsLast7d: visits7dSnap.data().count,
       activeSubscriptions,
       expiredSubscriptions,
       mrrMinor,

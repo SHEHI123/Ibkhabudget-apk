@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AdminShell } from "@/components/AdminShell";
 import { AuthGate, HealthStatus } from "@/components/AuthGate";
 import { LoadingState } from "@/components/ui/Primitives";
@@ -12,6 +12,7 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState<string | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
+  const visitTrackedRef = useRef(false);
 
   const checkHealth = useCallback(async () => {
     setLoading(true);
@@ -33,6 +34,17 @@ export default function HomePage() {
 
   useEffect(() => {
     checkHealth();
+    if (!visitTrackedRef.current) {
+      visitTrackedRef.current = true;
+      fetch("/api/track-visit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: typeof window !== "undefined" ? window.location.pathname : "/",
+          referrer: typeof document !== "undefined" ? document.referrer : ""
+        })
+      }).catch(() => {});
+    }
   }, [checkHealth]);
 
   if (loading || !health) {

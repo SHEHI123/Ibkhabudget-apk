@@ -3,6 +3,26 @@ import { NextResponse } from "next/server";
 import { ensureCoreSeedData } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
+function getSecretStatus() {
+  return {
+    paystack_secret_configured: Boolean((process.env.PAYSTACK_SECRET_KEY ?? "").trim()),
+    flutterwave_secret_configured: Boolean((process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim()),
+    flutterwave_hash_configured: Boolean((process.env.FLUTTERWAVE_SECRET_HASH ?? "").trim())
+  };
+}
+
+function sanitizeHttpBaseUrl(raw: unknown): string {
+  const val = String(raw ?? "").trim().replace(/\/+$/, "");
+  if (!val) return "";
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return "";
+  }
+}
+
 function mapSettingsDoc(s: Record<string, unknown>) {
   return {
     platform_name: String(s.platformName ?? s.platform_name ?? "IBKHABUDGET"),
@@ -15,6 +35,10 @@ function mapSettingsDoc(s: Record<string, unknown>) {
     ),
     paystack_enabled: Boolean(s.paystackEnabled ?? s.paystack_enabled ?? true),
     flutterwave_enabled: Boolean(s.flutterwaveEnabled ?? s.flutterwave_enabled ?? true),
+    paystack_public_key: String(s.paystackPublicKey ?? s.paystack_public_key ?? ""),
+    flutterwave_public_key: String(s.flutterwavePublicKey ?? s.flutterwave_public_key ?? ""),
+    webhook_base_url: String(s.webhookBaseUrl ?? s.webhook_base_url ?? ""),
+    auto_webhook_enabled: Boolean(s.autoWebhookEnabled ?? s.auto_webhook_enabled ?? true),
     grace_period_days: Number(s.gracePeriodDays ?? s.grace_period_days ?? 5),
     backup_retention_days: Number(s.backupRetentionDays ?? s.backup_retention_days ?? 30),
     fcm_notifications_enabled: Boolean(
@@ -31,7 +55,10 @@ export async function GET(req: Request) {
   const snap = await guard.db.collection("platform_settings").doc("global").get();
   const data = (snap.data() ?? {}) as Record<string, unknown>;
 
-  return NextResponse.json({ settings: mapSettingsDoc(data) });
+  return NextResponse.json({
+    settings: mapSettingsDoc(data),
+    secret_status: getSecretStatus()
+  });
 }
 
 export async function PATCH(req: Request) {
@@ -52,6 +79,15 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
 
+  const rawWebhookBase = String(body.webhook_base_url ?? "").trim();
+  const webhookBaseUrl = sanitizeHttpBaseUrl(rawWebhookBase);
+  if (rawWebhookBase && !webhookBaseUrl) {
+    return NextResponse.json(
+      { error: "Webhook Base URL must be a valid http:// or https:// origin." },
+      { status: 400 }
+    );
+  }
+
   const updates = {
     key: "global",
     platformName: String(body.platform_name ?? "IBKHABUDGET").trim(),
@@ -62,6 +98,10 @@ export async function PATCH(req: Request) {
     allowNewRegistrations: Boolean(body.allow_new_registrations),
     paystackEnabled: Boolean(body.paystack_enabled),
     flutterwaveEnabled: Boolean(body.flutterwave_enabled),
+    paystackPublicKey: String(body.paystack_public_key ?? "").trim().slice(0, 160),
+    flutterwavePublicKey: String(body.flutterwave_public_key ?? "").trim().slice(0, 160),
+    webhookBaseUrl,
+    autoWebhookEnabled: Boolean(body.auto_webhook_enabled ?? true),
     gracePeriodDays: Math.max(0, Math.min(30, Number(body.grace_period_days ?? 5))),
     backupRetentionDays: Math.max(7, Math.min(365, Number(body.backup_retention_days ?? 30))),
     fcmNotificationsEnabled: Boolean(body.fcm_notifications_enabled),
@@ -81,5 +121,8 @@ export async function PATCH(req: Request) {
     metadata: updates
   });
 
-  return NextResponse.json({ settings: mapSettingsDoc(updates) });
+  return NextResponse.json({
+    settings: mapSettingsDoc(updates),
+    secret_status: getSecretStatus()
+  });
 }

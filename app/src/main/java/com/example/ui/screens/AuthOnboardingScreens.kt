@@ -85,14 +85,15 @@ import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.auth.GoogleSignInButton
+import com.example.core.media.MediaStorageHelper
 import com.example.data.local.entity.BusinessEntity
+import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.IbkhaTopBar
 import com.example.ui.theme.DeepGreen
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -100,10 +101,6 @@ import kotlinx.coroutines.withContext
 fun SplashScreen(
     onFinished: () -> Unit
 ) {
-    LaunchedEffect(Unit) {
-        delay(900)
-        onFinished()
-    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -551,6 +548,7 @@ fun BusinessRegisterScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(defaultOwnerName, defaultEmail, defaultPhone) {
         if (ownerName.isBlank() && defaultOwnerName.isNotBlank()) ownerName = defaultOwnerName
@@ -560,7 +558,16 @@ fun BusinessRegisterScreen(
 
     val logoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) logoUri = uri }
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val persisted = MediaStorageHelper.persistImage(context, uri, "logos")
+                withContext(Dispatchers.Main) {
+                    logoUri = (persisted ?: uri.toString()).let { Uri.parse(it) }
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = { IbkhaTopBar(title = stringResource(R.string.biz_register_title), onBack = onBack) }
@@ -587,9 +594,10 @@ fun BusinessRegisterScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (logoUri != null) {
+                        val model = MediaStorageHelper.resolveCoilModel(logoUri?.toString())
+                        if (model != null) {
                             AsyncImage(
-                                model = logoUri,
+                                model = model,
                                 contentDescription = "Business Logo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -807,7 +815,11 @@ fun BusinessSelectScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Business, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        IbkhaLogoAvatar(
+                            logoUri = biz.logoUri,
+                            businessName = biz.name,
+                            size = 44.dp
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(biz.name, style = MaterialTheme.typography.titleMedium)

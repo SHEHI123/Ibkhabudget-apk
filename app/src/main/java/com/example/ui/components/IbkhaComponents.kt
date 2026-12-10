@@ -70,9 +70,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
 import com.example.R
+import com.example.core.media.MediaStorageHelper
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.DeepGreen
 import com.example.ui.theme.EmeraldGreen
@@ -505,6 +508,104 @@ fun IbkhaNavigationRail(
                     )
                 },
                 label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+    }
+}
+
+@Composable
+fun IbkhaProductImage(
+    imageUri: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 54.dp,
+    cornerRadius: Dp = 12.dp
+) {
+    val model = MediaStorageHelper.resolveCoilModel(imageUri)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        if (model != null) {
+            SubcomposeAsyncImage(
+                model = model,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                error = {
+                    Icon(
+                        imageVector = Icons.Default.Inventory2,
+                        contentDescription = contentDescription,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                loading = {
+                    Icon(
+                        imageVector = Icons.Default.Inventory2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    )
+                }
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Inventory2,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+fun IbkhaLogoAvatar(
+    logoUri: String?,
+    businessName: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    cornerRadius: Dp = 12.dp,
+    containerColor: Color = DeepGreen,
+    contentColor: Color = Color.White
+) {
+    val model = MediaStorageHelper.resolveCoilModel(logoUri)
+    val initials = businessName.trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.first().uppercaseChar().toString() }
+        .ifBlank { "IB" }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(containerColor),
+        contentAlignment = Alignment.Center
+    ) {
+        if (model != null) {
+            SubcomposeAsyncImage(
+                model = model,
+                contentDescription = "$businessName Logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                error = {
+                    Text(
+                        text = initials,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = contentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            )
+        } else {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor,
+                fontWeight = FontWeight.Bold
             )
         }
     }

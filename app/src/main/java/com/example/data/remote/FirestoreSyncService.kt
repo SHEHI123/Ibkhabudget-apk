@@ -84,6 +84,8 @@ class FirestoreSyncService(
                         "avatarUri" to effectiveAvatar,
                         "emailVerified" to firebaseUser.isEmailVerified,
                         "suspended" to false,
+                        "lastLoginAt" to FieldValue.serverTimestamp(),
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
@@ -95,6 +97,8 @@ class FirestoreSyncService(
                         "phone" to (userSnap.getString("phone")?.takeIf { it.isNotBlank() } ?: effectivePhone).take(40),
                         "avatarUri" to (userSnap.getString("avatarUri")?.takeIf { it.isNotBlank() } ?: effectiveAvatar)?.take(500),
                         "emailVerified" to (firebaseUser.isEmailVerified || userSnap.getBoolean("emailVerified") == true),
+                        "lastLoginAt" to FieldValue.serverTimestamp(),
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
                     userRef.update(updatePayload).await()
@@ -181,6 +185,18 @@ class FirestoreSyncService(
         } catch (e: Exception) {
             FirebaseErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/${user.id}")
             Result.failure(e)
+        }
+    }
+
+    suspend fun touchUserPresence(userId: String) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        runCatching {
+            firestore.collection("users").document(userId).update(
+                mapOf(
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         }
     }
 
@@ -948,7 +964,7 @@ class FirestoreSyncService(
             "businesses" -> mapOf(
                 "name" to json.strNonBlank("name", existingSnap.getString("name") ?: "Business").take(120),
                 "category" to json.strNonBlank("category", existingSnap.getString("category") ?: "General").take(80),
-                "logoUri" to json.strOrNull("logoUri")?.take(1000),
+                "logoUri" to if ("logoUri" in json) json.str("logoUri").take(1000) else null,
                 "ownerName" to json.strNonBlank("ownerName", existingSnap.getString("ownerName") ?: "Owner").take(120),
                 "phone" to json.str("phone").take(40),
                 "email" to json.str("email").take(200),
@@ -1002,7 +1018,7 @@ class FirestoreSyncService(
                 "name" to json.strNonBlank("name", "Product").take(160),
                 "sku" to json.str("sku").take(80),
                 "barcode" to json.str("barcode").take(120),
-                "imageUri" to json.strOrNull("imageUri")?.take(1000),
+                "imageUri" to if ("imageUri" in json) json.str("imageUri").take(1000) else null,
                 "purchasePriceMinor" to json.longVal("purchasePriceMinor", 0L).coerceAtLeast(0L),
                 "sellingPriceMinor" to json.longVal("sellingPriceMinor", 0L).coerceAtLeast(0L),
                 "wholesalePriceMinor" to json.longVal("wholesalePriceMinor", 0L).coerceAtLeast(0L),

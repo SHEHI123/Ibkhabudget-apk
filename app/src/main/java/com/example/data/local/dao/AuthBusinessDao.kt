@@ -88,6 +88,9 @@ interface AuthBusinessDao {
     @Query("SELECT * FROM business_members WHERE businessId = :businessId ORDER BY createdAt DESC")
     fun observeMembers(businessId: String): Flow<List<BusinessMemberEntity>>
 
+    @Query("SELECT COUNT(*) FROM business_members WHERE businessId = :businessId")
+    suspend fun countMembers(businessId: String): Int
+
     @Query("DELETE FROM business_members WHERE id = :memberId AND businessId = :businessId")
     suspend fun deleteMember(memberId: String, businessId: String)
 }

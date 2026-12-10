@@ -6,8 +6,11 @@ import {
   Building2,
   CreditCard,
   Database,
+  Globe,
   LifeBuoy,
+  Receipt,
   TrendingUp,
+  UserCheck,
   Users
 } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
@@ -24,7 +27,19 @@ interface OverviewData {
   kpis: {
     totalUsers: number;
     suspendedUsers: number;
+    activeUsers24h: number;
+    onlineUsersNow: number;
     totalBusinesses: number;
+    totalTransactions: number;
+    transactionBreakdown: {
+      sales: number;
+      purchases: number;
+      expenses: number;
+      subscriptions: number;
+    };
+    totalVisits: number;
+    visitsToday: number;
+    visitsLast7d: number;
     activeSubscriptions: number;
     expiredSubscriptions: number;
     mrrMinor: number;
@@ -87,36 +102,50 @@ export function OverviewSection({ token }: { token: string }) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          title="Total Users"
-          value={kpis.totalUsers.toLocaleString()}
-          subtitle={`${kpis.suspendedUsers} suspended`}
-          icon={Users}
+          title="Total Transactions"
+          value={kpis.totalTransactions.toLocaleString()}
+          subtitle={`${kpis.transactionBreakdown.sales} sales • ${kpis.transactionBreakdown.purchases} purchases • ${kpis.transactionBreakdown.expenses} exp`}
+          icon={Receipt}
+          accent="emerald"
+        />
+        <StatCard
+          title="Active User Logins"
+          value={kpis.activeUsers24h.toLocaleString()}
+          subtitle={`${kpis.onlineUsersNow} active in last 15m • ${kpis.totalUsers} total`}
+          icon={UserCheck}
           accent="deep"
+        />
+        <StatCard
+          title="Website Visits"
+          value={kpis.totalVisits.toLocaleString()}
+          subtitle={`${kpis.visitsToday} today • ${kpis.visitsLast7d} last 7d`}
+          icon={Globe}
+          accent="emerald"
         />
         <StatCard
           title="Registered Businesses"
           value={kpis.totalBusinesses.toLocaleString()}
-          subtitle="Strict Firestore tenant isolation active"
+          subtitle={`${kpis.suspendedUsers} suspended accounts`}
           icon={Building2}
-          accent="emerald"
-        />
-        <StatCard
-          title="Active Subscriptions"
-          value={kpis.activeSubscriptions.toLocaleString()}
-          subtitle={`${kpis.expiredSubscriptions} expired / cancelled`}
-          icon={CreditCard}
-          accent="emerald"
-        />
-        <StatCard
-          title="Estimated MRR"
-          value={formatNairaMinor(kpis.mrrMinor)}
-          subtitle={`ARR ${formatNairaMinor(kpis.arrMinor)}`}
-          icon={TrendingUp}
           accent="deep"
         />
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          title="Total Users"
+          value={kpis.totalUsers.toLocaleString()}
+          subtitle={`${kpis.activeSubscriptions} active plans • ${kpis.expiredSubscriptions} expired`}
+          icon={Users}
+          accent="deep"
+        />
+        <StatCard
+          title="Estimated MRR"
+          value={formatNairaMinor(kpis.mrrMinor)}
+          subtitle={`ARR ${formatNairaMinor(kpis.arrMinor)}`}
+          icon={CreditCard}
+          accent="emerald"
+        />
         <StatCard
           title="Monthly Verified Revenue"
           value={formatNairaMinor(kpis.monthlyRevenueMinor)}
@@ -125,29 +154,11 @@ export function OverviewSection({ token }: { token: string }) {
           accent="emerald"
         />
         <StatCard
-          title="Open Support Tickets"
-          value={kpis.openTickets}
-          subtitle="Awaiting or in progress"
-          icon={LifeBuoy}
-          accent={kpis.openTickets > 0 ? "amber" : "emerald"}
-        />
-        <StatCard
-          title="24h Technical Errors"
-          value={kpis.errorsLast24h}
-          subtitle="Webhooks, Auth & Sync health"
-          icon={Activity}
-          accent={kpis.errorsLast24h > 0 ? "red" : "emerald"}
-        />
-        <StatCard
-          title="Latest DB Backup"
-          value={kpis.latestBackup ? kpis.latestBackup.status : "NONE"}
-          subtitle={
-            kpis.latestBackup?.completed_at
-              ? new Date(kpis.latestBackup.completed_at).toLocaleString()
-              : "Run backup verification in Backups tab"
-          }
-          icon={Database}
-          accent={kpis.latestBackup?.status === "COMPLETED" ? "emerald" : "amber"}
+          title="Support & Telemetry"
+          value={`${kpis.openTickets} open`}
+          subtitle={`${kpis.errorsLast24h} errors (24h) • Backup ${kpis.latestBackup?.status ?? "NONE"}`}
+          icon={kpis.errorsLast24h > 0 ? Activity : kpis.openTickets > 0 ? LifeBuoy : Database}
+          accent={kpis.errorsLast24h > 0 ? "red" : kpis.openTickets > 0 ? "amber" : "emerald"}
         />
       </div>
 

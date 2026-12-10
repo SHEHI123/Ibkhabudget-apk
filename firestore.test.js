@@ -69,7 +69,7 @@ test("User profile create, partial update, privilege escalation guard, and cross
   const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@shop.ng", email_verified: true }).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@shop.ng", email_verified: true }).firestore();
 
-  // Valid create
+  // Valid create with optional lastLoginAt and lastSeenAt
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -78,15 +78,18 @@ test("User profile create, partial update, privilege escalation guard, and cross
       phone: "08012345678",
       emailVerified: true,
       suspended: false,
+      lastLoginAt: pastDate(5000),
+      lastSeenAt: pastDate(5000),
       createdAt: pastDate(5000),
       updatedAt: pastDate(5000),
     })
   );
 
-  // Valid partial update
+  // Valid partial update including lastSeenAt
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       fullName: "Alice Kano Stores",
+      lastSeenAt: pastDate(1000),
       updatedAt: pastDate(1000),
     })
   );
@@ -119,6 +122,26 @@ test("User profile create, partial update, privilege escalation guard, and cross
   // Bob cannot read or update Alice's profile
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ fullName: "Hijacked" }));
+});
+
+test("Website visits collection is server-only for writes and admin-only for reads", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@shop.ng", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "khalifaidriss21@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  await assertFails(unauthDb.collection("website_visits").get());
+  await assertFails(aliceDb.collection("website_visits").get());
+  await assertFails(
+    aliceDb.collection("website_visits").add({
+      path: "/",
+      dateKey: "2026-12-10",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(adminDb.collection("website_visits").get());
 });
 
 test("Atomic batch business creation, products, POS sales, debt immutability, and reversal lock", async () => {

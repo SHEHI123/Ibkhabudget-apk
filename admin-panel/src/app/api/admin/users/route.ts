@@ -1,6 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
-import { toEpochMs, toIso } from "@/lib/firebase-admin";
+import { toEpochMs, toIso, toIsoOrNull } from "@/lib/firebase-admin";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -53,6 +53,8 @@ export async function GET(req: Request) {
     });
   }
 
+  const dayAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+
   let mapped = usersSnap.docs
     .map((doc) => {
       const u = doc.data() as Record<string, unknown>;
@@ -61,6 +63,13 @@ export async function GET(req: Request) {
       const fullName = String(u.fullName ?? u.full_name ?? "Owner");
       const email = String(u.email ?? "");
       const phone = String(u.phone ?? "");
+      const lastLoginAt = toIsoOrNull(u.lastLoginAt ?? u.last_login_at);
+      const lastSeenAt = toIsoOrNull(u.lastSeenAt ?? u.last_seen_at ?? u.updatedAt);
+      const lastActivityMs = Math.max(
+        toEpochMs(u.lastSeenAt ?? u.last_seen_at, 0),
+        toEpochMs(u.lastLoginAt ?? u.last_login_at, 0),
+        toEpochMs(u.updatedAt ?? u.updated_at, 0)
+      );
       return {
         id: doc.id,
         full_name: fullName,
@@ -68,6 +77,9 @@ export async function GET(req: Request) {
         phone,
         email_verified: emailVerified,
         is_suspended: isSuspended,
+        last_login_at: lastLoginAt,
+        last_seen_at: lastSeenAt,
+        is_active_24h: !isSuspended && lastActivityMs >= dayAgoMs,
         created_at: toIso(u.createdAt ?? u.created_at),
         businesses: bizByOwner.get(doc.id) ?? [],
         subscription: subByUser.get(doc.id) ?? null,

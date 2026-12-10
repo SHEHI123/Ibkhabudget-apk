@@ -76,6 +76,7 @@ import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
+import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.InteractiveSalesChart
 import com.example.ui.components.MetricTileCard
 import com.example.ui.components.SyncStatusBadge
@@ -123,22 +124,32 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onNavigate(AppRoute.BusinessSelect) }
+                        .clickable { onNavigate(AppRoute.BusinessSelect) },
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = business?.name ?: "IBKHABUDGET",
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    IbkhaLogoAvatar(
+                        logoUri = business?.logoUri,
+                        businessName = business?.name ?: "IBKHABUDGET",
+                        size = 42.dp,
+                        cornerRadius = 12.dp
                     )
-                    Text(
-                        text = "${business?.category ?: "SME"} • $currency",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = business?.name ?: "IBKHABUDGET",
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${business?.category ?: "SME"} • $currency",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SyncStatusBadge(pendingCount = pendingSyncCount, onClick = onSyncNow)

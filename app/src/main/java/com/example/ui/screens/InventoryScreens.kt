@@ -54,6 +54,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -72,7 +73,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,16 +81,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.example.core.finance.FinanceEngine
+import com.example.core.media.MediaStorageHelper
 import com.example.core.security.SecurityUtils
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.IbkhaProductImage
 import com.example.ui.components.IbkhaTopBar
 import com.example.ui.components.StatusPill
 import com.example.ui.navigation.AppRoute
@@ -118,7 +118,9 @@ fun ProductListScreen(
     val products by viewModel.products.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
+    val maxProducts = viewModel.maxProductsForPlan(subscription?.planCode)
 
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
@@ -206,6 +208,44 @@ fun ProductListScreen(
             }
             Spacer(modifier = Modifier.height(8.dp))
 
+            if (maxProducts != Int.MAX_VALUE) {
+                val ratio = (products.size.toFloat() / maxProducts.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                val nearCap = products.size >= maxProducts
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (nearCap) WarningAmberContainer else MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${subscription?.planCode ?: "FREE"} Plan: ${products.size} / $maxProducts products",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (nearCap) WarningAmber else MaterialTheme.colorScheme.onSurface
+                            )
+                            TextButton(
+                                onClick = { onNavigate(AppRoute.Subscriptions) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text(if (nearCap) "Upgrade Now" else "Upgrade")
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (nearCap) WarningAmber else EmeraldGreen
+                        )
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 EmptyStateView(
                     icon = Icons.Default.Inventory2,
@@ -245,24 +285,12 @@ private fun ProductRowCard(product: ProductEntity, currency: String, onClick: ()
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!product.imageUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = product.imageUri,
-                        contentDescription = product.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(Icons.Default.Inventory2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                }
-            }
+            IbkhaProductImage(
+                imageUri = product.imageUri,
+                contentDescription = product.name,
+                size = 54.dp,
+                cornerRadius = 12.dp
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(product.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -323,6 +351,7 @@ fun AddEditProductScreen(
         allProducts.firstOrNull { it.id == productId }
     }
 
+    val context = LocalContext.current
     var name by remember(existingProduct) { mutableStateOf(existingProduct?.name ?: "") }
     var categoryName by remember(existingProduct) { mutableStateOf(existingProduct?.categoryName ?: "General") }
     var catExpanded by remember { mutableStateOf(false) }
@@ -335,7 +364,8 @@ fun AddEditProductScreen(
     var minStock by remember(existingProduct) { mutableStateOf(existingProduct?.minStockLevel?.toString() ?: "5") }
     var unit by remember(existingProduct) { mutableStateOf(existingProduct?.unit ?: "pcs") }
     var expiryDaysText by remember { mutableStateOf("") }
-    var imageUri by remember(existingProduct) { mutableStateOf<Uri?>(existingProduct?.imageUri?.toUri()) }
+    var imageUriPath by remember(existingProduct) { mutableStateOf(existingProduct?.imageUri) }
+    var imageCleared by remember(existingProduct) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -347,7 +377,13 @@ fun AddEditProductScreen(
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) imageUri = uri
+        if (uri != null) {
+            scope.launch {
+                val persisted = MediaStorageHelper.persistImage(context, uri, "products")
+                imageUriPath = persisted ?: uri.toString()
+                imageCleared = false
+            }
+        }
     }
 
     Scaffold(
@@ -364,22 +400,44 @@ fun AddEditProductScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(68.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
                         .clickable {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                    contentAlignment = Alignment.Center
+                        }
+                        .testTag("product_image_picker")
                 ) {
-                    if (imageUri != null) {
-                        AsyncImage(model = imageUri, contentDescription = "Product Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    } else {
-                        Icon(Icons.Default.Image, contentDescription = "Upload photo", tint = MaterialTheme.colorScheme.primary)
-                    }
+                    IbkhaProductImage(
+                        imageUri = imageUriPath,
+                        contentDescription = name.ifBlank { "Product Photo" },
+                        size = 76.dp,
+                        cornerRadius = 16.dp
+                    )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Text("Tap to select product image (Photo Picker)", style = MaterialTheme.typography.bodyMedium)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Product Photo", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (!imageUriPath.isNullOrBlank()) "Photo saved locally for catalog & POS" else "Tap thumbnail to choose an image",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text(if (imageUriPath.isNullOrBlank()) "Select Photo" else "Change") }
+                        if (!imageUriPath.isNullOrBlank()) {
+                            TextButton(
+                                onClick = {
+                                    imageUriPath = null
+                                    imageCleared = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("Remove", color = DangerRed) }
+                        }
+                    }
+                }
             }
 
             OutlinedTextField(
@@ -540,7 +598,7 @@ fun AddEditProductScreen(
                                 minStockLevel = minStock.toDoubleOrNull() ?: 5.0,
                                 unit = unit,
                                 expiryDate = expiryMs,
-                                imageUri = imageUri?.toString(),
+                                imageUri = imageUriPath,
                                 performedBy = user?.fullName ?: biz.ownerName
                             ).map { Unit }
                         } else {
@@ -556,8 +614,9 @@ fun AddEditProductScreen(
                                 minStockLevel = minStock.toDoubleOrNull() ?: 5.0,
                                 unit = unit,
                                 expiryDate = expiryMs ?: existingProduct?.expiryDate,
-                                imageUri = imageUri?.toString(),
-                                performedBy = user?.fullName ?: biz.ownerName
+                                imageUri = imageUriPath,
+                                performedBy = user?.fullName ?: biz.ownerName,
+                                clearImage = imageCleared
                             )
                         }
                         withContext(Dispatchers.Main) {
@@ -622,9 +681,24 @@ fun ProductDetailScreen(
         ) {
             item {
                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${p.categoryName} • SKU: ${p.sku}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                        if (p.barcode.isNotBlank()) Text("Barcode: ${p.barcode}", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            IbkhaProductImage(
+                                imageUri = p.imageUri,
+                                contentDescription = p.name,
+                                size = 84.dp,
+                                cornerRadius = 16.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(p.name, style = MaterialTheme.typography.titleLarge)
+                                Text("${p.categoryName} • SKU: ${p.sku}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                                if (p.barcode.isNotBlank()) Text("Barcode: ${p.barcode}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column {
                                 Text("Available Stock", style = MaterialTheme.typography.labelSmall)

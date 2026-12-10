@@ -630,7 +630,11 @@ private fun IbKhaBudgetRoot(
 
                     // Governance & Settings
                     composable<AppRoute.StaffManagement> {
-                        StaffManagementScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                        StaffManagementScreen(
+                            viewModel = viewModel,
+                            onUpgrade = { navController.navigate(AppRoute.Subscriptions) },
+                            onBack = { navController.popBackStack() }
+                        )
                     }
 
                     composable<AppRoute.Notifications> {

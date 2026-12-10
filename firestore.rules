@@ -64,6 +64,7 @@ service cloud.firestore {
     match /controlled_support_access_grants/{docId} { allow read, write: if false; }
     match /system_logs/{docId} { allow read, write: if false; }
     match /database_backups/{docId} { allow read, write: if false; }
+    match /website_visits/{visitId} { allow read: if isAdmin(); allow write: if false; }
     match /platform_settings/{docId} { allow read, write: if isAdmin(); }
 
     // --- Validation Helpers ---
@@ -73,6 +74,8 @@ service cloud.firestore {
         d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
         d.phone is string && d.phone.size() <= 40 &&
         (!('avatarUri' in d) || (d.avatarUri is string && d.avatarUri.size() <= 500)) &&
+        (!('lastLoginAt' in d) || isValidTs(d.lastLoginAt)) &&
+        (!('lastSeenAt' in d) || isValidTs(d.lastSeenAt)) &&
         d.emailVerified is bool &&
         d.suspended is bool &&
         isValidTs(d.createdAt) &&
@@ -426,7 +429,7 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().suspended == false &&
         incoming().keys().hasAll(['userId', 'fullName', 'email', 'phone', 'emailVerified', 'suspended', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'avatarUri', 'emailVerified', 'suspended', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'avatarUri', 'emailVerified', 'suspended', 'lastLoginAt', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -438,7 +441,7 @@ service cloud.firestore {
             incoming().userId == existing().userId &&
             incoming().suspended == existing().suspended &&
             incoming().createdAt == existing().createdAt &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatarUri', 'emailVerified', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatarUri', 'emailVerified', 'lastLoginAt', 'lastSeenAt', 'updatedAt'])
           )
         );
 

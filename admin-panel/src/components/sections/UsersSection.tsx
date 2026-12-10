@@ -20,6 +20,9 @@ interface UserRecord {
   phone: string;
   email_verified: boolean;
   is_suspended: boolean;
+  last_login_at: string | null;
+  last_seen_at: string | null;
+  is_active_24h: boolean;
   created_at: string;
   businesses: Array<{ id: string; name: string; category: string; country: string; currency_code: string }>;
   subscription: { plan_code: string; status: string; renews_at: string } | null;
@@ -185,7 +188,13 @@ export function UsersSection({ token, admin }: { token: string; admin: AdminProf
                           label={u.email_verified ? "VERIFIED" : "UNVERIFIED"}
                           tone={u.email_verified ? "info" : "warning"}
                         />
+                        {u.is_active_24h && <StatusBadge label="LOGGED IN 24H" tone="success" />}
                       </div>
+                      {u.last_seen_at && (
+                        <p className="mt-1 text-[11px] text-[#5A6B62]">
+                          Last seen {new Date(u.last_seen_at).toLocaleString()}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex gap-2">
@@ -263,6 +272,14 @@ export function UsersSection({ token, admin }: { token: string; admin: AdminProf
               <div className="rounded-xl bg-[#F4F7F5] p-4 space-y-1.5">
                 <p><span className="font-semibold">Phone:</span> {selected.phone || "Not set"}</p>
                 <p><span className="font-semibold">Joined:</span> {new Date(selected.created_at).toLocaleString()}</p>
+                <p>
+                  <span className="font-semibold">Last Login:</span>{" "}
+                  {selected.last_login_at ? new Date(selected.last_login_at).toLocaleString() : "Not recorded"}
+                </p>
+                <p>
+                  <span className="font-semibold">Last Active:</span>{" "}
+                  {selected.last_seen_at ? new Date(selected.last_seen_at).toLocaleString() : "Not recorded"}
+                </p>
                 <p><span className="font-semibold">Plan:</span> {selected.subscription?.plan_code ?? "FREE"}</p>
               </div>
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, Database, FileLock2, HardDrive, RefreshCw, Settings2, ShieldAlert } from "lucide-react";
+import { Activity, Check, Copy, Database, FileLock2, HardDrive, KeyRound, RefreshCw, Settings2, ShieldAlert, Webhook } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { AdminProfile, hasPermission } from "@/lib/types";
 import {
@@ -460,14 +460,39 @@ interface PlatformSettings {
   allow_new_registrations: boolean;
   paystack_enabled: boolean;
   flutterwave_enabled: boolean;
+  paystack_public_key: string;
+  flutterwave_public_key: string;
+  webhook_base_url: string;
+  auto_webhook_enabled: boolean;
   grace_period_days: number;
   backup_retention_days: number;
   fcm_notifications_enabled: boolean;
 }
 
+interface SecretStatus {
+  paystack_secret_configured: boolean;
+  flutterwave_secret_configured: boolean;
+  flutterwave_hash_configured: boolean;
+}
+
+interface GatewayTestDiagnostic {
+  paystack: { configured: boolean; ok: boolean; message: string };
+  flutterwave: { configured: boolean; ok: boolean; message: string };
+  webhookHashConfigured: boolean;
+  testedAt: string;
+}
+
 export function SettingsSection({ token, admin }: { token: string; admin: AdminProfile }) {
   const isSuperAdmin = admin.roleCode === "SUPER_ADMIN";
   const [form, setForm] = useState<PlatformSettings | null>(null);
+  const [secretStatus, setSecretStatus] = useState<SecretStatus>({
+    paystack_secret_configured: false,
+    flutterwave_secret_configured: false,
+    flutterwave_hash_configured: false
+  });
+  const [testResult, setTestResult] = useState<GatewayTestDiagnostic | null>(null);
+  const [testingPayment, setTestingPayment] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmSave, setConfirmSave] = useState(false);
@@ -478,8 +503,12 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{ settings: PlatformSettings }>("/api/admin/settings", { token });
+      const res = await apiFetch<{ settings: PlatformSettings; secret_status?: SecretStatus }>(
+        "/api/admin/settings",
+        { token }
+      );
       setForm(res.settings);
+      if (res.secret_status) setSecretStatus(res.secret_status);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load platform configuration");
     } finally {
@@ -496,19 +525,47 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
     setBusy(true);
     setError(null);
     try {
-      const res = await apiFetch<{ settings: PlatformSettings }>("/api/admin/settings", {
-        method: "PATCH",
-        token,
-        body: form
-      });
+      const res = await apiFetch<{ settings: PlatformSettings; secret_status?: SecretStatus }>(
+        "/api/admin/settings",
+        {
+          method: "PATCH",
+          token,
+          body: form
+        }
+      );
       setForm(res.settings);
+      if (res.secret_status) setSecretStatus(res.secret_status);
       setConfirmSave(false);
-      setNotice("Global platform configuration saved and audited.");
+      setNotice("Global platform & payment configuration saved and audited.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update settings");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function runPaymentTest() {
+    setTestingPayment(true);
+    setError(null);
+    try {
+      const res = await apiFetch<GatewayTestDiagnostic>("/api/admin/settings/test-payment", {
+        method: "POST",
+        token
+      });
+      setTestResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Payment API test failed");
+    } finally {
+      setTestingPayment(false);
+    }
+  }
+
+  function copyWebhookUrl(url: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCopiedUrl(url);
+    setTimeout(() => setCopiedUrl((curr) => (curr === url ? null : curr)), 2000);
   }
 
   if (loading || !form) return <LoadingState />;
@@ -635,6 +692,168 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               className="rounded-xl bg-[#123C2D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23]"
             >
               Save Platform Configuration
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-2xl border border-[#E2EAE5] bg-white p-6 shadow-sm space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Webhook className="h-5 w-5 text-[#16A36A]" />
+            <div>
+              <h3 className="text-base font-bold text-[#18231D]">Payment API & Automatic Webhooks</h3>
+              <p className="text-xs text-[#5A6B62]">
+                Configure Paystack / Flutterwave public keys, webhook domain, and test automated subscription activation.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={testingPayment}
+            onClick={runPaymentTest}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#123C2D] px-4 py-2 text-xs font-semibold text-[#123C2D] hover:bg-[#123C2D]/5 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${testingPayment ? "animate-spin" : ""}`} />
+            {testingPayment ? "Testing Gateways..." : "Test Payment API & Webhook"}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] p-3.5 text-xs">
+          <KeyRound className="h-4 w-4 text-[#123C2D]" />
+          <span className="font-semibold text-[#18231D]">Server Environment Secrets:</span>
+          <StatusBadge
+            label={secretStatus.paystack_secret_configured ? "PAYSTACK_SECRET_KEY SET" : "PAYSTACK_SECRET_KEY MISSING"}
+            tone={secretStatus.paystack_secret_configured ? "success" : "warning"}
+          />
+          <StatusBadge
+            label={secretStatus.flutterwave_secret_configured ? "FLUTTERWAVE_SECRET_KEY SET" : "FLUTTERWAVE_SECRET_KEY MISSING"}
+            tone={secretStatus.flutterwave_secret_configured ? "success" : "warning"}
+          />
+          <StatusBadge
+            label={secretStatus.flutterwave_hash_configured ? "FLUTTERWAVE_SECRET_HASH SET" : "FLUTTERWAVE_SECRET_HASH MISSING"}
+            tone={secretStatus.flutterwave_hash_configured ? "success" : "warning"}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-sm">
+          <div>
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              Paystack Public Key
+            </label>
+            <input
+              disabled={!isSuperAdmin}
+              placeholder="pk_live_... or pk_test_..."
+              value={form.paystack_public_key}
+              onChange={(e) => setForm({ ...form, paystack_public_key: e.target.value })}
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              Flutterwave Public Key
+            </label>
+            <input
+              disabled={!isSuperAdmin}
+              placeholder="FLWPUBK-..."
+              value={form.flutterwave_public_key}
+              onChange={(e) => setForm({ ...form, flutterwave_public_key: e.target.value })}
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              Public Payment & Webhook Base URL (HTTPS)
+            </label>
+            <input
+              disabled={!isSuperAdmin}
+              placeholder="https://admin.ibkhabudget.com"
+              value={form.webhook_base_url}
+              onChange={(e) => setForm({ ...form, webhook_base_url: e.target.value })}
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
+            />
+            <p className="mt-1 text-[11px] text-[#5A6B62]">
+              Enter the same HTTPS domain into the Android app&apos;s Subscription Checkout screen for automatic Paystack/Flutterwave redirects.
+            </p>
+          </div>
+        </div>
+
+        {(() => {
+          const origin =
+            (form.webhook_base_url || (typeof window !== "undefined" ? window.location.origin : "https://your-domain.com")).replace(
+              /\/+$/,
+              ""
+            );
+          const endpoints = [
+            { label: "Paystack Webhook Callback URL (HMAC-SHA512)", url: `${origin}/api/webhooks/paystack` },
+            { label: "Flutterwave Webhook Callback URL (verif-hash)", url: `${origin}/api/webhooks/flutterwave` },
+            { label: "Android Checkout Init Endpoint (Bearer Firebase ID Token)", url: `${origin}/api/payments/initialize` }
+          ];
+          return (
+            <div className="space-y-2 rounded-xl border border-[#E2EAE5] bg-[#F9FBFA] p-4">
+              <p className="text-xs font-bold text-[#18231D]">Webhook & Integration Endpoints</p>
+              {endpoints.map((ep) => (
+                <div key={ep.url} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <p className="font-semibold text-[#5A6B62]">{ep.label}</p>
+                    <p className="font-mono text-[#123C2D]">{ep.url}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyWebhookUrl(ep.url)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CBD8D1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#18231D] hover:bg-[#F4F7F5]"
+                  >
+                    {copiedUrl === ep.url ? <Check className="h-3.5 w-3.5 text-[#16A36A]" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedUrl === ep.url ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
+        <label className="flex items-center gap-2.5 rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] px-3.5 py-2.5 text-xs font-semibold text-[#18231D]">
+          <input
+            type="checkbox"
+            disabled={!isSuperAdmin}
+            checked={form.auto_webhook_enabled}
+            onChange={(e) => setForm({ ...form, auto_webhook_enabled: e.target.checked })}
+          />
+          Auto-Activate Customer Plan Immediately When Verified Webhook Arrives
+        </label>
+
+        <div className="rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] p-4 text-xs text-[#5A6B62] space-y-1">
+          <p className="font-bold text-[#18231D]">Setup Instructions for Automatic Payments</p>
+          <p>1. Set <code className="font-mono text-[#123C2D]">PAYSTACK_SECRET_KEY</code>, <code className="font-mono text-[#123C2D]">FLUTTERWAVE_SECRET_KEY</code>, and <code className="font-mono text-[#123C2D]">FLUTTERWAVE_SECRET_HASH</code> in your server environment / Secrets panel (private secrets stay strictly on the server).</p>
+          <p>2. Copy the Paystack and Flutterwave webhook URLs above into your Paystack Dashboard (Settings → API Keys &amp; Webhooks) and Flutterwave Dashboard (Settings → Webhooks).</p>
+          <p>3. Click <strong>Test Payment API &amp; Webhook</strong> to verify live gateway authentication and webhook signature readiness.</p>
+        </div>
+
+        {testResult && (
+          <div className="space-y-2 rounded-xl border border-[#CBD8D1] bg-white p-4 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-[#18231D]">Gateway Diagnostic Result</span>
+              <span className="text-[#5A6B62]">{new Date(testResult.testedAt).toLocaleTimeString()}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Paystack: {testResult.paystack.message}</span>
+              <StatusBadge label={testResult.paystack.ok ? "PASS" : "CHECK"} tone={testResult.paystack.ok ? "success" : "warning"} />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Flutterwave: {testResult.flutterwave.message}</span>
+              <StatusBadge label={testResult.flutterwave.ok ? "PASS" : "CHECK"} tone={testResult.flutterwave.ok ? "success" : "warning"} />
+            </div>
+          </div>
+        )}
+
+        {isSuperAdmin && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setConfirmSave(true)}
+              className="rounded-xl bg-[#123C2D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23]"
+            >
+              Save Payment & Webhook Settings
             </button>
           </div>
         )}
