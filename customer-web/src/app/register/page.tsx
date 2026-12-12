@@ -12,9 +12,11 @@ import { ArrowLeft, Loader2, UserPlus } from "lucide-react";
 import { BrandLogoMark, FirebaseNotConfiguredNotice } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
+  clearBrowserFirebaseConfig,
   createGoogleProvider,
   friendlyFirebaseError,
-  getFirebaseClient
+  getFirebaseClient,
+  hasBrowserFirebaseOverride
 } from "@/lib/firebase";
 import { upsertUserAndEnsureFreeSubscription } from "@/lib/workspace-service";
 
@@ -99,7 +101,19 @@ export default function RegisterPage() {
 
             {error && (
               <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                {error}
+                <p>{error}</p>
+                {hasBrowserFirebaseOverride() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearBrowserFirebaseConfig();
+                      window.location.reload();
+                    }}
+                    className="mt-2 font-bold underline"
+                  >
+                    Reset saved browser keys
+                  </button>
+                )}
               </div>
             )}
 

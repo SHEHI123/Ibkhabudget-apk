@@ -23,6 +23,16 @@ export const FIRESTORE_DATABASE_ID =
 
 const LOCAL_WEB_CONFIG_KEY = "ibkha_firebase_web_config";
 
+function cleanConfigValue(raw?: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/^(apiKey|appId)\s*:\s*/i, "")
+    .replace(/,+$/, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+}
+
 function readBrowserOverride(): { apiKey?: string; appId?: string } {
   if (typeof window === "undefined") return {};
   try {
@@ -30,28 +40,35 @@ function readBrowserOverride(): { apiKey?: string; appId?: string } {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as { apiKey?: unknown; appId?: unknown };
     return {
-      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "",
-      appId: typeof parsed.appId === "string" ? parsed.appId.trim() : ""
+      apiKey: cleanConfigValue(parsed.apiKey),
+      appId: cleanConfigValue(parsed.appId)
     };
   } catch {
     return {};
   }
 }
 
+export function hasBrowserFirebaseOverride(): boolean {
+  const override = readBrowserOverride();
+  return Boolean(override.apiKey);
+}
+
 function getEffectiveFirebaseConfig() {
   const override = readBrowserOverride();
+  const envApiKey = cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_API_KEY);
+  const envAppId = cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_APP_ID);
   return {
-    apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() || override.apiKey || "",
+    apiKey: envApiKey || override.apiKey || "",
     authDomain:
-      process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ||
+      cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN) ||
       `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
     projectId: FIREBASE_PROJECT_ID,
     storageBucket:
-      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() ||
+      cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET) ||
       `${FIREBASE_PROJECT_ID}.firebasestorage.app`,
     messagingSenderId:
-      process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim() || "41477533936",
-    appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim() || override.appId || ""
+      cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID) || "41477533936",
+    appId: envAppId || override.appId || ""
   };
 }
 
@@ -59,13 +76,21 @@ export function saveBrowserFirebaseConfig(apiKey: string, appId: string): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(
     LOCAL_WEB_CONFIG_KEY,
-    JSON.stringify({ apiKey: apiKey.trim(), appId: appId.trim() })
+    JSON.stringify({
+      apiKey: cleanConfigValue(apiKey),
+      appId: cleanConfigValue(appId)
+    })
   );
+}
+
+export function clearBrowserFirebaseConfig(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(LOCAL_WEB_CONFIG_KEY);
 }
 
 export function isFirebaseWebConfigured(): boolean {
   const cfg = getEffectiveFirebaseConfig();
-  return Boolean(cfg.apiKey && cfg.projectId);
+  return Boolean(cfg.apiKey && cfg.apiKey.startsWith("AIza") && cfg.projectId);
 }
 
 let cachedApp: FirebaseApp | null = null;
@@ -82,7 +107,7 @@ export function getFirebaseClient(): {
     return { configured: isFirebaseWebConfigured(), app: null, auth: null, db: null };
   }
   const firebaseConfig = getEffectiveFirebaseConfig();
-  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+  if (!firebaseConfig.apiKey || !firebaseConfig.apiKey.startsWith("AIza") || !firebaseConfig.projectId) {
     return { configured: false, app: null, auth: null, db: null };
   }
 
@@ -129,6 +154,10 @@ export function friendlyFirebaseError(err: unknown): string {
       ? String((err as { code?: unknown }).code ?? "")
       : "";
   const message = err instanceof Error ? err.message : String(err ?? "Unknown error");
+
+  if (code === "auth/api-key-not-valid" || message.includes("api-key-not-valid")) {
+    return "Invalid Firebase Web API key. Check that NEXT_PUBLIC_FIREBASE_API_KEY in Vercel is the unrestricted Web API key (starts with AIza...) without quotes, then Redeploy.";
+  }
 
   switch (code) {
     case "auth/popup-closed-by-user":
