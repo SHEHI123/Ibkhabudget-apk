@@ -1,0 +1,72 @@
+export type LangCode = "en" | "ha";
+
+const DICT: Record<LangCode, Record<string, string>> = {
+  en: {
+    tagline: "SMART BUSINESS. BETTER CONTROL.",
+    nav_dashboard: "Dashboard",
+    nav_pos: "POS Checkout",
+    nav_inventory: "Inventory",
+    nav_sales: "Sales History",
+    nav_purchases: "Purchases",
+    nav_customers: "Customers & Debts",
+    nav_suppliers: "Suppliers",
+    nav_expenses: "Expenses",
+    nav_reports: "Reports",
+    nav_staff: "Staff & Roles",
+    nav_notifications: "Notifications",
+    nav_billing: "Plans & Billing",
+    nav_settings: "Business Settings",
+    nav_profile: "My Profile",
+    nav_support: "Help & Support",
+    dash_today_sales: "Today's Sales",
+    dash_today_expenses: "Expenses",
+    dash_gross_profit: "Gross Profit",
+    dash_net_profit: "Net Profit",
+    dash_stock_value: "Stock Valuation",
+    dash_customer_debts: "Customer Debts",
+    dash_supplier_debts: "Supplier Debts",
+    dash_cash_position: "Net Cash Position",
+    dash_low_stock: "Low Stock",
+    dash_out_of_stock: "Out of Stock",
+    action_sync: "Synced",
+    action_sign_out: "Sign Out",
+    export_pdf: "Export PDF",
+    export_xlsx: "Export Excel (.xlsx)"
+  },
+  ha: {
+    tagline: "SMART BUSINESS. BETTER CONTROL.",
+    nav_dashboard: "Babban Shafi",
+    nav_pos: "Kantin Sayarwa (POS)",
+    nav_inventory: "Kaya a Shago",
+    nav_sales: "Tarihin Ciniki",
+    nav_purchases: "Sayen Kaya",
+    nav_customers: "Abokan Ciniki & Bashi",
+    nav_suppliers: "Masu Kawo Kaya",
+    nav_expenses: "Kashe Kudi",
+    nav_reports: "Rahotannin Kudi",
+    nav_staff: "Ma'aikata",
+    nav_notifications: "Sanarwa",
+    nav_billing: "Tsarin Biya",
+    nav_settings: "Saitin Kasuwanci",
+    nav_profile: "Bayanan Mai Amfani",
+    nav_support: "Taimako",
+    dash_today_sales: "Cinikin Yau",
+    dash_today_expenses: "Kashe Kudi",
+    dash_gross_profit: "Babbar Riba",
+    dash_net_profit: "Tsantsar Riba",
+    dash_stock_value: "Darajar Kaya",
+    dash_customer_debts: "Bashin Abokan Ciniki",
+    dash_supplier_debts: "Bashin Masu Kaya",
+    dash_cash_position: "Kudin Hannu",
+    dash_low_stock: "Kaya Ya Yi Kasa",
+    dash_out_of_stock: "Kaya Ya Kare",
+    action_sync: "An Haɗa",
+    action_sign_out: "Fita",
+    export_pdf: "Fitar PDF",
+    export_xlsx: "Fitar Excel (.xlsx)"
+  }
+};
+
+export function t(lang: LangCode, key: string): string {
+  return DICT[lang]?.[key] ?? DICT.en[key] ?? key;
+}

@@ -1,0 +1,263 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Building2, CheckCircle2, Loader2, LogOut, Plus } from "lucide-react";
+import { BrandLogoMark, BusinessAvatar } from "@/components/BrandMark";
+import { useWorkspace } from "@/context/WorkspaceContext";
+import { friendlyFirebaseError } from "@/lib/firebase";
+import { registerBusinessWithDefaults } from "@/lib/workspace-service";
+
+const CURRENCIES = ["NGN", "USD", "GHS", "KES", "GBP", "EUR", "XOF", "ZAR"];
+
+export default function OnboardingPage() {
+  const router = useRouter();
+  const {
+    db,
+    authLoading,
+    firebaseUser,
+    userProfile,
+    businesses,
+    subscriptionPlans,
+    activeSubscription,
+    setActiveBusinessId,
+    notify,
+    logout
+  } = useWorkspace();
+
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState("Retail & Supermarket");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [address, setAddress] = useState("");
+  const [country, setCountry] = useState("Nigeria");
+  const [currencyCode, setCurrencyCode] = useState("NGN");
+  const [taxEnabled, setTaxEnabled] = useState(false);
+  const [taxRatePercent, setTaxRatePercent] = useState("7.5");
+  const [logoUri, setLogoUri] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!authLoading && !firebaseUser) {
+      router.replace("/login");
+    }
+  }, [authLoading, firebaseUser, router]);
+
+  useEffect(() => {
+    if (firebaseUser?.email && !email) setEmail(firebaseUser.email);
+  }, [firebaseUser, email]);
+
+  const currentPlanCode = activeSubscription?.planCode ?? "FREE";
+  const planObj = subscriptionPlans.find((p) => p.code === currentPlanCode);
+  const maxBusinesses = planObj?.maxBusinesses ?? 1;
+
+  async function handleCreateBusiness(e: React.FormEvent) {
+    e.preventDefault();
+    if (!db || !firebaseUser) return;
+    setBusy(true);
+    try {
+      const { businessId } = await registerBusinessWithDefaults(db, {
+        ownerUserId: firebaseUser.uid,
+        ownerName: userProfile?.fullName || firebaseUser.displayName || "Owner",
+        ownerEmail: firebaseUser.email || email,
+        name,
+        category,
+        phone,
+        email,
+        address,
+        country,
+        currencyCode,
+        taxEnabled,
+        taxRatePercent: Number(taxRatePercent) || 0,
+        logoUri,
+        maxBusinessesAllowed: maxBusinesses,
+        currentBusinessCount: businesses.length
+      });
+      setActiveBusinessId(businessId);
+      notify("Business registered and synced to Firebase!", "success");
+      router.replace("/app");
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-brand-bg px-4 py-10 dark:bg-brand-darkBg">
+      <div className="mx-auto max-w-3xl">
+        <div className="mb-6 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <BrandLogoMark size={40} />
+            <div>
+              <h1 className="font-display text-xl font-bold">Business Workspace Setup</h1>
+              <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
+                Signed in as {firebaseUser?.email} • Plan: {currentPlanCode}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3.5 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Sign Out
+          </button>
+        </div>
+
+        {businesses.length > 0 && (
+          <div className="mb-8 rounded-2xl border border-brand-border bg-white p-6 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+            <h2 className="font-display text-lg font-bold">Select Existing Business</h2>
+            <p className="mt-1 text-xs text-brand-muted dark:text-brand-darkMuted">
+              Synced from your IBKHABUDGET cloud account
+            </p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {businesses.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveBusinessId(b.id);
+                    router.push("/app");
+                  }}
+                  className="flex items-center gap-3 rounded-xl border border-brand-border bg-brand-bg p-3.5 text-left hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                >
+                  <BusinessAvatar logoUri={b.logoUri} name={b.name} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display text-sm font-bold">{b.name}</p>
+                    <p className="truncate text-xs text-brand-muted dark:text-brand-darkMuted">
+                      {b.category} • {b.currencyCode}
+                    </p>
+                  </div>
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-emerald" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-brand-border bg-white p-6 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+          <div className="flex items-center gap-2">
+            <Building2 className="h-5 w-5 text-brand-emerald" />
+            <h2 className="font-display text-lg font-bold">Register a New Business</h2>
+          </div>
+
+          <form onSubmit={handleCreateBusiness} className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold">Business Name *</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Al-Amin Ventures Ltd"
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Business Category</label>
+              <input
+                type="text"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Currency</label>
+              <select
+                value={currencyCode}
+                onChange={(e) => setCurrencyCode(e.target.value)}
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              >
+                {CURRENCIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Phone Number</label>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+234 800 000 0000"
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Country</label>
+              <input
+                type="text"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold">Business Address</label>
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Shop address displayed on receipts"
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold">
+                Business Logo URL (optional, max 1000 chars)
+              </label>
+              <input
+                type="url"
+                value={logoUri}
+                onChange={(e) => setLogoUri(e.target.value)}
+                placeholder="https://..."
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-brand-border px-3.5 py-2.5 dark:border-brand-darkBorder">
+              <span className="text-xs font-semibold">Enable Default Sales Tax / VAT</span>
+              <input
+                type="checkbox"
+                checked={taxEnabled}
+                onChange={(e) => setTaxEnabled(e.target.checked)}
+                className="h-4 w-4 accent-brand-emerald"
+              />
+            </div>
+            {taxEnabled && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold">VAT / Tax Rate (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="100"
+                  value={taxRatePercent}
+                  onChange={(e) => setTaxRatePercent(e.target.value)}
+                  className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                />
+              </div>
+            )}
+            <div className="sm:col-span-2 pt-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-deep px-4 py-3 text-sm font-semibold text-white hover:bg-brand-deepHover disabled:opacity-60"
+              >
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                Register & Launch Business Workspace
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

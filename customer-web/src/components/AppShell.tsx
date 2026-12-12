@@ -1,0 +1,383 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  BarChart3,
+  Bell,
+  Building2,
+  CreditCard,
+  FileSpreadsheet,
+  HelpCircle,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Package,
+  Plus,
+  Receipt,
+  Settings,
+  ShoppingBag,
+  ShoppingCart,
+  Sun,
+  Truck,
+  User,
+  Users,
+  Wifi,
+  WifiOff,
+  X
+} from "lucide-react";
+import { BrandLogoMark, BusinessAvatar, StatusPill } from "@/components/BrandMark";
+import { useWorkspace } from "@/context/WorkspaceContext";
+import { t } from "@/lib/i18n";
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const {
+    authLoading,
+    configured,
+    firebaseUser,
+    userProfile,
+    businesses,
+    activeBusiness,
+    setActiveBusinessId,
+    branches,
+    activeBranchId,
+    setActiveBranchId,
+    notifications,
+    activeSubscription,
+    announcements,
+    isOnline,
+    syncing,
+    lang,
+    setLang,
+    theme,
+    setTheme,
+    logout
+  } = useWorkspace();
+
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!configured) {
+      router.replace("/login");
+      return;
+    }
+    if (!firebaseUser) {
+      router.replace("/login");
+      return;
+    }
+    if (businesses.length === 0) {
+      router.replace("/onboarding");
+    }
+  }, [authLoading, configured, firebaseUser, businesses.length, router]);
+
+  if (authLoading || !firebaseUser || !activeBusiness) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-brand-bg dark:bg-brand-darkBg">
+        <div className="flex flex-col items-center gap-3">
+          <BrandLogoMark size={48} />
+          <p className="text-sm font-medium text-brand-muted dark:text-brand-darkMuted">
+            Loading your IBKHABUDGET workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (userProfile?.suspended) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-brand-bg p-4 dark:bg-brand-darkBg">
+        <div className="max-w-md rounded-2xl border border-red-300 bg-white p-7 text-center shadow-lg dark:border-red-900 dark:bg-brand-darkSurface">
+          <h1 className="font-display text-xl font-bold text-red-600">Account Suspended</h1>
+          <p className="mt-2 text-sm text-brand-muted dark:text-brand-darkMuted">
+            Your IBKHABUDGET account has been suspended by an administrator. Contact platform
+            support for assistance.
+          </p>
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="mt-5 rounded-xl bg-brand-deep px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+  const planCode = activeSubscription?.planCode ?? "FREE";
+  const latestAnnouncement = announcements[0];
+
+  const navItems = [
+    { href: "/app", label: t(lang, "nav_dashboard"), icon: LayoutDashboard },
+    { href: "/app/pos", label: t(lang, "nav_pos"), icon: ShoppingCart },
+    { href: "/app/inventory", label: t(lang, "nav_inventory"), icon: Package },
+    { href: "/app/sales", label: t(lang, "nav_sales"), icon: History },
+    { href: "/app/purchases", label: t(lang, "nav_purchases"), icon: ShoppingBag },
+    { href: "/app/customers", label: t(lang, "nav_customers"), icon: Users },
+    { href: "/app/suppliers", label: t(lang, "nav_suppliers"), icon: Truck },
+    { href: "/app/expenses", label: t(lang, "nav_expenses"), icon: Receipt },
+    { href: "/app/reports", label: t(lang, "nav_reports"), icon: BarChart3 },
+    { href: "/app/staff", label: t(lang, "nav_staff"), icon: Building2 },
+    {
+      href: "/app/notifications",
+      label: t(lang, "nav_notifications"),
+      icon: Bell,
+      badge: unreadCount
+    },
+    { href: "/app/billing", label: t(lang, "nav_billing"), icon: CreditCard },
+    { href: "/app/settings", label: t(lang, "nav_settings"), icon: Settings },
+    { href: "/app/profile", label: t(lang, "nav_profile"), icon: User },
+    { href: "/app/support", label: t(lang, "nav_support"), icon: HelpCircle }
+  ];
+
+  const renderNavLinks = (onNavigate?: () => void) => (
+    <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-3">
+      {navItems.map((item) => {
+        const active =
+          item.href === "/app" ? pathname === "/app" : pathname.startsWith(item.href);
+        const Icon = item.icon;
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            onClick={onNavigate}
+            className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              active
+                ? "bg-brand-deep text-white shadow-sm dark:bg-brand-emerald"
+                : "text-brand-muted hover:bg-brand-surfaceTint hover:text-brand-deep dark:text-brand-darkMuted dark:hover:bg-brand-darkSurfaceVariant dark:hover:text-white"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </span>
+            {item.badge && item.badge > 0 ? (
+              <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {item.badge}
+              </span>
+            ) : null}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-brand-bg text-brand-text dark:bg-brand-darkBg dark:text-brand-darkText">
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface lg:flex">
+        <div className="flex items-center gap-3 border-b border-brand-border px-4 py-4 dark:border-brand-darkBorder">
+          <BrandLogoMark size={38} />
+          <div className="min-w-0">
+            <p className="truncate font-display text-sm font-bold tracking-tight text-brand-deep dark:text-white">
+              IBKHABUDGET
+            </p>
+            <StatusPill label={`${planCode} PLAN`} tone="success" />
+          </div>
+        </div>
+        {renderNavLinks()}
+        <div className="border-t border-brand-border p-3 dark:border-brand-darkBorder">
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+          >
+            <LogOut className="h-4 w-4" />
+            {t(lang, "action_sign_out")}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="no-print fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-black/50"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-white shadow-2xl dark:bg-brand-darkSurface">
+            <div className="flex items-center justify-between border-b border-brand-border px-4 py-4 dark:border-brand-darkBorder">
+              <div className="flex items-center gap-2.5">
+                <BrandLogoMark size={34} />
+                <span className="font-display text-sm font-bold">IBKHABUDGET</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(false)}
+                aria-label="Close menu"
+                className="rounded-lg p-1 text-brand-muted"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {renderNavLinks(() => setMobileOpen(false))}
+            <div className="border-t border-brand-border p-3 dark:border-brand-darkBorder">
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-red-600"
+              >
+                <LogOut className="h-4 w-4" />
+                {t(lang, "action_sign_out")}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="no-print sticky top-0 z-30 border-b border-brand-border bg-white/95 px-4 py-3 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95 sm:px-6">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Open navigation menu"
+                className="rounded-xl border border-brand-border p-2 text-brand-text dark:border-brand-darkBorder dark:text-white lg:hidden"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <BusinessAvatar logoUri={activeBusiness.logoUri} name={activeBusiness.name} />
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Active business"
+                  value={activeBusiness.id}
+                  onChange={(e) => {
+                    if (e.target.value === "__NEW__") {
+                      router.push("/onboarding");
+                    } else {
+                      setActiveBusinessId(e.target.value);
+                    }
+                  }}
+                  className="rounded-xl border border-brand-border bg-brand-bg px-2.5 py-1.5 font-display text-sm font-bold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                >
+                  {businesses.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.currencyCode})
+                    </option>
+                  ))}
+                  <option value="__NEW__">+ Register New Business</option>
+                </select>
+                {branches.length > 0 && (
+                  <select
+                    aria-label="Active branch"
+                    value={activeBranchId}
+                    onChange={(e) => setActiveBranchId(e.target.value)}
+                    className="rounded-xl border border-brand-border bg-brand-bg px-2.5 py-1.5 text-xs font-semibold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  >
+                    {branches.map((br) => (
+                      <option key={br.id} value={br.id}>
+                        {br.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                  isOnline
+                    ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300"
+                }`}
+              >
+                {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                {syncing ? "Syncing..." : isOnline ? t(lang, "action_sync") : "Offline Cache"}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setLang(lang === "en" ? "ha" : "en")}
+                className="rounded-xl border border-brand-border px-2.5 py-1.5 text-xs font-bold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+              >
+                {lang.toUpperCase()}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle color theme"
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                className="rounded-xl border border-brand-border p-2 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+              >
+                {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+
+              <Link
+                href="/app/notifications"
+                className="relative rounded-xl border border-brand-border p-2 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+                aria-label="Notifications"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                    {unreadCount}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                href="/app/pos"
+                className="hidden items-center gap-1.5 rounded-xl bg-brand-emerald px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 sm:inline-flex"
+              >
+                <Plus className="h-3.5 w-3.5" /> New Sale
+              </Link>
+            </div>
+          </div>
+        </header>
+
+        {latestAnnouncement && (
+          <div className="no-print border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200 sm:px-6">
+            <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2">
+              <p className="truncate">
+                <strong>{latestAnnouncement.title}:</strong> {latestAnnouncement.body}
+              </p>
+              <Link href="/app/support" className="shrink-0 font-semibold underline">
+                Details
+              </Link>
+            </div>
+          </div>
+        )}
+
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 pb-24 sm:p-6 lg:pb-8">
+          {children}
+        </main>
+
+        {/* Mobile Bottom Bar */}
+        <nav className="no-print fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-brand-border bg-white/95 py-2 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95 lg:hidden">
+          {[
+            { href: "/app", label: "Home", icon: LayoutDashboard },
+            { href: "/app/inventory", label: "Stock", icon: Package },
+            { href: "/app/pos", label: "POS", icon: ShoppingCart },
+            { href: "/app/reports", label: "Reports", icon: FileSpreadsheet },
+            { href: "/app/profile", label: "Profile", icon: User }
+          ].map((b) => {
+            const active = b.href === "/app" ? pathname === "/app" : pathname.startsWith(b.href);
+            const Icon = b.icon;
+            return (
+              <Link
+                key={b.href}
+                href={b.href}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold ${
+                  active ? "text-brand-emerald" : "text-brand-muted dark:text-brand-darkMuted"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {b.label}
+              </Link>
+            );
+          })}
+        </nav>
+      </div>
+    </div>
+  );
+}
