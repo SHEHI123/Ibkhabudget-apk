@@ -21,22 +21,51 @@ export const FIRESTORE_DATABASE_ID =
   process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID?.trim() ||
   "ai-studio-android-ibkhabud-c8233dbb-c587-4a7c-bf28-4af6035ac2d4";
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() || "",
-  authDomain:
-    process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ||
-    `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
-  projectId: FIREBASE_PROJECT_ID,
-  storageBucket:
-    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() ||
-    `${FIREBASE_PROJECT_ID}.firebasestorage.app`,
-  messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim() || "41477533936",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim() || ""
-};
+const LOCAL_WEB_CONFIG_KEY = "ibkha_firebase_web_config";
+
+function readBrowserOverride(): { apiKey?: string; appId?: string } {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WEB_CONFIG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { apiKey?: unknown; appId?: unknown };
+    return {
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "",
+      appId: typeof parsed.appId === "string" ? parsed.appId.trim() : ""
+    };
+  } catch {
+    return {};
+  }
+}
+
+function getEffectiveFirebaseConfig() {
+  const override = readBrowserOverride();
+  return {
+    apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() || override.apiKey || "",
+    authDomain:
+      process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ||
+      `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
+    projectId: FIREBASE_PROJECT_ID,
+    storageBucket:
+      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() ||
+      `${FIREBASE_PROJECT_ID}.firebasestorage.app`,
+    messagingSenderId:
+      process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim() || "41477533936",
+    appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim() || override.appId || ""
+  };
+}
+
+export function saveBrowserFirebaseConfig(apiKey: string, appId: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(
+    LOCAL_WEB_CONFIG_KEY,
+    JSON.stringify({ apiKey: apiKey.trim(), appId: appId.trim() })
+  );
+}
 
 export function isFirebaseWebConfigured(): boolean {
-  return Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+  const cfg = getEffectiveFirebaseConfig();
+  return Boolean(cfg.apiKey && cfg.projectId);
 }
 
 let cachedApp: FirebaseApp | null = null;
@@ -52,7 +81,8 @@ export function getFirebaseClient(): {
   if (typeof window === "undefined") {
     return { configured: isFirebaseWebConfigured(), app: null, auth: null, db: null };
   }
-  if (!isFirebaseWebConfigured()) {
+  const firebaseConfig = getEffectiveFirebaseConfig();
+  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
     return { configured: false, app: null, auth: null, db: null };
   }
 

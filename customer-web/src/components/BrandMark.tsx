@@ -177,6 +177,19 @@ export function ToastViewport() {
 }
 
 export function FirebaseNotConfiguredNotice() {
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [appIdInput, setAppIdInput] = useState("");
+  const [showBrowserForm, setShowBrowserForm] = useState(false);
+
+  function handleSaveBrowser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!apiKeyInput.trim()) return;
+    import("@/lib/firebase").then(({ saveBrowserFirebaseConfig }) => {
+      saveBrowserFirebaseConfig(apiKeyInput, appIdInput);
+      window.location.reload();
+    });
+  }
+
   return (
     <div className="mx-auto max-w-xl rounded-2xl border border-amber-300 bg-amber-50 p-6 text-amber-950 shadow-sm dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
       <h2 className="font-display text-lg font-bold">
@@ -188,6 +201,65 @@ export function FirebaseNotConfiguredNotice() {
         Vercel environment variables for project <code>gen-lang-client-0468854742</code> to
         connect live authentication and Firestore sync.
       </p>
+      <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-xs leading-relaxed">
+        <li>
+          Open <strong>Firebase Console</strong> → Project{" "}
+          <code>gen-lang-client-0468854742</code> → <strong>Project Settings</strong> →{" "}
+          <strong>Your apps</strong> → click <strong>Web (&lt;/&gt;)</strong> to copy{" "}
+          <code>apiKey</code> and <code>appId</code>.
+        </li>
+        <li>
+          In <strong>Vercel</strong>: open <strong>Settings → Environment Variables</strong>, add{" "}
+          <code>NEXT_PUBLIC_FIREBASE_API_KEY</code> and <code>NEXT_PUBLIC_FIREBASE_APP_ID</code>,
+          then open <strong>Deployments → Redeploy</strong> so the build picks them up.
+        </li>
+        <li>
+          Add your Vercel domain under{" "}
+          <strong>Firebase Authentication → Settings → Authorized domains</strong>.
+        </li>
+      </ol>
+
+      <div className="mt-4 border-t border-amber-300/60 pt-3 dark:border-amber-800/60">
+        <button
+          type="button"
+          onClick={() => setShowBrowserForm((v) => !v)}
+          className="text-xs font-bold underline"
+        >
+          {showBrowserForm
+            ? "Hide browser quick-connect"
+            : "Or connect temporarily in this browser right now"}
+        </button>
+
+        {showBrowserForm && (
+          <form onSubmit={handleSaveBrowser} className="mt-3 space-y-2.5">
+            <p className="text-[11px] opacity-85">
+              Saves your public Firebase Web keys only in this browser for immediate testing. Use
+              Vercel Environment Variables for all visitors.
+            </p>
+            <input
+              type="text"
+              required
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="Paste Firebase Web apiKey (AIza...)"
+              className="w-full rounded-xl border border-amber-400 bg-white px-3 py-2 text-xs text-slate-900 outline-none"
+            />
+            <input
+              type="text"
+              value={appIdInput}
+              onChange={(e) => setAppIdInput(e.target.value)}
+              placeholder="Paste Firebase Web appId (1:41477533936:web:...)"
+              className="w-full rounded-xl border border-amber-400 bg-white px-3 py-2 text-xs text-slate-900 outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-xl bg-brand-deep px-4 py-2 text-xs font-bold text-white hover:bg-brand-deepHover"
+            >
+              Save &amp; Connect
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }
