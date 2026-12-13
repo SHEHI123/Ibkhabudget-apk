@@ -19,6 +19,7 @@ import {
   X
 } from "lucide-react";
 import { ProductThumb, StatusPill } from "@/components/BrandMark";
+import { ImageUploadField } from "@/components/ImageUploadField";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { exportExcelXlsx, exportTablePdf } from "@/lib/exports";
 import { friendlyFirebaseError } from "@/lib/firebase";
@@ -968,15 +969,14 @@ export default function InventoryPage() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-semibold">
-                  Product Image URL (HTTPS, max 1000 chars)
-                </label>
-                <input
-                  type="url"
+                <ImageUploadField
+                  label="Product Photo"
                   value={prodImageUri}
-                  onChange={(e) => setProdImageUri(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  onChange={setProdImageUri}
+                  previewName={prodName || "Product"}
+                  variant="product"
+                  helperText="Saved to Firebase so this product photo appears across Stock, POS, and Android logins."
+                  onError={(msg) => notify(msg, "error")}
                 />
               </div>
             </div>

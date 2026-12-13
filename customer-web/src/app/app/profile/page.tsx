@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
-import { Globe, LogOut, Moon, Save, Sun, User } from "lucide-react";
-import { StatusPill } from "@/components/BrandMark";
+import React, { useEffect, useState } from "react";
+import { Globe, LogOut, Moon, Save, Sun } from "lucide-react";
+import { BusinessAvatar, StatusPill } from "@/components/BrandMark";
+import { ImageUploadField } from "@/components/ImageUploadField";
 import { ThemeMode, useWorkspace } from "@/context/WorkspaceContext";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateTime } from "@/lib/finance";
@@ -28,6 +29,13 @@ export default function ProfilePage() {
   const [phone, setPhone] = useState(userProfile?.phone ?? "");
   const [avatarUri, setAvatarUri] = useState(userProfile?.avatarUri ?? "");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!userProfile && !firebaseUser) return;
+    setFullName(userProfile?.fullName ?? firebaseUser?.displayName ?? "");
+    setPhone(userProfile?.phone ?? "");
+    setAvatarUri(userProfile?.avatarUri ?? "");
+  }, [userProfile, firebaseUser]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -62,9 +70,11 @@ export default function ProfilePage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-border pb-4 dark:border-brand-darkBorder">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-surfaceTint text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight">
-              <User className="h-6 w-6" />
-            </div>
+            <BusinessAvatar
+              logoUri={avatarUri || userProfile?.avatarUri}
+              name={fullName || firebaseUser?.email || "User"}
+              sizeClass="h-12 w-12"
+            />
             <div>
               <p className="font-display text-base font-bold">
                 {userProfile?.fullName || firebaseUser?.email}
@@ -96,15 +106,14 @@ export default function ProfilePage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">
-              Avatar URL (HTTPS, max 500 chars)
-            </label>
-            <input
-              type="url"
+            <ImageUploadField
+              label="Profile Avatar"
               value={avatarUri}
-              onChange={(e) => setAvatarUri(e.target.value)}
-              placeholder="https://..."
-              className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2.5 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              onChange={setAvatarUri}
+              previewName={fullName || firebaseUser?.email || "User"}
+              variant="business"
+              helperText="Synced across web and Android logins."
+              onError={(msg) => notify(msg, "error")}
             />
           </div>
           {userProfile?.lastLoginAt && (

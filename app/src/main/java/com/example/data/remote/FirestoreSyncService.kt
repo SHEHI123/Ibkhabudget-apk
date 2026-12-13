@@ -56,6 +56,16 @@ class FirestoreSyncService(
     private fun unwrapFirestoreException(e: Throwable): FirebaseFirestoreException? =
         generateSequence(e) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
 
+    private fun sanitizeSyncedImageUri(raw: String?, allowEmpty: Boolean = true): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return if (allowEmpty) "" else null
+        return if (com.example.core.media.MediaStorageHelper.isValidSyncedImageUri(trimmed)) {
+            trimmed
+        } else {
+            if (allowEmpty) "" else null
+        }
+    }
+
     suspend fun syncUserProfileAndEnsureFreeSub(firebaseUser: FirebaseUser): Result<Boolean> =
         withContext(Dispatchers.IO) {
             val uid = firebaseUser.uid
@@ -64,7 +74,7 @@ class FirestoreSyncService(
             val displayName = (firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
                 ?: email.substringBefore("@")).take(120)
             val phone = firebaseUser.phoneNumber?.trim().orEmpty().take(40)
-            val photoUrl = firebaseUser.photoUrl?.toString()?.takeIf { it.isNotBlank() }?.take(500)
+            val photoUrl = sanitizeSyncedImageUri(firebaseUser.photoUrl?.toString(), allowEmpty = false)
 
             try {
                 val userRef = firestore.collection("users").document(uid)
@@ -72,7 +82,7 @@ class FirestoreSyncService(
                 val existingLocal = authDao.getUserById(uid)
                 val effectivePhone = (existingLocal?.phone?.takeIf { it.isNotBlank() } ?: phone).take(40)
                 val effectiveName = (existingLocal?.fullName?.takeIf { it.isNotBlank() } ?: displayName).take(120).ifBlank { "Owner" }
-                val effectiveAvatar = (existingLocal?.avatarUri?.takeIf { it.isNotBlank() } ?: photoUrl)?.take(500)
+                val effectiveAvatar = sanitizeSyncedImageUri(existingLocal?.avatarUri, allowEmpty = false) ?: photoUrl
                 var isSuspended = false
 
                 if (!userSnap.exists()) {
@@ -95,7 +105,7 @@ class FirestoreSyncService(
                     val updatePayload = mutableMapOf<String, Any?>(
                         "fullName" to (userSnap.getString("fullName")?.takeIf { it.isNotBlank() } ?: effectiveName).take(120),
                         "phone" to (userSnap.getString("phone")?.takeIf { it.isNotBlank() } ?: effectivePhone).take(40),
-                        "avatarUri" to (userSnap.getString("avatarUri")?.takeIf { it.isNotBlank() } ?: effectiveAvatar)?.take(500),
+                        "avatarUri" to (sanitizeSyncedImageUri(userSnap.getString("avatarUri"), allowEmpty = false) ?: effectiveAvatar),
                         "emailVerified" to (firebaseUser.isEmailVerified || userSnap.getBoolean("emailVerified") == true),
                         "lastLoginAt" to FieldValue.serverTimestamp(),
                         "lastSeenAt" to FieldValue.serverTimestamp(),
@@ -155,7 +165,7 @@ class FirestoreSyncService(
             val snap = userRef.get().await()
             val safeName = user.fullName.trim().ifBlank { "Owner" }.take(120)
             val safePhone = user.phone.trim().take(40)
-            val safeAvatar = user.avatarUri?.takeIf { it.isNotBlank() }?.take(500)
+            val safeAvatar = sanitizeSyncedImageUri(user.avatarUri, allowEmpty = true)
             if (!snap.exists()) {
                 val createMap = mutableMapOf<String, Any?>(
                     "userId" to user.id,
@@ -781,7 +791,7 @@ class FirestoreSyncService(
                 "ownerUserId" to (json.strOrNull("ownerUserId") ?: ownerUserId),
                 "name" to json.strNonBlank("name", "Business").take(120),
                 "category" to json.strNonBlank("category", "General").take(80),
-                "logoUri" to json.strOrNull("logoUri")?.take(1000),
+                "logoUri" to sanitizeSyncedImageUri(json.strOrNull("logoUri"), allowEmpty = true),
                 "ownerName" to json.strNonBlank("ownerName", "Owner").take(120),
                 "phone" to json.str("phone").take(40),
                 "email" to json.str("email").take(200),
@@ -855,7 +865,7 @@ class FirestoreSyncService(
                 "name" to json.strNonBlank("name", "Product").take(160),
                 "sku" to json.str("sku").take(80),
                 "barcode" to json.str("barcode").take(120),
-                "imageUri" to json.strOrNull("imageUri")?.take(1000),
+                "imageUri" to sanitizeSyncedImageUri(json.strOrNull("imageUri"), allowEmpty = true),
                 "purchasePriceMinor" to json.longVal("purchasePriceMinor", 0L).coerceAtLeast(0L),
                 "sellingPriceMinor" to json.longVal("sellingPriceMinor", 0L).coerceAtLeast(0L),
                 "wholesalePriceMinor" to json.longVal("wholesalePriceMinor", 0L).coerceAtLeast(0L),
@@ -1034,7 +1044,7 @@ class FirestoreSyncService(
                 "description" to json.str("description").take(500),
                 "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
                 "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
-                "receiptImageUri" to json.strOrNull("receiptImageUri")?.take(1000),
+                "receiptImageUri" to sanitizeSyncedImageUri(json.strOrNull("receiptImageUri"), allowEmpty = true),
                 "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
                 "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -1121,7 +1131,7 @@ class FirestoreSyncService(
             "businesses" -> mapOf(
                 "name" to json.strNonBlank("name", existingSnap.getString("name") ?: "Business").take(120),
                 "category" to json.strNonBlank("category", existingSnap.getString("category") ?: "General").take(80),
-                "logoUri" to if ("logoUri" in json) json.str("logoUri").take(1000) else null,
+                "logoUri" to if ("logoUri" in json) sanitizeSyncedImageUri(json.str("logoUri"), allowEmpty = true) else null,
                 "ownerName" to json.strNonBlank("ownerName", existingSnap.getString("ownerName") ?: "Owner").take(120),
                 "phone" to json.str("phone").take(40),
                 "email" to json.str("email").take(200),
@@ -1176,7 +1186,7 @@ class FirestoreSyncService(
                 "name" to json.strNonBlank("name", "Product").take(160),
                 "sku" to json.str("sku").take(80),
                 "barcode" to json.str("barcode").take(120),
-                "imageUri" to if ("imageUri" in json) json.str("imageUri").take(1000) else null,
+                "imageUri" to if ("imageUri" in json) sanitizeSyncedImageUri(json.str("imageUri"), allowEmpty = true) else null,
                 "purchasePriceMinor" to json.longVal("purchasePriceMinor", 0L).coerceAtLeast(0L),
                 "sellingPriceMinor" to json.longVal("sellingPriceMinor", 0L).coerceAtLeast(0L),
                 "wholesalePriceMinor" to json.longVal("wholesalePriceMinor", 0L).coerceAtLeast(0L),
@@ -1237,7 +1247,7 @@ class FirestoreSyncService(
                 "description" to json.str("description").take(500),
                 "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
                 "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
-                "receiptImageUri" to json.strOrNull("receiptImageUri")?.take(1000),
+                "receiptImageUri" to sanitizeSyncedImageUri(json.strOrNull("receiptImageUri"), allowEmpty = true),
                 "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
                 "updatedAt" to FieldValue.serverTimestamp()
             )

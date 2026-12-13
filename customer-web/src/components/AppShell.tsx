@@ -199,7 +199,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-brand-bg text-brand-text dark:bg-brand-darkBg dark:text-brand-darkText">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-clip bg-brand-bg text-brand-text dark:bg-brand-darkBg dark:text-brand-darkText">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface lg:flex">
         <div className="flex items-center gap-3 border-b border-brand-border px-4 py-4 dark:border-brand-darkBorder">
@@ -291,20 +291,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 border-b border-brand-border bg-white/95 px-4 py-3 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95 sm:px-6">
-          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
+        <header className="no-print sticky top-0 z-30 border-b border-brand-border bg-white/95 px-3 py-2.5 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95 sm:px-6 sm:py-3">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 sm:gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open navigation menu"
-                className="rounded-xl border border-brand-border p-2 text-brand-text dark:border-brand-darkBorder dark:text-white lg:hidden"
+                className="shrink-0 rounded-xl border border-brand-border p-2 text-brand-text dark:border-brand-darkBorder dark:text-white lg:hidden"
               >
                 <Menu className="h-5 w-5" />
               </button>
-              <BusinessAvatar logoUri={activeBusiness.logoUri} name={activeBusiness.name} />
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden shrink-0 sm:block">
+                <BusinessAvatar logoUri={activeBusiness.logoUri} name={activeBusiness.name} />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
                 <select
                   aria-label="Active business"
                   value={activeBusiness.id}
@@ -315,7 +317,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       setActiveBusinessId(e.target.value);
                     }
                   }}
-                  className="rounded-xl border border-brand-border bg-brand-bg px-2.5 py-1.5 font-display text-sm font-bold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  className="min-w-0 max-w-[155px] truncate rounded-xl border border-brand-border bg-brand-bg px-2.5 py-1.5 font-display text-xs font-bold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg sm:max-w-[230px] sm:text-sm"
                 >
                   {businesses.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -329,7 +331,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     aria-label="Active branch"
                     value={activeBranchId}
                     onChange={(e) => setActiveBranchId(e.target.value)}
-                    className="rounded-xl border border-brand-border bg-brand-bg px-2.5 py-1.5 text-xs font-semibold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                    className={`min-w-0 max-w-[115px] truncate rounded-xl border border-brand-border bg-brand-bg px-2 py-1.5 text-[11px] font-semibold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg sm:max-w-[170px] sm:px-2.5 sm:text-xs ${
+                      branches.length === 1 ? "hidden sm:block" : "block"
+                    }`}
                   >
                     {branches.map((br) => (
                       <option key={br.id} value={br.id}>
@@ -338,29 +342,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ))}
                   </select>
                 )}
-                <span className="hidden items-center gap-1 rounded-xl border border-brand-border bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep dark:border-brand-darkBorder dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight sm:inline-flex">
+                <span className="hidden items-center gap-1 rounded-xl border border-brand-border bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep dark:border-brand-darkBorder dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight md:inline-flex">
                   <ShieldCheck className="h-3 w-3" />
                   {activeOperatorName} ({currentRoleCode})
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                title={syncing ? "Syncing..." : isOnline ? t(lang, "action_sync") : "Offline Cache"}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold sm:gap-1.5 sm:px-2.5 sm:text-[11px] ${
                   isOnline
                     ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300"
                     : "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300"
                 }`}
               >
                 {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-                {syncing ? "Syncing..." : isOnline ? t(lang, "action_sync") : "Offline Cache"}
+                <span className="hidden sm:inline">
+                  {syncing ? "Syncing..." : isOnline ? t(lang, "action_sync") : "Offline Cache"}
+                </span>
               </span>
 
               <button
                 type="button"
                 onClick={() => setLang(lang === "en" ? "ha" : "en")}
-                className="rounded-xl border border-brand-border px-2.5 py-1.5 text-xs font-bold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+                className="rounded-xl border border-brand-border px-2 py-1.5 text-[11px] font-bold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant sm:px-2.5 sm:text-xs"
               >
                 {lang.toUpperCase()}
               </button>
@@ -369,14 +376,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 aria-label="Toggle color theme"
                 onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-                className="rounded-xl border border-brand-border p-2 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+                className="rounded-xl border border-brand-border p-1.5 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant sm:p-2"
               >
                 {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
 
               <Link
                 href="/app/notifications"
-                className="relative rounded-xl border border-brand-border p-2 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant"
+                className="relative rounded-xl border border-brand-border p-1.5 hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:hover:bg-brand-darkSurfaceVariant sm:p-2"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />

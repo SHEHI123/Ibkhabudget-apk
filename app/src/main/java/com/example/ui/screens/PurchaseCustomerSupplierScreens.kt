@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,13 +23,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditScore
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,6 +48,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
@@ -56,15 +67,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
+import com.example.data.local.entity.CustomerEntity
 import com.example.data.repository.PurchaseLineRequest
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.IbkhaTopBar
@@ -284,6 +301,14 @@ fun PurchaseDetailScreen(viewModel: MainViewModel, purchaseId: String, onBack: (
     }
 }
 
+private data class ReminderTarget(
+    val customerName: String,
+    val phone: String,
+    val email: String,
+    val outstandingMinor: Long,
+    val invoiceNumber: String? = null
+)
+
 @Composable
 fun CustomerListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
     val customers by viewModel.customers.collectAsStateWithLifecycle()
@@ -293,41 +318,188 @@ fun CustomerListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
     val canAddCustomer = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.CUSTOMERS)
     val currency = biz?.currencyCode ?: "NGN"
     var search by remember { mutableStateOf("") }
+    var reminderTarget by remember { mutableStateOf<ReminderTarget?>(null) }
+
+    val filteredCustomers = remember(customers, search) {
+        val q = search.trim()
+        if (q.isEmpty()) customers else customers.filter {
+            it.fullName.contains(q, ignoreCase = true) ||
+                it.phone.contains(q, ignoreCase = true) ||
+                it.email.contains(q, ignoreCase = true) ||
+                it.address.contains(q, ignoreCase = true)
+        }
+    }
 
     Scaffold(
         topBar = { IbkhaTopBar(title = "Customers", onBack = onBack) },
         floatingActionButton = {
             if (canAddCustomer) {
-                FloatingActionButton(onClick = { onNavigate(AppRoute.AddCustomer) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
+                FloatingActionButton(
+                    onClick = { onNavigate(AppRoute.AddCustomer) },
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("add_customer_fab")
+                ) {
                     Icon(Icons.Default.PersonAdd, contentDescription = "Add Customer")
                 }
             }
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
-            OutlinedTextField(value = search, onValueChange = { search = it }, placeholder = { Text("Search customer...") }, leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search name, phone, email, address...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("customer_search_input")
+            )
             Spacer(modifier = Modifier.height(10.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(customers.filter { search.isBlank() || it.fullName.contains(search, true) }, key = { it.id }) { cust ->
-                    val owed = debts.filter { it.debt.customerId == cust.id }.sumOf { it.outstandingMinor }
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.CustomerDetail(cust.id)) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(cust.fullName, style = MaterialTheme.typography.titleMedium)
-                                Text(cust.phone.ifBlank { cust.email.ifBlank { "No contact" } }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (owed > 0L) {
-                                Text(FinanceEngine.formatMoney(owed, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = WarningAmber)
+            if (filteredCustomers.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.PersonAdd,
+                    title = "No Customers Found",
+                    description = "Add customers to track sales history, contact details, and credit balances.",
+                    actionLabel = if (canAddCustomer) "Add Customer" else null,
+                    onAction = if (canAddCustomer) { { onNavigate(AppRoute.AddCustomer) } } else null
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 84.dp)
+                ) {
+                    items(filteredCustomers, key = { it.id }) { cust ->
+                        val owed = debts.filter { it.debt.customerId == cust.id }.sumOf { it.outstandingMinor }
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.CustomerDetail(cust.id)) },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cust.fullName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (owed > 0L) {
+                                        StatusPill(
+                                            text = "Owes ${FinanceEngine.formatMoney(owed, currency)}",
+                                            containerColor = WarningAmberContainer,
+                                            contentColor = WarningAmber
+                                        )
+                                    } else {
+                                        StatusPill(
+                                            text = "Settled",
+                                            containerColor = EmeraldContainer,
+                                            contentColor = OnEmeraldContainer
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = cust.phone.ifBlank { "No phone number" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (cust.phone.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (cust.email.isNotBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = cust.email,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (cust.address.isNotBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = cust.address,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (cust.notes.isNotBlank()) {
+                                        Text(
+                                            text = "Note: ${cust.notes}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                if (owed > 0L) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onNavigate(AppRoute.CustomerDetail(cust.id)) },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Details")
+                                        }
+                                        Button(
+                                            onClick = {
+                                                reminderTarget = ReminderTarget(
+                                                    customerName = cust.fullName,
+                                                    phone = cust.phone,
+                                                    email = cust.email,
+                                                    outstandingMinor = owed
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("customer_remind_button")
+                                        ) {
+                                            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Remind")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    reminderTarget?.let { target ->
+        PaymentReminderDialog(
+            customerName = target.customerName,
+            phone = target.phone,
+            email = target.email,
+            businessName = biz?.name ?: "our business",
+            outstandingMinor = target.outstandingMinor,
+            currencyCode = currency,
+            invoiceNumber = target.invoiceNumber,
+            onFeedback = { viewModel.showMessage(it) },
+            onDismiss = { reminderTarget = null }
+        )
     }
 }
 
@@ -366,12 +538,14 @@ fun AddCustomerScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () 
 
 @Composable
 fun CustomerDetailScreen(viewModel: MainViewModel, customerId: String, onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val bizId = biz?.id ?: return
     val currency = biz?.currencyCode ?: "NGN"
     val customer by viewModel.opsRepo.observeCustomer(customerId, bizId).collectAsStateWithLifecycle(initialValue = null)
     val sales by viewModel.sales.collectAsStateWithLifecycle()
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
+    var showReminderDialog by remember { mutableStateOf(false) }
 
     val custSales = sales.filter { it.customerId == customerId && it.status != "REVERSED" }
     val custDebts = debts.filter { it.debt.customerId == customerId }
@@ -382,13 +556,74 @@ fun CustomerDetailScreen(viewModel: MainViewModel, customerId: String, onNavigat
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(customer?.phone ?: "", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(customer?.fullName ?: "Customer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = customer?.phone?.takeIf { it.isNotBlank() } ?: "No phone number",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                        if (!customer?.email.isNullOrBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(customer?.email.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        if (!customer?.address.isNullOrBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(customer?.address.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        if (!customer?.notes.isNullOrBlank()) {
+                            Text(
+                                text = "Notes: ${customer?.notes.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider()
                         Text("Total Purchases: ${FinanceEngine.formatMoney(totalPurchases, currency)}", fontWeight = FontWeight.SemiBold)
-                        Text("Outstanding Debt: ${FinanceEngine.formatMoney(outstanding, currency)}", color = if (outstanding > 0) WarningAmber else EmeraldGreen, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Button(onClick = { onNavigate(AppRoute.CustomerStatement(customerId)) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("View & Share Statement")
+                        Text(
+                            "Outstanding Debt: ${FinanceEngine.formatMoney(outstanding, currency)}",
+                            color = if (outstanding > 0) WarningAmber else EmeraldGreen,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MonoFontFamily
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (outstanding > 0L) {
+                            Button(
+                                onClick = { showReminderDialog = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("detail_send_reminder_button")
+                            ) {
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Send Payment Reminder")
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!customer?.phone.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!ReportExporter.launchCallDialer(context, customer?.phone.orEmpty())) {
+                                            viewModel.showMessage("No phone dialer available")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Call")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onNavigate(AppRoute.CustomerStatement(customerId)) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("Statement")
+                            }
                         }
                     }
                 }
@@ -401,7 +636,7 @@ fun CustomerDetailScreen(viewModel: MainViewModel, customerId: String, onNavigat
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Invoice ${item.debt.invoiceNumber}", style = MaterialTheme.typography.titleMedium)
                             Text("Original: ${FinanceEngine.formatMoney(item.debt.originalAmountMinor, currency)} • Paid: ${FinanceEngine.formatMoney(item.paidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
                         }
@@ -411,14 +646,31 @@ fun CustomerDetailScreen(viewModel: MainViewModel, customerId: String, onNavigat
             }
         }
     }
+
+    if (showReminderDialog) {
+        PaymentReminderDialog(
+            customerName = customer?.fullName ?: "Customer",
+            phone = customer?.phone.orEmpty(),
+            email = customer?.email.orEmpty(),
+            businessName = biz?.name ?: "our business",
+            outstandingMinor = outstanding,
+            currencyCode = currency,
+            invoiceNumber = custDebts.firstOrNull { it.outstandingMinor > 0L }?.debt?.invoiceNumber,
+            onFeedback = { viewModel.showMessage(it) },
+            onDismiss = { showReminderDialog = false }
+        )
+    }
 }
 
 @Composable
 fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
+    val customers by viewModel.customers.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
-    val fmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+    val fmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+    val customerById = remember(customers) { customers.associateBy { it.id } }
+    var reminderTarget by remember { mutableStateOf<ReminderTarget?>(null) }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Customer Debts", onBack = onBack) }) { innerPadding ->
         if (debts.isEmpty()) {
@@ -431,62 +683,113 @@ fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(debts, key = { it.debt.id }) { item ->
+                    val linkedCust: CustomerEntity? = customerById[item.debt.customerId]
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.DebtPayment(item.debt.id)) },
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${item.debt.customerName} (${item.debt.invoiceNumber})", style = MaterialTheme.typography.titleMedium)
-                                Text("Orig: ${FinanceEngine.formatMoney(item.debt.originalAmountMinor, currency)} • Paid: ${FinanceEngine.formatMoney(item.paidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
-                                item.debt.dueDate?.let {
-                                    Text("Due: ${fmt.format(Date(it))}", style = MaterialTheme.typography.labelSmall)
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${item.debt.customerName} (${item.debt.invoiceNumber})", style = MaterialTheme.typography.titleMedium)
+                                    if (!linkedCust?.phone.isNullOrBlank()) {
+                                        Text("Phone: ${linkedCust?.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Text("Orig: ${FinanceEngine.formatMoney(item.debt.originalAmountMinor, currency)} • Paid: ${FinanceEngine.formatMoney(item.paidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                                    item.debt.dueDate?.let {
+                                        Text("Due: ${fmt.format(Date(it))}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (item.isOverdue) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        StatusPill("OVERDUE", DangerRedContainer, DangerRed)
+                                    } else if (item.outstandingMinor == 0L) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        StatusPill("SETTLED", EmeraldContainer, OnEmeraldContainer)
+                                    }
                                 }
-                                if (item.isOverdue) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    StatusPill("OVERDUE", DangerRedContainer, DangerRed)
-                                } else if (item.outstandingMinor == 0L) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    StatusPill("SETTLED", EmeraldContainer, OnEmeraldContainer)
+                                Text(
+                                    FinanceEngine.formatMoney(item.outstandingMinor, currency),
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (item.outstandingMinor > 0L) DangerRed else EmeraldGreen
+                                )
+                            }
+                            if (item.outstandingMinor > 0L) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onNavigate(AppRoute.DebtPayment(item.debt.id)) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Record Payment")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            reminderTarget = ReminderTarget(
+                                                customerName = item.debt.customerName,
+                                                phone = linkedCust?.phone.orEmpty(),
+                                                email = linkedCust?.email.orEmpty(),
+                                                outstandingMinor = item.outstandingMinor,
+                                                invoiceNumber = item.debt.invoiceNumber
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Remind")
+                                    }
                                 }
                             }
-                            Text(
-                                FinanceEngine.formatMoney(item.outstandingMinor, currency),
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = if (item.outstandingMinor > 0L) DangerRed else EmeraldGreen
-                            )
                         }
                     }
                 }
             }
         }
     }
+
+    reminderTarget?.let { target ->
+        PaymentReminderDialog(
+            customerName = target.customerName,
+            phone = target.phone,
+            email = target.email,
+            businessName = biz?.name ?: "our business",
+            outstandingMinor = target.outstandingMinor,
+            currencyCode = currency,
+            invoiceNumber = target.invoiceNumber,
+            onFeedback = { viewModel.showMessage(it) },
+            onDismiss = { reminderTarget = null }
+        )
+    }
 }
 
 @Composable
 fun DebtPaymentScreen(viewModel: MainViewModel, debtId: String, onDone: () -> Unit, onBack: () -> Unit) {
-    val context = LocalContext.current
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val customers by viewModel.customers.collectAsStateWithLifecycle()
     val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
 
     val item = debts.firstOrNull { it.debt.id == debtId }
+    val linkedCust = remember(item, customers) { customers.firstOrNull { it.id == item?.debt?.customerId } }
     var amountText by remember(item) { mutableStateOf(item?.let { FinanceEngine.minorToEditableString(it.outstandingMinor) } ?: "") }
     var payMethod by remember { mutableStateOf("CASH") }
     var notes by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var showReminderDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Scaffold(topBar = { IbkhaTopBar(title = "Record Debt Payment", onBack = onBack) }) { innerPadding ->
         if (item == null) return@Scaffold
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(item.debt.customerName, style = MaterialTheme.typography.titleLarge)
+                    if (!linkedCust?.phone.isNullOrBlank()) {
+                        Text("Phone: ${linkedCust?.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
                     Text("Original Debt: ${FinanceEngine.formatMoney(item.debt.originalAmountMinor, currency)}")
                     Text("Total Paid: ${FinanceEngine.formatMoney(item.paidMinor, currency)}")
                     Text("Outstanding Balance: ${FinanceEngine.formatMoney(item.outstandingMinor, currency)}", fontWeight = FontWeight.Bold, color = DangerRed)
@@ -535,18 +838,166 @@ fun DebtPaymentScreen(viewModel: MainViewModel, debtId: String, onDone: () -> Un
             ) { Text("Record Payment & Generate Receipt") }
 
             OutlinedButton(
-                onClick = {
-                    val reminder = "Hello ${item.debt.customerName}, gentle reminder from ${biz?.name ?: "our store"}: your outstanding balance on ${item.debt.invoiceNumber} is ${FinanceEngine.formatMoney(item.outstandingMinor, currency)}. Thank you!"
-                    ReportExporter.shareTextOnWhatsAppOrChooser(context, reminder)
-                },
-                modifier = Modifier.fillMaxWidth()
+                onClick = { showReminderDialog = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Default.Share, contentDescription = null)
+                Icon(Icons.Default.NotificationsActive, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Send Payment Reminder")
             }
         }
     }
+
+    if (showReminderDialog && item != null) {
+        PaymentReminderDialog(
+            customerName = item.debt.customerName,
+            phone = linkedCust?.phone.orEmpty(),
+            email = linkedCust?.email.orEmpty(),
+            businessName = biz?.name ?: "our business",
+            outstandingMinor = item.outstandingMinor,
+            currencyCode = currency,
+            invoiceNumber = item.debt.invoiceNumber,
+            onFeedback = { viewModel.showMessage(it) },
+            onDismiss = { showReminderDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun PaymentReminderDialog(
+    customerName: String,
+    phone: String,
+    email: String,
+    businessName: String,
+    outstandingMinor: Long,
+    currencyCode: String,
+    invoiceNumber: String? = null,
+    onFeedback: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val formattedAmount = remember(outstandingMinor, currencyCode) {
+        FinanceEngine.formatMoney(outstandingMinor, currencyCode)
+    }
+    var message by remember(customerName, businessName, formattedAmount, invoiceNumber) {
+        val invoicePart = if (!invoiceNumber.isNullOrBlank()) " on invoice $invoiceNumber" else ""
+        mutableStateOf(
+            "Hello $customerName, gentle reminder from $businessName: your outstanding balance$invoicePart is $formattedAmount. Kindly settle at your convenience. Thank you!"
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Payment Reminder", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "$customerName • $formattedAmount",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = WarningAmber,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = listOfNotNull(
+                        phone.takeIf { it.isNotBlank() }?.let { "Phone: $it" },
+                        email.takeIf { it.isNotBlank() }?.let { "Email: $it" }
+                    ).ifEmpty { listOf("No phone/email saved — you can still copy or share via chooser.") }.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text("Reminder Message") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            ReportExporter.shareTextOnWhatsAppOrChooser(context, message, phone.ifBlank { null })
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("WhatsApp")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (phone.isBlank()) {
+                                onFeedback("Add a customer phone number first to send SMS")
+                            } else if (!ReportExporter.launchSmsApp(context, phone, message)) {
+                                onFeedback("No SMS app available on device")
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("SMS")
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (phone.isBlank()) {
+                                onFeedback("Add a customer phone number first to call")
+                            } else if (!ReportExporter.launchCallDialer(context, phone)) {
+                                onFeedback("No phone dialer available")
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Call")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(message))
+                            onFeedback("Reminder message copied")
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy")
+                    }
+                }
+                if (email.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            val mailIntent = Intent(Intent.ACTION_SENDTO, "mailto:${email.trim()}".toUri()).apply {
+                                putExtra(Intent.EXTRA_SUBJECT, "Payment Reminder from $businessName")
+                                putExtra(Intent.EXTRA_TEXT, message)
+                            }
+                            if (runCatching { context.startActivity(mailIntent) }.isFailure) {
+                                onFeedback("No email app available")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Email Customer")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

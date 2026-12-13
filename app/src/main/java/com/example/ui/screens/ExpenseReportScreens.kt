@@ -264,7 +264,12 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                receiptImagePath = MediaStorageHelper.persistImage(context, uri, "receipts") ?: uri.toString()
+                val persisted = MediaStorageHelper.persistImage(context, uri, "receipts")
+                if (persisted != null) {
+                    receiptImagePath = persisted
+                } else {
+                    error = "Could not compress receipt photo. Please pick another image."
+                }
             }
         }
     }
@@ -309,7 +314,7 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
                     modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    val model = MediaStorageHelper.resolveCoilModel(receiptImagePath)
+                    val model = remember(receiptImagePath) { MediaStorageHelper.resolveCoilModel(receiptImagePath) }
                     if (model != null) {
                         SubcomposeAsyncImage(model = model, contentDescription = "Receipt", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     } else {
@@ -368,7 +373,7 @@ fun ExpenseDetailScreen(viewModel: MainViewModel, expenseId: String, onBack: () 
                     if (exp.description.isNotBlank()) Text("Note: ${exp.description}")
                 }
             }
-            val model = MediaStorageHelper.resolveCoilModel(exp.receiptImageUri)
+            val model = remember(exp.receiptImageUri) { MediaStorageHelper.resolveCoilModel(exp.receiptImageUri) }
             if (model != null) {
                 SubcomposeAsyncImage(
                     model = model,

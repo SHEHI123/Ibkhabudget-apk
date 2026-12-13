@@ -12,6 +12,7 @@ import {
   ShieldCheck
 } from "lucide-react";
 import { BrandLogoMark, BusinessAvatar, StatusPill } from "@/components/BrandMark";
+import { ImageUploadField } from "@/components/ImageUploadField";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { registerBusinessWithDefaults } from "@/lib/workspace-service";
@@ -275,15 +276,14 @@ export default function OnboardingPage() {
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">
-                Business Logo URL (optional, max 1000 chars)
-              </label>
-              <input
-                type="url"
+              <ImageUploadField
+                label="Business Logo (optional)"
                 value={logoUri}
-                onChange={(e) => setLogoUri(e.target.value)}
-                placeholder="https://..."
-                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3.5 py-2.5 text-sm outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                onChange={setLogoUri}
+                previewName={name || "IB"}
+                variant="business"
+                helperText="Logo is saved in Firebase and shared across Web, Android, and receipts."
+                onError={(msg) => notify(msg, "error")}
               />
             </div>
             <div className="flex items-center justify-between rounded-xl border border-brand-border px-3.5 py-2.5 dark:border-brand-darkBorder">

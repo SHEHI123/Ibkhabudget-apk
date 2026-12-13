@@ -745,3 +745,85 @@ test("Timestamp tampering and ID poisoning rejected", async () => {
     })
   );
 });
+
+test("Synced base64 product images and business logos validate safely and reject oversized/unsafe schemes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@shop.ng", email_verified: true }).firestore();
+  const ts = pastDate(5000);
+  const bizId = "biz_img_01";
+  const prodId = "prod_img_01";
+  const sampleDataUri = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAA==";
+  const largeValidDataUri = "data:image/jpeg;base64," + "A".repeat(40000);
+  const oversizedDataUri = "data:image/jpeg;base64," + "A".repeat(160000);
+
+  await assertSucceeds(
+    aliceDb.collection("businesses").doc(bizId).set({
+      ownerUserId: ALICE_UID,
+      name: "Photo Store",
+      category: "Retail",
+      logoUri: largeValidDataUri,
+      ownerName: "Alice Kano",
+      phone: "080111",
+      email: "alice@shop.ng",
+      address: "Kano",
+      country: "Nigeria",
+      currencyCode: "NGN",
+      openingDate: Date.now() - 10000,
+      taxRatePercent: 0,
+      taxEnabled: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Reject unsafe file:// or SVG/HTML schemes or oversized payloads
+  await assertFails(
+    aliceDb.collection("businesses").doc(bizId).update({
+      logoUri: "file:///data/user/0/app/files/logo.jpg",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("businesses").doc(bizId).update({
+      logoUri: oversizedDataUri,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Clear logoUri to empty string
+  await assertSucceeds(
+    aliceDb.collection("businesses").doc(bizId).update({
+      logoUri: "",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Create and update product image with compressed data URI
+  await assertSucceeds(
+    aliceDb.collection("products").doc(prodId).set({
+      ownerUserId: ALICE_UID,
+      businessId: bizId,
+      branchId: "branch_01",
+      categoryName: "Provisions",
+      name: "Milo Tin",
+      sku: "MILO-1",
+      barcode: "1002",
+      imageUri: sampleDataUri,
+      purchasePriceMinor: 50000,
+      sellingPriceMinor: 75000,
+      wholesalePriceMinor: 70000,
+      quantity: 12,
+      minStockLevel: 2,
+      unit: "pcs",
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("products").doc(prodId).update({
+      imageUri: "data:image/svg+xml;base64,PHN2Zz4=",
+      updatedAt: pastDate(500),
+    })
+  );
+});

@@ -547,7 +547,7 @@ fun BusinessRegisterScreen(
     var country by remember { mutableStateOf("Nigeria") }
     var taxEnabled by remember { mutableStateOf(false) }
     var taxRate by remember { mutableStateOf("7.5") }
-    var logoUri by remember { mutableStateOf<Uri?>(null) }
+    var logoUriString by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -566,7 +566,11 @@ fun BusinessRegisterScreen(
             scope.launch {
                 val persisted = MediaStorageHelper.persistImage(context, uri, "logos")
                 withContext(Dispatchers.Main) {
-                    logoUri = (persisted ?: uri.toString()).let { Uri.parse(it) }
+                    if (persisted != null) {
+                        logoUriString = persisted
+                    } else {
+                        error = "Could not compress selected logo. Please choose another image."
+                    }
                 }
             }
         }
@@ -624,7 +628,7 @@ fun BusinessRegisterScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        val model = MediaStorageHelper.resolveCoilModel(logoUri?.toString())
+                        val model = remember(logoUriString) { MediaStorageHelper.resolveCoilModel(logoUriString) }
                         if (model != null) {
                             AsyncImage(
                                 model = model,
@@ -639,7 +643,11 @@ fun BusinessRegisterScreen(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column {
                         Text("Business Logo (Optional)", style = MaterialTheme.typography.titleMedium)
-                        Text("Tap to pick from gallery", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (!logoUriString.isNullOrBlank()) "Synced to Firebase for web & app" else "Tap to pick from gallery",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
@@ -788,7 +796,7 @@ fun BusinessRegisterScreen(
                                 country = country,
                                 currencyCode = selectedCurrency,
                                 taxRatePercent = parsedTax,
-                                logoUri = logoUri?.toString()
+                                logoUri = logoUriString
                             )
                             withContext(Dispatchers.Main) {
                                 loading = false

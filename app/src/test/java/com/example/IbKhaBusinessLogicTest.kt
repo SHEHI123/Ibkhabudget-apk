@@ -682,4 +682,33 @@ class IbKhaBusinessLogicTest {
         assertTrue(paySync.payloadJson.contains("\"PAYVESSEL\""))
         assertTrue(paySync.payloadJson.contains("9012345678"))
     }
+
+    @Test
+    fun `synced image data uri validation, decoding, and whatsapp phone normalization work`() {
+        val helper = com.example.core.media.MediaStorageHelper
+        assertTrue(helper.isValidSyncedImageUri(""))
+        assertTrue(helper.isValidSyncedImageUri("https://example.com/logo.png"))
+        assertTrue(!helper.isValidSyncedImageUri("file:///data/user/0/app/files/logo.jpg"))
+        assertTrue(!helper.isValidSyncedImageUri("content://media/external/images/1"))
+        assertTrue(!helper.isValidSyncedImageUri("javascript:alert(1)"))
+
+        // Encode a small 32x32 bitmap to JPEG data URI and verify validation + Coil/PDF decoding
+        val bmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.GREEN)
+        val baos = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, baos)
+        val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+        val dataUri = "data:image/jpeg;base64,$b64"
+        assertTrue(helper.isValidSyncedImageUri(dataUri))
+        assertTrue(helper.resolveCoilModel(dataUri) is ByteArray)
+        val decodedBmp = helper.loadBitmap(context, dataUri, 120)
+        assertTrue(decodedBmp != null && decodedBmp.width == 32 && decodedBmp.height == 32)
+        bmp.recycle()
+        decodedBmp?.recycle()
+
+        // WhatsApp digit normalization for Nigerian local & international numbers
+        assertEquals("2348012345678", com.example.core.export.ReportExporter.normalizeWhatsAppDigits("0801 234 5678"))
+        assertEquals("2348012345678", com.example.core.export.ReportExporter.normalizeWhatsAppDigits("+234-801-234-5678"))
+        assertEquals("", com.example.core.export.ReportExporter.normalizeWhatsAppDigits("   "))
+    }
 }

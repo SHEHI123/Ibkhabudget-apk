@@ -162,7 +162,7 @@ fun ProfileScreen(
                             .background(Color.White.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        val avatarModel = MediaStorageHelper.resolveCoilModel(user?.avatarUri)
+                        val avatarModel = remember(user?.avatarUri) { MediaStorageHelper.resolveCoilModel(user?.avatarUri) }
                         if (avatarModel != null) {
                             SubcomposeAsyncImage(
                                 model = avatarModel,
@@ -1476,7 +1476,12 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                logoUriPath = MediaStorageHelper.persistImage(context, uri, "logos") ?: uri.toString()
+                val persisted = MediaStorageHelper.persistImage(context, uri, "logos")
+                if (persisted != null) {
+                    logoUriPath = persisted
+                } else {
+                    viewModel.showMessage("Could not compress logo image. Choose another file.")
+                }
             }
         }
     }
@@ -1667,7 +1672,12 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                avatarPath = MediaStorageHelper.persistImage(context, uri, "avatars") ?: uri.toString()
+                val persisted = MediaStorageHelper.persistImage(context, uri, "avatars")
+                if (persisted != null) {
+                    avatarPath = persisted
+                } else {
+                    viewModel.showMessage("Could not compress profile photo. Choose another image.")
+                }
             }
         }
     }
@@ -1678,7 +1688,7 @@ fun UserProfileEditScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) {
                 Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
-                    val model = MediaStorageHelper.resolveCoilModel(avatarPath)
+                    val model = remember(avatarPath) { MediaStorageHelper.resolveCoilModel(avatarPath) }
                     if (model != null) {
                         SubcomposeAsyncImage(model = model, contentDescription = "Avatar", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     } else {

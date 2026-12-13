@@ -23,6 +23,30 @@ function colLetter(indexZero: number): string {
   return out;
 }
 
+function tryDrawDataLogo(
+  doc: jsPDF,
+  logoUri: string | null | undefined,
+  x: number,
+  y: number,
+  size: number
+): boolean {
+  if (!logoUri || !logoUri.startsWith("data:image/")) return false;
+  try {
+    const lower = logoUri.slice(0, 40).toLowerCase();
+    const format = lower.includes("image/png")
+      ? "PNG"
+      : lower.includes("image/webp")
+        ? "WEBP"
+        : "JPEG";
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(x, y, size, size, 6, 6, "F");
+    doc.addImage(logoUri, format, x + 2, y + 2, size - 4, size - 4, undefined, "FAST");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -197,16 +221,19 @@ export function exportTablePdf(params: {
     doc.setFillColor(22, 163, 106);
     doc.rect(0, 80, pageWidth, 4, "F");
 
+    const hasLogo = tryDrawDataLogo(doc, params.business?.logoUri, margin, 18, 44);
+    const textX = hasLogo ? margin + 54 : margin;
+
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(16);
-    doc.text(params.business?.name || "IBKHABUDGET", margin, 34);
+    doc.text(params.business?.name || "IBKHABUDGET", textX, 34);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9.5);
     doc.setTextColor(209, 250, 229);
     const meta = [params.business?.phone, params.business?.address].filter(Boolean).join(" • ");
-    doc.text(meta || "SMART BUSINESS. BETTER CONTROL.", margin, 51);
+    doc.text(meta || "SMART BUSINESS. BETTER CONTROL.", textX, 51);
     doc.text(
       `Generated ${formatDateOnly(Date.now())} • Page ${pageNum}`,
       pageWidth - margin,
@@ -317,18 +344,21 @@ export function exportSalesReceiptPdf(params: {
   doc.setFillColor(22, 163, 106);
   doc.rect(0, 104, pageWidth, 4, "F");
 
+  const hasLogo = tryDrawDataLogo(doc, params.business?.logoUri, margin, 22, 54);
+  const brandX = hasLogo ? margin + 66 : margin;
+
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(20);
-  doc.text(params.business?.name || "IBKHABUDGET", margin, 42);
+  doc.text(params.business?.name || "IBKHABUDGET", brandX, 42);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10);
   doc.setTextColor(209, 250, 229);
-  if (params.business?.category) doc.text(params.business.category, margin, 58);
+  if (params.business?.category) doc.text(params.business.category, brandX, 58);
   const contact = [params.business?.phone, params.business?.email].filter(Boolean).join(" • ");
-  if (contact) doc.text(contact, margin, 74);
-  if (params.business?.address) doc.text(params.business.address.slice(0, 75), margin, 90);
+  if (contact) doc.text(contact, brandX, 74);
+  if (params.business?.address) doc.text(params.business.address.slice(0, 75), brandX, 90);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");

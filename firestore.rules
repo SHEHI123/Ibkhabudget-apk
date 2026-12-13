@@ -46,6 +46,16 @@ service cloud.firestore {
       return v is int || v is float;
     }
 
+    function isValidImageUri(v) {
+      return v is string &&
+        v.size() <= 160000 &&
+        (
+          v == '' ||
+          v.matches('^https?://.*') ||
+          v.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isBusinessOwnerAfter(businessId) {
       return isValidId(businessId) &&
         existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
@@ -104,7 +114,7 @@ service cloud.firestore {
         d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 120 &&
         d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
         d.phone is string && d.phone.size() <= 40 &&
-        (!('avatarUri' in d) || (d.avatarUri is string && d.avatarUri.size() <= 500)) &&
+        (!('avatarUri' in d) || isValidImageUri(d.avatarUri)) &&
         (!('lastLoginAt' in d) || isValidTs(d.lastLoginAt)) &&
         (!('lastSeenAt' in d) || isValidTs(d.lastSeenAt)) &&
         d.emailVerified is bool &&
@@ -117,7 +127,7 @@ service cloud.firestore {
       return d.ownerUserId is string && isValidId(d.ownerUserId) &&
         d.name is string && d.name.size() >= 1 && d.name.size() <= 120 &&
         d.category is string && d.category.size() >= 1 && d.category.size() <= 80 &&
-        (!('logoUri' in d) || (d.logoUri is string && d.logoUri.size() <= 1000)) &&
+        (!('logoUri' in d) || isValidImageUri(d.logoUri)) &&
         d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 120 &&
         d.phone is string && d.phone.size() <= 40 &&
         d.email is string && d.email.size() <= 200 &&
@@ -197,7 +207,7 @@ service cloud.firestore {
         d.name is string && d.name.size() >= 1 && d.name.size() <= 160 &&
         d.sku is string && d.sku.size() <= 80 &&
         d.barcode is string && d.barcode.size() <= 120 &&
-        (!('imageUri' in d) || (d.imageUri is string && d.imageUri.size() <= 1000)) &&
+        (!('imageUri' in d) || isValidImageUri(d.imageUri)) &&
         isNonNegInt(d.purchasePriceMinor) &&
         isNonNegInt(d.sellingPriceMinor) &&
         isNonNegInt(d.wholesalePriceMinor) &&
@@ -352,7 +362,7 @@ service cloud.firestore {
         d.description is string && d.description.size() <= 500 &&
         d.paymentMethod is string && d.paymentMethod.size() >= 1 && d.paymentMethod.size() <= 40 &&
         isNonNegInt(d.transactionDate) &&
-        (!('receiptImageUri' in d) || (d.receiptImageUri is string && d.receiptImageUri.size() <= 1000)) &&
+        (!('receiptImageUri' in d) || isValidImageUri(d.receiptImageUri)) &&
         d.recordedBy is string && d.recordedBy.size() <= 120 &&
         d.editHistoryJson is string && d.editHistoryJson.size() <= 4000 &&
         isValidTs(d.createdAt) && isValidTs(d.updatedAt);

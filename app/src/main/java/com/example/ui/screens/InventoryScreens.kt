@@ -390,8 +390,12 @@ fun AddEditProductScreen(
         if (uri != null) {
             scope.launch {
                 val persisted = MediaStorageHelper.persistImage(context, uri, "products")
-                imageUriPath = persisted ?: uri.toString()
-                imageCleared = false
+                if (persisted != null) {
+                    imageUriPath = persisted
+                    imageCleared = false
+                } else {
+                    error = "Could not compress selected image. Please choose another photo."
+                }
             }
         }
     }
@@ -426,7 +430,7 @@ fun AddEditProductScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Product Photo", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (!imageUriPath.isNullOrBlank()) "Photo saved locally for catalog & POS" else "Tap thumbnail to choose an image",
+                        if (!imageUriPath.isNullOrBlank()) "Photo synced to Firebase for catalog & POS" else "Tap thumbnail to choose an image",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

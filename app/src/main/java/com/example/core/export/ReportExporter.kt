@@ -678,21 +678,49 @@ object ReportExporter {
         context.startActivity(Intent.createChooser(intent, title))
     }
 
+    fun normalizeWhatsAppDigits(phone: String?): String {
+        val trimmed = phone?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val digits = trimmed.filter { it.isDigit() }
+        return when {
+            digits.length == 11 && digits.startsWith("0") -> "234${digits.drop(1)}"
+            else -> digits
+        }
+    }
+
+    fun launchCallDialer(context: Context, phone: String): Boolean {
+        val clean = phone.filter { it.isDigit() || it == '+' }
+        if (clean.isBlank()) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_DIAL, "tel:$clean".toUri())
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun launchSmsApp(context: Context, phone: String, message: String): Boolean {
+        val clean = phone.filter { it.isDigit() || it == '+' }
+        if (clean.isBlank()) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_SENDTO, "smsto:$clean".toUri()).apply {
+                putExtra("sms_body", message)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun shareTextOnWhatsAppOrChooser(context: Context, message: String, phone: String? = null) {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, message)
         }
-        if (!phone.isNullOrBlank()) {
-            val digits = phone.filter { it.isDigit() }
-            if (digits.isNotEmpty()) {
-                val waIntent = Intent(Intent.ACTION_VIEW).apply {
-                    data = "https://wa.me/$digits?text=${Uri.encode(message)}".toUri()
-                }
-                if (waIntent.resolveActivity(context.packageManager) != null) {
-                    context.startActivity(waIntent)
-                    return
-                }
+        val waDigits = normalizeWhatsAppDigits(phone)
+        if (waDigits.isNotEmpty()) {
+            val waUri = "https://wa.me/$waDigits?text=${Uri.encode(message)}".toUri()
+            val waIntent = Intent(Intent.ACTION_VIEW, waUri)
+            if (runCatching { context.startActivity(waIntent) }.isSuccess) {
+                return
             }
         }
         context.startActivity(Intent.createChooser(sendIntent, "Share via"))

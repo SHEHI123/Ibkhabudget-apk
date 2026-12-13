@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Building2, Plus, Save, ShieldAlert } from "lucide-react";
 import { BusinessAvatar, StatusPill } from "@/components/BrandMark";
+import { ImageUploadField } from "@/components/ImageUploadField";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateTime } from "@/lib/finance";
@@ -45,6 +46,28 @@ export default function BusinessSettingsPage() {
     businessSettings?.enableWholesalePricing ?? true
   );
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!activeBusiness) return;
+    setName(activeBusiness.name ?? "");
+    setCategory(activeBusiness.category ?? "General");
+    setPhone(activeBusiness.phone ?? "");
+    setEmail(activeBusiness.email ?? "");
+    setAddress(activeBusiness.address ?? "");
+    setCountry(activeBusiness.country ?? "Nigeria");
+    setCurrencyCode(activeBusiness.currencyCode ?? "NGN");
+    setLogoUri(activeBusiness.logoUri ?? "");
+    setTaxEnabled(activeBusiness.taxEnabled ?? false);
+    setTaxRate(String(activeBusiness.taxRatePercent ?? 7.5));
+  }, [activeBusiness]);
+
+  useEffect(() => {
+    if (!businessSettings) return;
+    setReceiptFooter(businessSettings.receiptFooter ?? "Thank you for your patronage!");
+    setLowStockAlert(businessSettings.lowStockAlertEnabled ?? true);
+    setAllowNegativeStock(businessSettings.allowNegativeStock ?? false);
+    setEnableWholesale(businessSettings.enableWholesalePricing ?? true);
+  }, [businessSettings]);
 
   // New Branch form
   const [branchName, setBranchName] = useState("");
@@ -214,15 +237,14 @@ export default function BusinessSettingsPage() {
               </select>
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">
-                Business Logo URL (HTTPS, max 1000 chars)
-              </label>
-              <input
-                type="url"
+              <ImageUploadField
+                label="Business Logo"
                 value={logoUri}
-                onChange={(e) => setLogoUri(e.target.value)}
-                placeholder="https://..."
-                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                onChange={setLogoUri}
+                previewName={name || activeBusiness?.name || "IB"}
+                variant="business"
+                helperText="Logo syncs via Firebase to headers, digital receipts, PDFs, and your Android app."
+                onError={(msg) => notify(msg, "error")}
               />
             </div>
             <div className="sm:col-span-2">

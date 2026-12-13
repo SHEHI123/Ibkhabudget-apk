@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Package, X } from "lucide-react";
 import { useWorkspace } from "@/context/WorkspaceContext";
 
@@ -28,6 +28,9 @@ export function BusinessAvatar({
   sizeClass?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [logoUri]);
   const validSrc =
     logoUri &&
     (logoUri.startsWith("http://") ||
@@ -72,6 +75,9 @@ export function ProductThumb({
   sizeClass?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUri]);
   const validSrc =
     imageUri &&
     (imageUri.startsWith("http://") ||

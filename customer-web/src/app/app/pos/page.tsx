@@ -2,9 +2,12 @@
 
 import React, { useMemo, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Loader2,
   Minus,
+  Package,
   Plus,
   Printer,
   QrCode,
@@ -55,6 +58,7 @@ export default function PosPage() {
 
   const [search, setSearch] = useState("");
   const [selectedCat, setSelectedCat] = useState("ALL");
+  const [mobileTab, setMobileTab] = useState<"CATALOG" | "CART">("CATALOG");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [discountInput, setDiscountInput] = useState("");
   const [customerId, setCustomerId] = useState<string>("");
@@ -143,6 +147,17 @@ export default function PosPage() {
     (sum, l) => sum + computeLineTotalMinor(l.unitPriceMinor, l.quantity),
     0
   );
+  const totalCartUnits = useMemo(
+    () => cart.reduce((sum, l) => sum + l.quantity, 0),
+    [cart]
+  );
+  const cartQtyByProduct = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of cart) {
+      map.set(line.product.id, line.quantity);
+    }
+    return map;
+  }, [cart]);
   const discountMinor = Math.min(subtotalMinor, parseMajorToMinor(discountInput));
   const taxableMinor = Math.max(0, subtotalMinor - discountMinor);
   const taxRate = activeBusiness?.taxEnabled ? activeBusiness.taxRatePercent : 0;
@@ -204,6 +219,7 @@ export default function PosPage() {
 
       setCompletedReceipt({ sale, items: receiptItems });
       setCart([]);
+      setMobileTab("CATALOG");
       setDiscountInput("");
       setAmountPaidInput("");
       setNotes("");
@@ -227,43 +243,84 @@ export default function PosPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold">Point of Sale (POS)</h1>
+    <div className="space-y-3 sm:space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="font-display text-xl font-bold sm:text-2xl">Point of Sale (POS)</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            Scan barcodes or tap products to ring up a sale and generate branded receipts
+            Tap products to ring up a sale and print or share receipts
           </p>
         </div>
       </div>
 
+      {/* Mobile Catalog / Cart Switcher */}
+      <div className="sticky top-[54px] z-20 grid grid-cols-2 gap-1.5 rounded-2xl border border-brand-border bg-white p-1.5 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab("CATALOG")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+            mobileTab === "CATALOG"
+              ? "bg-brand-deep text-white dark:bg-brand-emerald"
+              : "text-brand-muted hover:bg-brand-surfaceTint dark:text-brand-darkMuted"
+          }`}
+        >
+          <Package className="h-3.5 w-3.5" />
+          Catalog ({filteredProducts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab("CART")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+            mobileTab === "CART"
+              ? "bg-brand-emerald text-white"
+              : "text-brand-muted hover:bg-brand-surfaceTint dark:text-brand-darkMuted"
+          }`}
+        >
+          <ShoppingCart className="h-3.5 w-3.5" />
+          Cart ({totalCartUnits})
+          {totalMinor > 0 && (
+            <span className="ml-0.5 font-mono text-[11px]">
+              · {formatMoney(totalMinor, currency)}
+            </span>
+          )}
+        </button>
+      </div>
+
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Catalog Side */}
-        <div className="space-y-4 lg:col-span-7">
-          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-brand-border bg-white p-3 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-            <div className="relative flex-1">
+        <div
+          className={`min-w-0 space-y-3.5 lg:col-span-7 ${
+            mobileTab === "CART" ? "hidden lg:block" : "block"
+          } ${cart.length > 0 ? "pb-20 lg:pb-0" : ""}`}
+        >
+          <div className="flex items-center gap-2 rounded-2xl border border-brand-border bg-white p-2.5 dark:border-brand-darkBorder dark:bg-brand-darkSurface sm:p-3">
+            <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-brand-muted" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleBarcodeEnter}
-                placeholder="Search name, SKU, or scan barcode and press Enter..."
+                placeholder="Search name, SKU, or scan barcode..."
                 className="w-full rounded-xl bg-brand-bg py-2 pl-9 pr-3 text-sm outline-none dark:bg-brand-darkBg"
               />
             </div>
-            <span className="inline-flex items-center gap-1 rounded-xl bg-brand-surfaceTint px-3 py-2 text-xs font-semibold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight">
-              <QrCode className="h-3.5 w-3.5" /> Scanner Ready
+            <span
+              title="Barcode Scanner Ready"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-brand-surfaceTint px-2.5 py-2 text-xs font-semibold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight sm:px-3"
+            >
+              <QrCode className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Scanner Ready</span>
             </span>
           </div>
 
-          <div className="flex gap-2 overflow-x-auto pb-1">
+          <div className="flex max-w-full gap-1.5 overflow-x-auto pb-1">
             {catNames.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setSelectedCat(cat)}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                   selectedCat === cat
                     ? "bg-brand-deep text-white dark:bg-brand-emerald"
                     : "border border-brand-border bg-white text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkMuted"
@@ -274,26 +331,51 @@ export default function PosPage() {
             ))}
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {filteredProducts.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => addToCart(p)}
-                className="flex items-center gap-3 rounded-2xl border border-brand-border bg-white p-3.5 text-left shadow-sm transition hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkSurface"
-              >
-                <ProductThumb imageUri={p.imageUri} name={p.name} sizeClass="h-12 w-12" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-display text-sm font-bold">{p.name}</p>
-                  <p className="font-mono text-sm font-bold text-brand-emerald tabular-nums">
-                    {formatMoney(p.sellingPriceMinor, currency)}
-                  </p>
-                  <p className="text-[11px] text-brand-muted dark:text-brand-darkMuted">
-                    Stock: {p.quantity} {p.unit}
-                  </p>
-                </div>
-              </button>
-            ))}
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
+            {filteredProducts.map((p) => {
+              const inCartQty = cartQtyByProduct.get(p.id) ?? 0;
+              const outOfStock = !allowNegative && p.quantity <= 0;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => addToCart(p)}
+                  className={`relative flex flex-col gap-2 rounded-2xl border p-3 text-left shadow-sm transition sm:flex-row sm:items-center sm:gap-3 sm:p-3.5 ${
+                    inCartQty > 0
+                      ? "border-brand-emerald bg-emerald-50/50 dark:border-brand-emerald dark:bg-emerald-950/20"
+                      : "border-brand-border bg-white hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+                  } ${outOfStock ? "opacity-60" : ""}`}
+                >
+                  {inCartQty > 0 && (
+                    <span className="absolute right-2 top-2 rounded-full bg-brand-emerald px-2 py-0.5 font-mono text-[10px] font-bold text-white shadow-sm">
+                      {inCartQty}×
+                    </span>
+                  )}
+                  <ProductThumb
+                    imageUri={p.imageUri}
+                    name={p.name}
+                    sizeClass="h-12 w-12 sm:h-12 sm:w-12"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 pr-6 font-display text-xs font-bold leading-snug sm:pr-0 sm:text-sm">
+                      {p.name}
+                    </p>
+                    <p className="mt-0.5 font-mono text-xs font-bold text-brand-emerald tabular-nums sm:text-sm">
+                      {formatMoney(p.sellingPriceMinor, currency)}
+                    </p>
+                    <p
+                      className={`text-[10px] sm:text-[11px] ${
+                        outOfStock
+                          ? "font-semibold text-red-600"
+                          : "text-brand-muted dark:text-brand-darkMuted"
+                      }`}
+                    >
+                      {outOfStock ? "Out of stock" : `Stock: ${p.quantity} ${p.unit}`}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
             {filteredProducts.length === 0 && (
               <div className="col-span-full rounded-2xl border border-dashed border-brand-border p-8 text-center text-sm text-brand-muted dark:border-brand-darkBorder">
                 No matching products found. Add products in Inventory to sell.
@@ -303,12 +385,26 @@ export default function PosPage() {
         </div>
 
         {/* Cart & Checkout Side */}
-        <div className="lg:col-span-5">
-          <div className="sticky top-20 rounded-2xl border border-brand-border bg-white p-5 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+        <div
+          className={`min-w-0 lg:col-span-5 ${
+            mobileTab === "CATALOG" ? "hidden lg:block" : "block"
+          }`}
+        >
+          <div className="rounded-2xl border border-brand-border bg-white p-4 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface sm:p-5 lg:sticky lg:top-20">
             <div className="flex items-center justify-between border-b border-brand-border pb-3 dark:border-brand-darkBorder">
-              <h2 className="flex items-center gap-2 font-display text-base font-bold">
-                <ShoppingCart className="h-4 w-4 text-brand-emerald" /> Current Cart ({cart.length})
-              </h2>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileTab("CATALOG")}
+                  className="rounded-lg border border-brand-border p-1.5 text-brand-muted hover:bg-brand-surfaceTint dark:border-brand-darkBorder lg:hidden"
+                  aria-label="Back to catalog"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <h2 className="flex items-center gap-2 font-display text-base font-bold">
+                  <ShoppingCart className="h-4 w-4 text-brand-emerald" /> Current Cart ({totalCartUnits})
+                </h2>
+              </div>
               {cart.length > 0 && (
                 <button
                   type="button"
@@ -320,11 +416,18 @@ export default function PosPage() {
               )}
             </div>
 
-            <div className="mt-3 max-h-64 space-y-2.5 overflow-y-auto pr-1">
+            <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-1 lg:max-h-64">
               {cart.length === 0 ? (
-                <p className="py-6 text-center text-xs text-brand-muted dark:text-brand-darkMuted">
-                  Tap a product on the left to start an order.
-                </p>
+                <div className="py-6 text-center text-xs text-brand-muted dark:text-brand-darkMuted">
+                  <p>Tap a product in the catalog to start an order.</p>
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab("CATALOG")}
+                    className="mt-3 inline-flex items-center gap-1 rounded-xl bg-brand-deep px-3 py-1.5 text-xs font-bold text-white lg:hidden"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" /> Browse Products
+                  </button>
+                </div>
               ) : (
                 cart.map((line) => (
                   <div
@@ -528,6 +631,27 @@ export default function PosPage() {
           </div>
         </div>
       </div>
+
+      {/* Sticky Mobile Checkout Summary Bar */}
+      {mobileTab === "CATALOG" && cart.length > 0 && !completedReceipt && (
+        <div className="no-print fixed bottom-[58px] left-3 right-3 z-20 flex items-center justify-between gap-3 rounded-2xl border border-brand-emerald/40 bg-brand-deep px-4 py-3 text-white shadow-xl lg:hidden">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-emerald-200">
+              {totalCartUnits} item{totalCartUnits === 1 ? "" : "s"} in cart
+            </p>
+            <p className="font-mono text-base font-bold tabular-nums">
+              {formatMoney(totalMinor, currency)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileTab("CART")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-brand-emerald px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-500"
+          >
+            View Cart & Pay <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Branded Digital Receipt Modal */}
       {completedReceipt && (

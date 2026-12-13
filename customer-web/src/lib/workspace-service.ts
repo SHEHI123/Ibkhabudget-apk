@@ -35,7 +35,15 @@ import {
 function cleanOptUri(uri?: string | null): string | undefined {
   const trimmed = uri?.trim();
   if (!trimmed) return undefined;
-  return trimmed.slice(0, 1000);
+  if (trimmed.length > 160_000) {
+    throw new Error("Selected image is too large to save. Please choose a smaller photo.");
+  }
+  const isHttp = trimmed.startsWith("https://") || trimmed.startsWith("http://");
+  const isDataImg = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+  if (!isHttp && !isDataImg) {
+    throw new Error("Image must be an uploaded photo or valid http(s) URL.");
+  }
+  return trimmed;
 }
 
 export async function upsertUserAndEnsureFreeSubscription(
@@ -191,8 +199,8 @@ export async function updateUserProfileRecord(
     phone: params.phone.trim().slice(0, 40),
     updatedAt: serverTimestamp()
   };
-  if (params.avatarUri?.trim()) {
-    payload.avatarUri = params.avatarUri.trim().slice(0, 500);
+  if (params.avatarUri !== undefined) {
+    payload.avatarUri = cleanOptUri(params.avatarUri) ?? "";
   }
   await updateDoc(doc(db, "users", uid), payload);
 }

@@ -51,6 +51,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -525,7 +526,7 @@ fun IbkhaProductImage(
     size: Dp = 54.dp,
     cornerRadius: Dp = 12.dp
 ) {
-    val model = MediaStorageHelper.resolveCoilModel(imageUri)
+    val model = remember(imageUri) { MediaStorageHelper.resolveCoilModel(imageUri) }
     Box(
         modifier = modifier
             .size(size)
@@ -574,7 +575,7 @@ fun IbkhaLogoAvatar(
     containerColor: Color = DeepGreen,
     contentColor: Color = Color.White
 ) {
-    val model = MediaStorageHelper.resolveCoilModel(logoUri)
+    val model = remember(logoUri) { MediaStorageHelper.resolveCoilModel(logoUri) }
     val initials = businessName.trim()
         .split(Regex("\\s+"))
         .filter { it.isNotBlank() }
