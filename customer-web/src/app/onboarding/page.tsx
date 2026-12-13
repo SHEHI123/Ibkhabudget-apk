@@ -2,8 +2,16 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, CheckCircle2, Loader2, LogOut, Plus } from "lucide-react";
-import { BrandLogoMark, BusinessAvatar } from "@/components/BrandMark";
+import {
+  Building2,
+  CheckCircle2,
+  Loader2,
+  LogOut,
+  Plus,
+  RefreshCw,
+  ShieldCheck
+} from "lucide-react";
+import { BrandLogoMark, BusinessAvatar, StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { registerBusinessWithDefaults } from "@/lib/workspace-service";
@@ -18,9 +26,11 @@ export default function OnboardingPage() {
     firebaseUser,
     userProfile,
     businesses,
+    staffGrants,
     subscriptionPlans,
     activeSubscription,
     setActiveBusinessId,
+    refreshStaffClaims,
     notify,
     logout
   } = useWorkspace();
@@ -36,6 +46,7 @@ export default function OnboardingPage() {
   const [taxRatePercent, setTaxRatePercent] = useState("7.5");
   const [logoUri, setLogoUri] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checkingInvites, setCheckingInvites] = useState(false);
 
   useEffect(() => {
     if (!authLoading && !firebaseUser) {
@@ -50,6 +61,28 @@ export default function OnboardingPage() {
   const currentPlanCode = activeSubscription?.planCode ?? "FREE";
   const planObj = subscriptionPlans.find((p) => p.code === currentPlanCode);
   const maxBusinesses = planObj?.maxBusinesses ?? 1;
+  const ownedCount = firebaseUser
+    ? businesses.filter((b) => b.ownerUserId === firebaseUser.uid).length
+    : 0;
+
+  async function handleCheckInvites() {
+    setCheckingInvites(true);
+    try {
+      const claimed = await refreshStaffClaims();
+      if (claimed > 0) {
+        notify(`Joined ${claimed} team workspace(s)! Select your business below.`, "success");
+      } else {
+        notify(
+          "No pending staff invites matched your verified email. Ask your business owner to add your exact email under Staff & Roles.",
+          "info"
+        );
+      }
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setCheckingInvites(false);
+    }
+  }
 
   async function handleCreateBusiness(e: React.FormEvent) {
     e.preventDefault();
@@ -71,7 +104,7 @@ export default function OnboardingPage() {
         taxRatePercent: Number(taxRatePercent) || 0,
         logoUri,
         maxBusinessesAllowed: maxBusinesses,
-        currentBusinessCount: businesses.length
+        currentBusinessCount: ownedCount
       });
       setActiveBusinessId(businessId);
       notify("Business registered and synced to Firebase!", "success");
@@ -86,7 +119,7 @@ export default function OnboardingPage() {
   return (
     <div className="min-h-screen bg-brand-bg px-4 py-10 dark:bg-brand-darkBg">
       <div className="mx-auto max-w-3xl">
-        <div className="mb-6 flex items-center justify-between">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <BrandLogoMark size={40} />
             <div>
@@ -96,42 +129,77 @@ export default function OnboardingPage() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => logout()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3.5 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
-          >
-            <LogOut className="h-3.5 w-3.5" /> Sign Out
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingInvites}
+              onClick={() => void handleCheckInvites()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-brand-emerald/40 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-brand-deep hover:bg-emerald-100 disabled:opacity-60 dark:bg-emerald-950/30 dark:text-emerald-200"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingInvites ? "animate-spin" : ""}`} />
+              Check Staff Invites
+            </button>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3.5 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign Out
+            </button>
+          </div>
         </div>
 
         {businesses.length > 0 && (
           <div className="mb-8 rounded-2xl border border-brand-border bg-white p-6 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
             <h2 className="font-display text-lg font-bold">Select Existing Business</h2>
             <p className="mt-1 text-xs text-brand-muted dark:text-brand-darkMuted">
-              Synced from your IBKHABUDGET cloud account
+              Synced from your IBKHABUDGET cloud account (owned shops & team memberships)
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              {businesses.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveBusinessId(b.id);
-                    router.push("/app");
-                  }}
-                  className="flex items-center gap-3 rounded-xl border border-brand-border bg-brand-bg p-3.5 text-left hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                >
-                  <BusinessAvatar logoUri={b.logoUri} name={b.name} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-display text-sm font-bold">{b.name}</p>
-                    <p className="truncate text-xs text-brand-muted dark:text-brand-darkMuted">
-                      {b.category} • {b.currencyCode}
-                    </p>
-                  </div>
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-emerald" />
-                </button>
-              ))}
+              {businesses.map((b) => {
+                const isOwner = firebaseUser?.uid === b.ownerUserId;
+                const grant = staffGrants.find((g) => g.businessId === b.id);
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveBusinessId(b.id);
+                      router.push("/app");
+                    }}
+                    className="flex items-center gap-3 rounded-xl border border-brand-border bg-brand-bg p-3.5 text-left hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  >
+                    <BusinessAvatar logoUri={b.logoUri} name={b.name} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-display text-sm font-bold">{b.name}</p>
+                      <p className="truncate text-xs text-brand-muted dark:text-brand-darkMuted">
+                        {b.category} • {b.currencyCode}
+                      </p>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <StatusPill
+                          label={isOwner ? "OWNER" : grant?.roleCode ?? "STAFF"}
+                          tone={isOwner ? "success" : "neutral"}
+                        />
+                      </div>
+                    </div>
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-emerald" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {businesses.length === 0 && (
+          <div className="mb-6 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-emerald" />
+            <div>
+              <p className="font-bold">Joining as a Staff Member?</p>
+              <p className="mt-0.5">
+                If your business owner invited <strong>{firebaseUser?.email}</strong>, make sure
+                your email is verified (Google Sign-In auto-verifies) and tap{" "}
+                <strong>Check Staff Invites</strong> above — no need to register a new shop.
+              </p>
             </div>
           </div>
         )}

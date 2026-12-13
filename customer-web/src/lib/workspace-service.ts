@@ -109,6 +109,72 @@ export async function upsertUserAndEnsureFreeSubscription(
   return { suspended };
 }
 
+export async function claimStaffInvitesForUser(
+  db: Firestore,
+  firebaseUser: User
+): Promise<number> {
+  const emailLower = (firebaseUser.email ?? "").trim().toLowerCase();
+  if (!emailLower || !firebaseUser.emailVerified) return 0;
+
+  const snap = await getDocs(
+    query(collection(db, "business_members"), where("staffEmail", "==", emailLower))
+  );
+
+  let claimedCount = 0;
+  for (const inviteDoc of snap.docs) {
+    const d = inviteDoc.data();
+    const businessId = String(d.businessId ?? "");
+    const ownerUserId = String(d.ownerUserId ?? "");
+    const active = Boolean(d.active);
+    if (!businessId || !ownerUserId || !active) continue;
+
+    const grantId = `${businessId}_${firebaseUser.uid}`;
+    const grantRef = doc(db, "staff_access", grantId);
+    const existingGrant = await getDoc(grantRef);
+
+    const roleCode = String(d.roleCode ?? "CASHIER");
+    const staffName = String(
+      d.staffName || firebaseUser.displayName || emailLower.split("@")[0] || "Staff"
+    ).slice(0, 120);
+    const branchId = typeof d.branchId === "string" ? d.branchId : "";
+
+    if (!existingGrant.exists()) {
+      await setDoc(grantRef, {
+        businessId,
+        ownerUserId,
+        staffUid: firebaseUser.uid,
+        staffEmail: emailLower,
+        staffName,
+        memberId: inviteDoc.id,
+        roleCode,
+        ...(branchId ? { branchId } : {}),
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      claimedCount += 1;
+    } else {
+      const g = existingGrant.data();
+      if (g.roleCode !== roleCode || g.active !== true || g.branchId !== branchId) {
+        await updateDoc(grantRef, {
+          roleCode,
+          ...(branchId ? { branchId } : {}),
+          active: true,
+          updatedAt: serverTimestamp()
+        });
+      }
+    }
+
+    if (d.userId !== firebaseUser.uid) {
+      await updateDoc(doc(db, "business_members", inviteDoc.id), {
+        userId: firebaseUser.uid,
+        updatedAt: serverTimestamp()
+      }).catch(() => {});
+    }
+  }
+  return claimedCount;
+}
+
 declare module "firebase/auth" {
   interface User {
     photoUrlSafe?: string;
@@ -884,6 +950,7 @@ export async function addStaffMemberRecord(
     staffEmail: string;
     staffPhone: string;
     roleCode: StaffRoleCode;
+    operatorPinHash?: string;
     planCode: string;
     activeStaffCount: number;
   }
@@ -894,9 +961,7 @@ export async function addStaffMemberRecord(
       ? 2
       : params.planCode === "STARTER"
         ? 5
-        : params.planCode === "PROFESSIONAL"
-          ? 20
-          : 1000;
+        : planLimit(params.planCode);
   if (params.activeStaffCount >= maxStaff) {
     throw new Error(
       `Staff limit (${maxStaff} active members) reached on ${params.planCode} plan. Upgrade to add more staff.`
@@ -906,25 +971,87 @@ export async function addStaffMemberRecord(
     ownerUserId: params.ownerUserId,
     businessId: params.businessId,
     staffName: params.staffName.trim().slice(0, 120),
-    staffEmail: params.staffEmail.trim().slice(0, 200),
+    staffEmail: params.staffEmail.trim().toLowerCase().slice(0, 200),
     staffPhone: params.staffPhone.trim().slice(0, 40),
     roleCode: params.roleCode,
     branchId: params.branchId,
+    ...(params.operatorPinHash ? { operatorPinHash: params.operatorPinHash.slice(0, 128) } : {}),
     active: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
 }
 
+function planLimit(planCode: string): number {
+  return planCode === "PROFESSIONAL" ? 20 : 1000;
+}
+
+export async function updateStaffMemberRecord(
+  db: Firestore,
+  member: { id: string; businessId: string; userId?: string | null },
+  updates: {
+    staffName: string;
+    staffEmail: string;
+    staffPhone: string;
+    roleCode: StaffRoleCode;
+    branchId: string;
+    operatorPinHash?: string;
+    clearPin?: boolean;
+  }
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    staffName: updates.staffName.trim().slice(0, 120),
+    staffEmail: updates.staffEmail.trim().toLowerCase().slice(0, 200),
+    staffPhone: updates.staffPhone.trim().slice(0, 40),
+    roleCode: updates.roleCode,
+    branchId: updates.branchId,
+    updatedAt: serverTimestamp()
+  };
+  if (updates.clearPin) {
+    payload.operatorPinHash = "";
+  } else if (updates.operatorPinHash) {
+    payload.operatorPinHash = updates.operatorPinHash.slice(0, 128);
+  }
+  await updateDoc(doc(db, "business_members", member.id), payload);
+
+  if (member.userId) {
+    const grantRef = doc(db, "staff_access", `${member.businessId}_${member.userId}`);
+    await updateDoc(grantRef, {
+      staffName: updates.staffName.trim().slice(0, 120),
+      roleCode: updates.roleCode,
+      branchId: updates.branchId,
+      updatedAt: serverTimestamp()
+    }).catch(() => {});
+  }
+}
+
 export async function toggleStaffActiveRecord(
   db: Firestore,
-  memberId: string,
+  member: { id: string; businessId: string; userId?: string | null },
   active: boolean
 ): Promise<void> {
-  await updateDoc(doc(db, "business_members", memberId), {
+  await updateDoc(doc(db, "business_members", member.id), {
     active,
     updatedAt: serverTimestamp()
   });
+  if (member.userId) {
+    const grantRef = doc(db, "staff_access", `${member.businessId}_${member.userId}`);
+    await updateDoc(grantRef, {
+      active,
+      updatedAt: serverTimestamp()
+    }).catch(() => {});
+  }
+}
+
+export async function deleteStaffMemberRecord(
+  db: Firestore,
+  member: { id: string; businessId: string; userId?: string | null }
+): Promise<void> {
+  await deleteDoc(doc(db, "business_members", member.id));
+  if (member.userId) {
+    const grantRef = doc(db, "staff_access", `${member.businessId}_${member.userId}`);
+    await deleteDoc(grantRef).catch(() => {});
+  }
 }
 
 export async function markNotificationReadRecord(
@@ -970,8 +1097,13 @@ export async function initiateSubscriptionPaymentRecord(
     planCode: string;
     billingCycle: BillingCycle;
     amountMinor: number;
-    provider: "PAYSTACK" | "FLUTTERWAVE";
+    provider: "PAYVESSEL" | "MANUAL";
     reference: string;
+    trackingReference?: string;
+    virtualAccountNumber?: string;
+    virtualBankName?: string;
+    virtualAccountName?: string;
+    accountExpiresAt?: string;
   }
 ): Promise<void> {
   await setDoc(doc(db, "subscription_payments", newUuid()), {
@@ -982,6 +1114,11 @@ export async function initiateSubscriptionPaymentRecord(
     amountMinor: Math.max(0, Math.round(params.amountMinor)),
     provider: params.provider,
     reference: params.reference.slice(0, 120),
+    ...(params.trackingReference ? { trackingReference: params.trackingReference.slice(0, 140) } : {}),
+    ...(params.virtualAccountNumber ? { virtualAccountNumber: params.virtualAccountNumber.slice(0, 40) } : {}),
+    ...(params.virtualBankName ? { virtualBankName: params.virtualBankName.slice(0, 120) } : {}),
+    ...(params.virtualAccountName ? { virtualAccountName: params.virtualAccountName.slice(0, 140) } : {}),
+    ...(params.accountExpiresAt ? { accountExpiresAt: params.accountExpiresAt.slice(0, 60) } : {}),
     verificationStatus: "PENDING_WEBHOOK",
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()

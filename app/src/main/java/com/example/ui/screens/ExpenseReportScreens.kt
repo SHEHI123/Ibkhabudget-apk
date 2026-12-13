@@ -80,6 +80,8 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
 import com.example.core.media.MediaStorageHelper
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
 import com.example.ui.components.IbkhaTopBar
@@ -105,6 +107,8 @@ fun ExpenseListScreen(
     val context = LocalContext.current
     val expenses by viewModel.expenses.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val canAddExpense = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.EXPENSES)
     val currency = biz?.currencyCode ?: "NGN"
     val fmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
     var selectedCategory by remember { mutableStateOf("ALL") }
@@ -183,8 +187,10 @@ fun ExpenseListScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onNavigate(AppRoute.AddExpense) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
-                Icon(Icons.Default.Add, contentDescription = "Add Expense")
+            if (canAddExpense) {
+                FloatingActionButton(onClick = { onNavigate(AppRoute.AddExpense) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Expense")
+                }
             }
         }
     ) { innerPadding ->
@@ -207,8 +213,8 @@ fun ExpenseListScreen(
                     icon = Icons.Default.Receipt,
                     title = "No Expenses Recorded",
                     description = "Track rent, fuel, electricity, salaries, and transport with receipt images.",
-                    actionLabel = "Add Expense",
-                    onAction = { onNavigate(AppRoute.AddExpense) }
+                    actionLabel = if (canAddExpense) "Add Expense" else null,
+                    onAction = if (canAddExpense) { { onNavigate(AppRoute.AddExpense) } } else null
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 84.dp)) {
@@ -239,7 +245,7 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
     val context = LocalContext.current
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val expCats by viewModel.expenseCategories.collectAsStateWithLifecycle()
 
     val categories = expCats.map { it.name }.ifEmpty {
@@ -330,7 +336,7 @@ fun AddExpenseScreen(viewModel: MainViewModel, onSaved: () -> Unit, onBack: () -
                         paymentMethod = paymentMethod,
                         transactionDate = System.currentTimeMillis(),
                         receiptImageUri = receiptImagePath,
-                        recordedBy = user?.fullName ?: b.ownerName
+                        recordedBy = activeOperatorName
                     )
                     withContext(Dispatchers.Main) {
                         res.onSuccess { onSaved() }.onFailure { error = it.message }
@@ -389,6 +395,7 @@ fun ReportsHubScreen(
     val products by viewModel.products.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val summary = metrics.periodSummary
     val exportLimit = viewModel.monthlyExportLimitForPlan(activeSub?.planCode)
@@ -456,8 +463,10 @@ fun ReportsHubScreen(
                             Text("Free Plan Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             Text("$usedExports / $exportLimit PDF & Excel exports used this month", style = MaterialTheme.typography.bodySmall)
                         }
-                        TextButton(onClick = { onNavigate(AppRoute.Subscriptions) }) {
-                            Text("Upgrade")
+                        if (isBusinessOwner) {
+                            TextButton(onClick = { onNavigate(AppRoute.Subscriptions) }) {
+                                Text("Upgrade")
+                            }
                         }
                     }
                 }

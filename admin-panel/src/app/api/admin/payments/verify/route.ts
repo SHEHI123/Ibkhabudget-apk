@@ -1,5 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { confirmPayVesselTransaction, getPayVesselConfig } from "@/lib/payvessel";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 export async function POST(req: Request) {
@@ -27,6 +28,7 @@ export async function POST(req: Request) {
   const payment = paymentSnap.data() as Record<string, unknown>;
   const provider = String(payment.provider ?? "").toUpperCase();
   const reference = String(payment.reference ?? "");
+  const trackingReference = String(payment.trackingReference ?? "").trim();
   const userId = String(payment.userId ?? payment.user_id ?? "");
   const planCode = String(payment.planCode ?? payment.plan_code ?? "STARTER");
   const billingCycle = String(payment.billingCycle ?? payment.billing_cycle ?? "MONTHLY");
@@ -36,44 +38,35 @@ export async function POST(req: Request) {
   let verifiedAmountMinor = Number(payment.amountMinor ?? payment.amount_minor ?? 0);
   let gatewayMessage = "";
 
-  if (provider === "PAYSTACK") {
-    const secret = (process.env.PAYSTACK_SECRET_KEY ?? "").trim();
-    if (!secret) {
+  if (provider === "PAYVESSEL") {
+    const pv = await getPayVesselConfig(guard.db);
+    if (!pv.apiKey || !pv.apiSecret) {
       return NextResponse.json(
-        { error: "PAYSTACK_SECRET_KEY is not configured on the server." },
+        { error: "PayVessel API Key and Secret Key are not configured." },
         { status: 503 }
       );
     }
-    const res = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-      { headers: { Authorization: `Bearer ${secret}` } }
-    );
-    const json = await res.json();
-    verifiedOk = res.ok && json.data?.status === "success";
-    providerTxId = String(json.data?.id ?? reference);
-    if (json.data?.amount) verifiedAmountMinor = Number(json.data.amount);
-    gatewayMessage = String(json.message ?? json.data?.gateway_response ?? "");
-  } else if (provider === "FLUTTERWAVE") {
-    const secret = (process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim();
-    if (!secret) {
-      return NextResponse.json(
-        { error: "FLUTTERWAVE_SECRET_KEY is not configured on the server." },
-        { status: 503 }
-      );
+
+    const candidates = Array.from(new Set([reference, trackingReference].filter(Boolean)));
+    for (const candidate of candidates) {
+      const check = await confirmPayVesselTransaction(pv, candidate);
+      gatewayMessage = check.message;
+      if (check.paid) {
+        verifiedOk = true;
+        providerTxId = check.transactionId || candidate;
+        if (check.amountMinor > 0) verifiedAmountMinor = check.amountMinor;
+        break;
+      }
     }
-    const verifyEndpoint = providerTxId
-      ? `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(providerTxId)}/verify`
-      : `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`;
-    const res = await fetch(verifyEndpoint, {
-      headers: { Authorization: `Bearer ${secret}` }
-    });
-    const json = await res.json();
-    verifiedOk = res.ok && json.status === "success" && json.data?.status === "successful";
-    providerTxId = String(json.data?.id ?? providerTxId);
-    if (json.data?.amount) verifiedAmountMinor = Math.round(Number(json.data.amount) * 100);
-    gatewayMessage = String(json.message ?? "");
+  } else if (provider === "MANUAL") {
+    verifiedOk = true;
+    providerTxId = providerTxId || `MANUAL-${Date.now()}`;
+    gatewayMessage = "Verified by Super Admin";
   } else {
-    return NextResponse.json({ error: `Unsupported provider: ${provider}` }, { status: 400 });
+    return NextResponse.json(
+      { error: `Legacy provider ${provider} is no longer supported; use PAYVESSEL or MANUAL.` },
+      { status: 400 }
+    );
   }
 
   const nowIso = new Date().toISOString();
@@ -127,8 +120,8 @@ export async function POST(req: Request) {
 
   await guard.db.collection("system_logs").add({
     level: verifiedOk ? "INFO" : "WARN",
-    service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-    message: `Manual server verification for ${reference}: ${nextStatus} (${gatewayMessage})`,
+    service: "PAYVESSEL_WEBHOOK",
+    message: `Admin verification for ${reference}: ${nextStatus} (${gatewayMessage})`,
     metadata: { paymentId: paymentSnap.id, providerTxId },
     createdAt: FieldValue.serverTimestamp()
   });
@@ -145,7 +138,7 @@ export async function POST(req: Request) {
 
   if (!verifiedOk) {
     return NextResponse.json(
-      { error: `Gateway verification returned ${nextStatus}: ${gatewayMessage}` },
+      { error: `PayVessel verification returned ${nextStatus}: ${gatewayMessage}` },
       { status: 400 }
     );
   }

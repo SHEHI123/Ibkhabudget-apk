@@ -44,7 +44,10 @@ export default function InventoryPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     branches,
@@ -133,7 +136,7 @@ export default function InventoryPage() {
     });
   }, [products, showArchived, categoryFilter, search]);
 
-  const actorName = userProfile?.fullName || firebaseUser?.displayName || "Owner";
+  const actorName = activeOperatorName;
 
   function openNewProductModal() {
     setEditingProduct(null);
@@ -196,7 +199,7 @@ export default function InventoryPage() {
         notify("Product updated successfully.", "success");
       } else {
         await createProductRecord(db, {
-          ownerUserId: firebaseUser.uid,
+          ownerUserId: tenantOwnerId,
           businessId: activeBusiness.id,
           branchId: activeBranchId,
           name: prodName,
@@ -293,7 +296,7 @@ export default function InventoryPage() {
     setSavingCat(true);
     try {
       await createCategoryRecord(db, {
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         businessId: activeBusiness.id,
         name: catName,
         description: catDesc
@@ -306,6 +309,17 @@ export default function InventoryPage() {
     } finally {
       setSavingCat(false);
     }
+  }
+
+  if (!hasPermission("INVENTORY")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Inventory Management Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include inventory management access.
+        </p>
+      </div>
+    );
   }
 
   return (

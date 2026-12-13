@@ -18,12 +18,20 @@ export async function GET() {
       });
     }
 
-    await ensureCoreSeedData(conn.db);
-    const superAdmins = await conn.db
-      .collection("admin_users")
-      .where("roleCode", "==", "SUPER_ADMIN")
-      .limit(1)
-      .get();
+    const db = conn.db;
+    const [, superAdmins] = await Promise.race([
+      Promise.all([
+        ensureCoreSeedData(db),
+        db
+          .collection("admin_users")
+          .where("roleCode", "==", "SUPER_ADMIN")
+          .limit(1)
+          .get()
+      ]),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Firestore health check timed out after 8s")), 8000)
+      )
+    ]);
 
     return NextResponse.json({
       firebaseConfigured: true,

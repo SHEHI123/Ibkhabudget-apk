@@ -24,6 +24,8 @@ interface PaymentRecord {
   verification_status: string;
   refund_status: string;
   refund_reason: string;
+  virtual_account_number?: string;
+  virtual_bank_name?: string;
   created_at: string;
   user: { full_name: string; email: string } | null;
 }
@@ -113,7 +115,7 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Paystack / Flutterwave reference or plan..."
+            placeholder="Search PayVessel reference, account, or plan..."
             className="w-full rounded-xl border border-[#CBD8D1] py-2 pl-9 pr-3 text-sm"
           />
         </div>
@@ -123,8 +125,8 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
           className="rounded-xl border border-[#CBD8D1] bg-white px-3 py-2 text-sm"
         >
           <option value="ALL">All Providers</option>
-          <option value="PAYSTACK">Paystack</option>
-          <option value="FLUTTERWAVE">Flutterwave</option>
+          <option value="PAYVESSEL">PayVessel</option>
+          <option value="MANUAL">Manual</option>
         </select>
         <select
           value={status}
@@ -133,7 +135,7 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
         >
           <option value="ALL">All Verification States</option>
           <option value="VERIFIED">Verified</option>
-          <option value="PENDING_WEBHOOK">Pending Webhook</option>
+          <option value="PENDING_WEBHOOK">Pending Confirmation</option>
           <option value="FAILED">Failed</option>
         </select>
       </div>
@@ -143,7 +145,7 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
       ) : items.length === 0 ? (
         <EmptyState
           title="No Payment Records"
-          description="Paystack and Flutterwave subscription payments appear here once initiated."
+          description="PayVessel subscription payments appear here once initiated from the website or Android app."
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[#E2EAE5] bg-white shadow-sm">
@@ -163,7 +165,15 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
               <tbody className="divide-y divide-[#F0F4F1]">
                 {items.map((p) => (
                   <tr key={p.id}>
-                    <td className="px-4 py-3 font-mono text-xs font-semibold">{p.reference}</td>
+                    <td className="px-4 py-3 text-xs">
+                      <p className="font-mono font-semibold text-[#18231D]">{p.reference}</p>
+                      {p.virtual_account_number && (
+                        <p className="text-[11px] text-[#5A6B62]">
+                          {p.virtual_bank_name ? `${p.virtual_bank_name}: ` : ""}
+                          {p.virtual_account_number}
+                        </p>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-xs">
                       <p className="font-semibold text-[#18231D]">{p.user?.full_name ?? "Customer"}</p>
                       <p className="text-[#5A6B62]">{p.user?.email ?? p.user_id}</p>
@@ -171,7 +181,7 @@ export function PaymentsSection({ token, admin }: { token: string; admin: AdminP
                     <td className="px-4 py-3 text-xs font-medium">
                       {p.plan_code} ({p.billing_cycle})
                     </td>
-                    <td className="px-4 py-3">{p.provider}</td>
+                    <td className="px-4 py-3 font-medium">{p.provider}</td>
                     <td className="px-4 py-3 font-bold">{formatNairaMinor(p.amount_minor)}</td>
                     <td className="px-4 py-3 space-x-1.5">
                       <StatusBadge

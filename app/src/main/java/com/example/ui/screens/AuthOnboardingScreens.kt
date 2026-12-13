@@ -89,8 +89,11 @@ import com.example.core.media.MediaStorageHelper
 import com.example.data.local.entity.BusinessEntity
 import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.IbkhaTopBar
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.DeepGreen
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.OnEmeraldContainer
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
@@ -581,6 +584,33 @@ fun BusinessRegisterScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Joining an existing team?",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            "If your business owner invited ${defaultEmail.ifBlank { "your Google email" }} as staff, tap below to claim access without creating a separate shop.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.refreshStaffClaims() },
+                            modifier = Modifier.fillMaxWidth().testTag("check_team_invites_button")
+                        ) {
+                            Text("Check Team Invites")
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -785,6 +815,7 @@ fun BusinessRegisterScreen(
 fun BusinessSelectScreen(
     businesses: List<BusinessEntity>,
     activeBusinessId: String?,
+    currentUserId: String = "",
     onSelect: (String) -> Unit,
     onAddBusiness: () -> Unit,
     onBack: () -> Unit
@@ -801,6 +832,7 @@ fun BusinessSelectScreen(
         ) {
             items(businesses, key = { it.id }) { biz ->
                 val active = biz.id == activeBusinessId
+                val isTeamMember = currentUserId.isNotBlank() && biz.ownerUserId != currentUserId
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -824,6 +856,12 @@ fun BusinessSelectScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(biz.name, style = MaterialTheme.typography.titleMedium)
                             Text("${biz.category} • ${biz.currencyCode}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            StatusPill(
+                                text = if (isTeamMember) "Team Member" else "Owner",
+                                containerColor = if (isTeamMember) MaterialTheme.colorScheme.primaryContainer else EmeraldContainer,
+                                contentColor = if (isTeamMember) MaterialTheme.colorScheme.onPrimaryContainer else OnEmeraldContainer
+                            )
                         }
                         if (active) {
                             Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = MaterialTheme.colorScheme.secondary)

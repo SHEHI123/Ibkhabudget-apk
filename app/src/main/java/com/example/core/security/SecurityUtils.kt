@@ -67,6 +67,22 @@ object SecurityUtils {
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
     }
 
+    fun sha256Hex(input: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = digest.digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyOperatorPin(pin: String, storedHash: String?): Boolean {
+        if (storedHash.isNullOrBlank()) return false
+        val trimmed = storedHash.trim()
+        return if (trimmed.contains(":")) {
+            verifySecret(pin, trimmed)
+        } else {
+            sha256Hex(pin).equals(trimmed, ignoreCase = true)
+        }
+    }
+
     private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
     fun isValidEmail(email: String): Boolean {

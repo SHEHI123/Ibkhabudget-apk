@@ -25,7 +25,9 @@ export default function ReportsPage() {
     activeSubscription,
     monthlyExportCount,
     monthlyExportLimit,
-    consumeExportQuota
+    consumeExportQuota,
+    currentRoleCode,
+    hasPermission
   } = useWorkspace();
 
   const [period, setPeriod] = useState<PeriodFilter>("30D");
@@ -134,6 +136,17 @@ export default function ReportsPage() {
     ["Operating Expenses", -summary.operatingExpensesMinor],
     ["Net Profit", summary.netProfitMinor]
   ];
+
+  if (!hasPermission("REPORTS")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Financial Reports Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include financial report access.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

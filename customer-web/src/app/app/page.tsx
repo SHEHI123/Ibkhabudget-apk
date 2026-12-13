@@ -34,6 +34,7 @@ export default function DashboardPage() {
     customerDebts,
     debtPayments,
     supplierPayments,
+    hasPermission,
     lang
   } = useWorkspace();
 
@@ -340,25 +341,27 @@ export default function DashboardPage() {
             <h2 className="font-display text-base font-bold">Quick Actions</h2>
             <div className="mt-3 grid grid-cols-2 gap-2.5">
               {[
-                { href: "/app/pos", label: "POS Checkout", icon: ShoppingCart },
-                { href: "/app/inventory", label: "Add Product", icon: Plus },
-                { href: "/app/purchases", label: "New Purchase", icon: ShoppingBag },
-                { href: "/app/expenses", label: "Log Expense", icon: Receipt },
-                { href: "/app/customers", label: "Collect Debt", icon: CreditCard },
-                { href: "/app/reports", label: "Export Reports", icon: ArrowUpRight }
-              ].map((qa) => {
-                const Icon = qa.icon;
-                return (
-                  <Link
-                    key={qa.href}
-                    href={qa.href}
-                    className="flex items-center gap-2 rounded-xl border border-brand-border bg-brand-bg px-3 py-2.5 text-xs font-semibold hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                  >
-                    <Icon className="h-4 w-4 text-brand-emerald" />
-                    {qa.label}
-                  </Link>
-                );
-              })}
+                { href: "/app/pos", label: "POS Checkout", icon: ShoppingCart, perm: "POS" as const },
+                { href: "/app/inventory", label: "Add Product", icon: Plus, perm: "INVENTORY" as const },
+                { href: "/app/purchases", label: "New Purchase", icon: ShoppingBag, perm: "PURCHASES" as const },
+                { href: "/app/expenses", label: "Log Expense", icon: Receipt, perm: "EXPENSES" as const },
+                { href: "/app/customers", label: "Collect Debt", icon: CreditCard, perm: "CUSTOMERS" as const },
+                { href: "/app/reports", label: "Export Reports", icon: ArrowUpRight, perm: "REPORTS" as const }
+              ]
+                .filter((qa) => hasPermission(qa.perm))
+                .map((qa) => {
+                  const Icon = qa.icon;
+                  return (
+                    <Link
+                      key={qa.href}
+                      href={qa.href}
+                      className="flex items-center gap-2 rounded-xl border border-brand-border bg-brand-bg px-3 py-2.5 text-xs font-semibold hover:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                    >
+                      <Icon className="h-4 w-4 text-brand-emerald" />
+                      {qa.label}
+                    </Link>
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -418,9 +421,11 @@ export default function DashboardPage() {
             <h2 className="flex items-center gap-2 font-display text-base font-bold">
               <AlertTriangle className="h-4 w-4 text-amber-500" /> Stock Alerts
             </h2>
-            <Link href="/app/inventory" className="text-xs font-semibold text-brand-emerald hover:underline">
-              Manage Stock
-            </Link>
+            {hasPermission("INVENTORY") && (
+              <Link href="/app/inventory" className="text-xs font-semibold text-brand-emerald hover:underline">
+                Manage Stock
+              </Link>
+            )}
           </div>
           <div className="mt-4 space-y-2.5">
             {products.filter((p) => !p.archived && p.quantity <= p.minStockLevel).length === 0 ? (

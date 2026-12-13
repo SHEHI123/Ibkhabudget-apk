@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.data.repository.PurchaseLineRequest
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.IbkhaTopBar
@@ -95,6 +97,8 @@ fun PurchasesScreen(
     val suppliers by viewModel.suppliers.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val canCreatePurchase = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.PURCHASES)
     val currency = business?.currencyCode ?: "NGN"
 
     var showCreate by remember { mutableStateOf(false) }
@@ -115,11 +119,13 @@ fun PurchasesScreen(
     Scaffold(
         topBar = { IbkhaTopBar(title = "Purchases & Stock-In", onBack = onBack) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showCreate = true },
-                containerColor = MaterialTheme.colorScheme.secondary,
-                contentColor = Color.White
-            ) { Icon(Icons.Default.Add, contentDescription = "New Purchase") }
+            if (canCreatePurchase) {
+                FloatingActionButton(
+                    onClick = { showCreate = true },
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = Color.White
+                ) { Icon(Icons.Default.Add, contentDescription = "New Purchase") }
+            }
         }
     ) { innerPadding ->
         if (purchases.isEmpty()) {
@@ -127,8 +133,8 @@ fun PurchasesScreen(
                 icon = Icons.Default.ShoppingCart,
                 title = "No Purchases Recorded",
                 description = "Record stock-in purchase orders from suppliers to update inventory and track payables.",
-                actionLabel = "Create Purchase Order",
-                onAction = { showCreate = true },
+                actionLabel = if (canCreatePurchase) "Create Purchase Order" else null,
+                onAction = if (canCreatePurchase) { { showCreate = true } } else null,
                 modifier = Modifier.padding(innerPadding)
             )
         } else {
@@ -283,14 +289,18 @@ fun CustomerListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
     val customers by viewModel.customers.collectAsStateWithLifecycle()
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val canAddCustomer = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.CUSTOMERS)
     val currency = biz?.currencyCode ?: "NGN"
     var search by remember { mutableStateOf("") }
 
     Scaffold(
         topBar = { IbkhaTopBar(title = "Customers", onBack = onBack) },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onNavigate(AppRoute.AddCustomer) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
-                Icon(Icons.Default.PersonAdd, contentDescription = "Add Customer")
+            if (canAddCustomer) {
+                FloatingActionButton(onClick = { onNavigate(AppRoute.AddCustomer) }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = "Add Customer")
+                }
             }
         }
     ) { innerPadding ->
@@ -460,7 +470,7 @@ fun DebtPaymentScreen(viewModel: MainViewModel, debtId: String, onDone: () -> Un
     val context = LocalContext.current
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
 
@@ -510,7 +520,7 @@ fun DebtPaymentScreen(viewModel: MainViewModel, debtId: String, onDone: () -> Un
                             amountMinor = amt,
                             paymentMethod = payMethod,
                             notes = notes,
-                            recordedBy = user?.fullName ?: b.ownerName
+                            recordedBy = activeOperatorName
                         )
                         withContext(Dispatchers.Main) {
                             res.onSuccess { payment ->
@@ -662,6 +672,8 @@ fun SupplierListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
     val purchases by viewModel.purchases.collectAsStateWithLifecycle()
     val supPayments by viewModel.supplierPayments.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val canManageSuppliers = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.SUPPLIERS)
     val currency = biz?.currencyCode ?: "NGN"
 
     var showAdd by remember { mutableStateOf(false) }
@@ -673,8 +685,10 @@ fun SupplierListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
     Scaffold(
         topBar = { IbkhaTopBar(title = "Suppliers", onBack = onBack) },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAdd = true }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
-                Icon(Icons.Default.Add, contentDescription = "Add Supplier")
+            if (canManageSuppliers) {
+                FloatingActionButton(onClick = { showAdd = true }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Supplier")
+                }
             }
         }
     ) { innerPadding ->
@@ -683,8 +697,8 @@ fun SupplierListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
                 icon = Icons.Default.LocalShipping,
                 title = "No Suppliers Yet",
                 description = "Register suppliers to track credit purchases and payables.",
-                actionLabel = "Add Supplier",
-                onAction = { showAdd = true },
+                actionLabel = if (canManageSuppliers) "Add Supplier" else null,
+                onAction = if (canManageSuppliers) { { showAdd = true } } else null,
                 modifier = Modifier.padding(innerPadding)
             )
         } else {
@@ -741,7 +755,9 @@ fun SupplierListScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit,
 fun SupplierDetailScreen(viewModel: MainViewModel, supplierId: String, onBack: () -> Unit) {
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
+    val canPaySupplier = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.SUPPLIERS)
     val bizId = biz?.id ?: return
     val currency = biz?.currencyCode ?: "NGN"
 
@@ -762,27 +778,29 @@ fun SupplierDetailScreen(viewModel: MainViewModel, supplierId: String, onBack: (
                 Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Outstanding Payable: ${FinanceEngine.formatMoney(owed, currency)}", fontWeight = FontWeight.Bold, color = DangerRed)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(value = payText, onValueChange = { payText = it }, label = { Text("Pay Supplier") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                            Button(onClick = {
-                                val amt = FinanceEngine.parseMajorToMinor(payText)
-                                if (amt <= 0L) {
-                                    viewModel.showMessage("Enter a payment amount greater than 0")
-                                    return@Button
-                                }
-                                val branchId = viewModel.preferences.value.activeBranchId ?: branches.firstOrNull()?.id ?: ""
-                                scope.launch {
-                                    val res = viewModel.opsRepo.recordSupplierPayment(bizId, branchId, supplierId, null, amt, "TRANSFER", "Supplier settlement", user?.fullName ?: "Owner")
-                                    withContext(Dispatchers.Main) {
-                                        res.onSuccess {
-                                            payText = ""
-                                            viewModel.showMessage("Supplier payment recorded")
-                                        }.onFailure { err ->
-                                            viewModel.showMessage(err.message ?: "Could not record payment")
+                        if (canPaySupplier) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = payText, onValueChange = { payText = it }, label = { Text("Pay Supplier") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                                Button(onClick = {
+                                    val amt = FinanceEngine.parseMajorToMinor(payText)
+                                    if (amt <= 0L) {
+                                        viewModel.showMessage("Enter a payment amount greater than 0")
+                                        return@Button
+                                    }
+                                    val branchId = viewModel.preferences.value.activeBranchId ?: branches.firstOrNull()?.id ?: ""
+                                    scope.launch {
+                                        val res = viewModel.opsRepo.recordSupplierPayment(bizId, branchId, supplierId, null, amt, "TRANSFER", "Supplier settlement", activeOperatorName)
+                                        withContext(Dispatchers.Main) {
+                                            res.onSuccess {
+                                                payText = ""
+                                                viewModel.showMessage("Supplier payment recorded")
+                                            }.onFailure { err ->
+                                                viewModel.showMessage(err.message ?: "Could not record payment")
+                                            }
                                         }
                                     }
-                                }
-                            }) { Text("Pay") }
+                                }) { Text("Pay") }
+                            }
                         }
                     }
                 }

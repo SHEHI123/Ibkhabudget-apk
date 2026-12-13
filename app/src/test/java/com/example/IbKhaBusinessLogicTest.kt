@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.finance.FinanceEngine
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
+import com.example.core.security.SecurityUtils
 import com.example.data.local.IbKhaDatabase
 import com.example.data.local.UserPreferencesStore
 import com.example.data.repository.AuthBusinessRepository
@@ -361,8 +364,8 @@ class IbKhaBusinessLogicTest {
             reference = "SUB-TEST-PRO-1",
             planCode = "PROFESSIONAL",
             billingCycle = "MONTHLY",
-            amountMinor = 650_000L,
-            provider = "PAYSTACK"
+            amountMinor = 500_000L,
+            provider = "PAYVESSEL"
         )
 
         val biz2 = authRepo.registerBusiness(
@@ -565,5 +568,118 @@ class IbKhaBusinessLogicTest {
         assertEquals(0L, sale.balanceDueMinor)
         assertEquals("COMPLETED", sale.status)
         assertTrue(FinanceEngine.formatMoney(sale.totalMinor, biz.currencyCode).contains("322.50"))
+    }
+
+    @Test
+    fun `rbac permissions, operator pin hashing, staff updates, and payvessel checkout payload work`() = runTest {
+        authRepo.seedReferenceDataIfNeeded()
+        val owner = authRepo.upsertLocalUserAccount("uid-owner-rbac", "Halima Bello", "halima@rbac.ng", "08012340000").getOrThrow()
+        val biz = authRepo.registerBusiness(
+            ownerUserId = owner.id,
+            name = "Halima Mart",
+            category = "Supermarket",
+            ownerName = owner.fullName,
+            phone = "08012340000",
+            email = owner.email,
+            address = "Kaduna",
+            country = "Nigeria",
+            currencyCode = "NGN",
+            taxRatePercent = 0.0,
+            logoUri = null
+        ).getOrThrow()
+        authRepo.activateSubscriptionLocalForTesting(
+            userId = owner.id,
+            businessId = biz.id,
+            reference = "PV-TEST-PRO-1",
+            planCode = "PROFESSIONAL",
+            billingCycle = "MONTHLY",
+            amountMinor = 500_000L,
+            provider = "PAYVESSEL"
+        )
+        val branch = db.authBusinessDao().getDefaultBranch(biz.id)!!
+
+        // Role permission matrix checks
+        assertTrue(RolePermissionHelper.hasPermission("OWNER", AppPermission.BILLING))
+        assertTrue(!RolePermissionHelper.hasPermission("ADMIN", AppPermission.BILLING))
+        assertTrue(RolePermissionHelper.hasPermission("ADMIN", AppPermission.STAFF))
+        assertTrue(RolePermissionHelper.hasPermission("CASHIER", AppPermission.POS))
+        assertTrue(!RolePermissionHelper.hasPermission("CASHIER", AppPermission.INVENTORY))
+        assertTrue(!RolePermissionHelper.hasPermission("CASHIER", AppPermission.REPORTS))
+        assertTrue(RolePermissionHelper.hasPermission("INVENTORY_MANAGER", AppPermission.PURCHASES))
+        assertTrue(!RolePermissionHelper.hasPermission("INVENTORY_MANAGER", AppPermission.POS))
+        assertTrue(RolePermissionHelper.hasPermission("ACCOUNTANT", AppPermission.EXPENSES))
+        assertTrue(RolePermissionHelper.hasPermission("ACCOUNTANT", AppPermission.REPORTS))
+
+        // Add staff with PIN and uppercase email -> normalized lowercase & PIN hashed
+        val addRes = authRepo.addStaffMember(
+            businessId = biz.id,
+            staffName = "Musa Cashier",
+            staffEmail = "  MUSA@Store.NG ",
+            staffPhone = "08090001111",
+            roleCode = "CASHIER",
+            branchId = branch.id,
+            actorName = owner.fullName,
+            pinCode = "4567",
+            actorRole = "OWNER"
+        )
+        assertTrue(addRes.isSuccess)
+        val staffList = db.authBusinessDao().observeMembers(biz.id).first()
+        val musa = staffList.first { it.staffName == "Musa Cashier" }
+        assertEquals("musa@store.ng", musa.staffEmail)
+        assertTrue(SecurityUtils.verifyOperatorPin("4567", musa.pinCodeHash))
+        assertTrue(!SecurityUtils.verifyOperatorPin("9999", musa.pinCodeHash))
+
+        // Staff account with matching email can access the shop via getAccessibleBusinesses
+        val accessibleForStaff = db.authBusinessDao().getAccessibleBusinesses("uid-musa-other", "musa@store.ng")
+        assertEquals(listOf(biz.id), accessibleForStaff.map { it.id })
+
+        // Update role to MANAGER & clear PIN
+        assertTrue(
+            authRepo.updateStaffMember(
+                businessId = biz.id,
+                memberId = musa.id,
+                staffName = "Musa Manager",
+                staffEmail = "musa@store.ng",
+                staffPhone = "08090001111",
+                roleCode = "MANAGER",
+                branchId = branch.id,
+                pinCode = "",
+                clearPin = true,
+                actorName = owner.fullName,
+                actorRole = "OWNER"
+            ).isSuccess
+        )
+        val updatedMusa = db.authBusinessDao().getMember(musa.id, biz.id)!!
+        assertEquals("MANAGER", updatedMusa.roleCode)
+        assertEquals(null, updatedMusa.pinCodeHash)
+
+        // Toggle disabled -> staff excluded from accessible businesses
+        assertTrue(authRepo.toggleStaffActive(biz.id, musa.id, false, owner.fullName).isSuccess)
+        assertTrue(db.authBusinessDao().getAccessibleBusinesses("uid-musa-other", "musa@store.ng").isEmpty())
+
+        // Delete staff member
+        assertTrue(authRepo.deleteStaffMember(biz.id, musa.id, owner.fullName).isSuccess)
+        assertEquals(null, db.authBusinessDao().getMember(musa.id, biz.id))
+
+        // PayVessel checkout enqueues virtual account metadata
+        val pay = authRepo.initiateSubscriptionCheckout(
+            userId = owner.id,
+            businessId = biz.id,
+            planCode = "STARTER",
+            billingCycle = "MONTHLY",
+            amountMinor = 200_000L,
+            provider = "PAYVESSEL",
+            reference = "PV-CHECKOUT-001",
+            trackingReference = "TRK-001",
+            virtualAccountNumber = "9012345678",
+            virtualBankName = "9PSB",
+            virtualAccountName = "IBKHABUDGET-HALIMA",
+            accountExpiresAt = "2026-12-31T23:59:59Z"
+        )
+        assertEquals("PAYVESSEL", pay.provider)
+        val paySync = db.governanceSyncDao().getPendingSyncItems()
+            .first { it.tableName == "subscription_payments" && it.recordId == pay.id }
+        assertTrue(paySync.payloadJson.contains("\"PAYVESSEL\""))
+        assertTrue(paySync.payloadJson.contains("9012345678"))
     }
 }

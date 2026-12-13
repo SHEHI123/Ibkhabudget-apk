@@ -2,8 +2,10 @@ import { FieldValue, Firestore } from "firebase-admin/firestore";
 
 export interface GatewayActivationInput {
   db: Firestore;
-  provider: "PAYSTACK" | "FLUTTERWAVE";
+  provider: "PAYVESSEL";
   reference: string;
+  trackingReference?: string;
+  virtualAccountNumber?: string;
   providerTransactionId: string;
   paidAmountMinor: number;
   metadataUserId?: string;
@@ -25,19 +27,45 @@ export interface GatewayActivationResult {
 export async function activateSubscriptionFromGateway(
   input: GatewayActivationInput
 ): Promise<GatewayActivationResult> {
-  const { db, provider, reference, providerTransactionId, paidAmountMinor } = input;
-  if (!reference) {
-    return { ok: false, reason: "Missing transaction reference" };
+  const { db, provider, reference, trackingReference, virtualAccountNumber, providerTransactionId, paidAmountMinor } = input;
+  if (!reference && !trackingReference && !virtualAccountNumber) {
+    return { ok: false, reason: "Missing transaction reference or virtual account number" };
   }
 
-  const existingQuery = await db
-    .collection("subscription_payments")
-    .where("reference", "==", reference)
-    .limit(1)
-    .get();
+  let existingDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
 
-  const existingDoc = existingQuery.empty ? null : existingQuery.docs[0];
+  if (reference) {
+    const q = await db
+      .collection("subscription_payments")
+      .where("reference", "==", reference)
+      .limit(1)
+      .get();
+    if (!q.empty) existingDoc = q.docs[0];
+  }
+
+  if (!existingDoc && trackingReference) {
+    const q = await db
+      .collection("subscription_payments")
+      .where("trackingReference", "==", trackingReference)
+      .limit(1)
+      .get();
+    if (!q.empty) existingDoc = q.docs[0];
+  }
+
+  if (!existingDoc && virtualAccountNumber) {
+    const q = await db
+      .collection("subscription_payments")
+      .where("virtualAccountNumber", "==", virtualAccountNumber)
+      .limit(5)
+      .get();
+    if (!q.empty) {
+      existingDoc =
+        q.docs.find((d) => String(d.data().verificationStatus ?? "") !== "VERIFIED") ?? q.docs[0];
+    }
+  }
+
   const existingData = (existingDoc?.data() ?? {}) as Record<string, unknown>;
+  const resolvedRef = String(existingData.reference ?? reference ?? trackingReference ?? providerTransactionId).trim();
 
   if (
     existingDoc &&
@@ -67,9 +95,9 @@ export async function activateSubscriptionFromGateway(
   if (!userId) {
     await db.collection("system_logs").add({
       level: "WARN",
-      service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-      message: `Webhook received for ${reference} without matching userId.`,
-      metadata: { reference, providerTransactionId, paidAmountMinor },
+      service: "PAYVESSEL_WEBHOOK",
+      message: `Webhook received for ${resolvedRef || virtualAccountNumber} without matching userId.`,
+      metadata: { reference: resolvedRef, trackingReference, virtualAccountNumber, providerTransactionId, paidAmountMinor },
       createdAt: FieldValue.serverTimestamp()
     });
     return { ok: false, reason: "Missing userId on payment record or metadata" };
@@ -85,8 +113,8 @@ export async function activateSubscriptionFromGateway(
     if (expectedMinor > 0 && paidAmountMinor < expectedMinor) {
       await db.collection("system_logs").add({
         level: "ERROR",
-        service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-        message: `Underpaid webhook rejected for ${reference}: got ${paidAmountMinor}, expected ${expectedMinor}.`,
+        service: "PAYVESSEL_WEBHOOK",
+        message: `Underpaid PayVessel webhook rejected for ${resolvedRef}: got ${paidAmountMinor}, expected ${expectedMinor}.`,
         metadata: { userId, planCode, billingCycle, paidAmountMinor, expectedMinor },
         createdAt: FieldValue.serverTimestamp()
       });
@@ -113,7 +141,7 @@ export async function activateSubscriptionFromGateway(
     existingDoc?.ref ??
     db
       .collection("subscription_payments")
-      .doc(`pay_${reference.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100)}`);
+      .doc(`pay_${resolvedRef.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100)}`);
 
   const batch = db.batch();
 
@@ -124,7 +152,7 @@ export async function activateSubscriptionFromGateway(
     billingCycle,
     amountMinor: Math.max(0, Math.round(paidAmountMinor)),
     provider,
-    reference,
+    reference: resolvedRef,
     providerTransactionId,
     verificationStatus: "VERIFIED",
     verifiedByAdminId: "WEBHOOK_AUTO",
@@ -178,8 +206,8 @@ export async function activateSubscriptionFromGateway(
       businessId,
       type: "SUBSCRIPTION",
       title: `${planCode} Plan Activated`,
-      message: `Your ${provider} payment (${reference}) was automatically verified. Enjoy full ${planCode} access.`,
-      referenceId: reference,
+      message: `Your PayVessel payment (${resolvedRef}) was automatically verified. Enjoy full ${planCode} access.`,
+      referenceId: resolvedRef,
       read: false,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
@@ -188,8 +216,8 @@ export async function activateSubscriptionFromGateway(
 
   batch.set(db.collection("system_logs").doc(), {
     level: "INFO",
-    service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-    message: `Automatic webhook verified ${reference} (${planCode} ${billingCycle})${input.rawGatewayMessage ? ` - ${input.rawGatewayMessage}` : ""}`,
+    service: "PAYVESSEL_WEBHOOK",
+    message: `PayVessel verified ${resolvedRef} (${planCode} ${billingCycle})${input.rawGatewayMessage ? ` - ${input.rawGatewayMessage}` : ""}`,
     metadata: { userId, planCode, billingCycle, paymentId: paymentRef.id, providerTransactionId },
     createdAt: FieldValue.serverTimestamp()
   });

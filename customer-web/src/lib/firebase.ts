@@ -10,6 +10,7 @@ import {
   Firestore,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager
 } from "firebase/firestore";
@@ -130,7 +131,15 @@ export function getFirebaseClient(): {
         FIRESTORE_DATABASE_ID
       );
     } catch {
-      cachedDb = getFirestore(cachedApp, FIRESTORE_DATABASE_ID);
+      try {
+        cachedDb = initializeFirestore(
+          cachedApp,
+          { localCache: memoryLocalCache() },
+          FIRESTORE_DATABASE_ID
+        );
+      } catch {
+        cachedDb = getFirestore(cachedApp, FIRESTORE_DATABASE_ID);
+      }
     }
   }
 
@@ -140,6 +149,25 @@ export function getFirebaseClient(): {
     auth: cachedAuth,
     db: cachedDb
   };
+}
+
+export async function hashPinSha256(pin: string): Promise<string> {
+  const clean = pin.trim();
+  if (!clean) return "";
+  if (typeof window !== "undefined" && window.crypto?.subtle) {
+    const bytes = new TextEncoder().encode(clean);
+    const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  // Pure JS fallback when running over non-HTTPS local preview
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < clean.length; i += 1) {
+    h1 ^= clean.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return `fb_${(h1 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 export function createGoogleProvider(): GoogleAuthProvider {

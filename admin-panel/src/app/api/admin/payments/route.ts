@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { toEpochMs, toIso } from "@/lib/firebase-admin";
+import { getPayVesselConfig } from "@/lib/payvessel";
 import { requireAdminSession } from "@/lib/security";
 
 export async function GET(req: Request) {
@@ -11,9 +12,10 @@ export async function GET(req: Request) {
   const status = (url.searchParams.get("status") ?? "ALL").toUpperCase();
   const search = (url.searchParams.get("search") ?? "").trim().toLowerCase();
 
-  const [paymentsSnap, usersSnap] = await Promise.all([
+  const [paymentsSnap, usersSnap, pv] = await Promise.all([
     guard.db.collection("subscription_payments").get(),
-    guard.db.collection("users").get()
+    guard.db.collection("users").get(),
+    getPayVesselConfig(guard.db)
   ]);
 
   const userMap = new Map<string, { full_name: string; email: string }>();
@@ -35,8 +37,10 @@ export async function GET(req: Request) {
         plan_code: String(p.planCode ?? p.plan_code ?? "FREE"),
         billing_cycle: String(p.billingCycle ?? p.billing_cycle ?? "MONTHLY"),
         amount_minor: Number(p.amountMinor ?? p.amount_minor ?? 0),
-        provider: String(p.provider ?? "PAYSTACK"),
+        provider: String(p.provider ?? "PAYVESSEL"),
         reference: String(p.reference ?? ""),
+        virtual_account_number: String(p.virtualAccountNumber ?? ""),
+        virtual_bank_name: String(p.virtualBankName ?? ""),
         verification_status: String(
           p.verificationStatus ?? p.verification_status ?? "PENDING_WEBHOOK"
         ),
@@ -56,6 +60,7 @@ export async function GET(req: Request) {
       (p) =>
         p.reference.toLowerCase().includes(search) ||
         p.plan_code.toLowerCase().includes(search) ||
+        p.virtual_account_number.toLowerCase().includes(search) ||
         (p.user?.email.toLowerCase().includes(search) ?? false)
     );
   }
@@ -65,7 +70,6 @@ export async function GET(req: Request) {
   return NextResponse.json({
     items: sliced,
     total: items.length,
-    paystackConfigured: Boolean((process.env.PAYSTACK_SECRET_KEY ?? "").trim()),
-    flutterwaveConfigured: Boolean((process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim())
+    payvesselConfigured: Boolean(pv.apiKey && pv.apiSecret && pv.businessId)
   });
 }

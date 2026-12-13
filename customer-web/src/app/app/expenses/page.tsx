@@ -34,7 +34,10 @@ export default function ExpensesPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     expenses,
@@ -127,7 +130,7 @@ export default function ExpensesPage() {
         !expenseCategories.some((c) => c.name.toLowerCase() === resolvedCategory.toLowerCase())
       ) {
         await setDoc(doc(db, "expense_categories", newUuid()), {
-          ownerUserId: firebaseUser.uid,
+          ownerUserId: tenantOwnerId,
           businessId: activeBusiness.id,
           name: resolvedCategory.slice(0, 120),
           iconKey: "receipt",
@@ -151,7 +154,7 @@ export default function ExpensesPage() {
         notify("Expense updated.", "success");
       } else {
         await createExpenseRecord(db, {
-          ownerUserId: firebaseUser.uid,
+          ownerUserId: tenantOwnerId,
           businessId: activeBusiness.id,
           branchId: activeBranchId,
           title,
@@ -160,7 +163,7 @@ export default function ExpensesPage() {
           description,
           paymentMethod,
           transactionDate: txDate,
-          recordedBy: userProfile?.fullName || firebaseUser.displayName || "Owner",
+          recordedBy: activeOperatorName,
           currencyCode: currency
         });
         notify("Operating expense logged.", "success");
@@ -171,6 +174,17 @@ export default function ExpensesPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (!hasPermission("EXPENSES")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Operating Expenses Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include expense ledger access.
+        </p>
+      </div>
+    );
   }
 
   return (

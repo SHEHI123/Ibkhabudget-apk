@@ -79,6 +79,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.IbkhaProductImage
@@ -110,6 +112,7 @@ fun PosScreen(
     val cart by viewModel.cart.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val scannedCode by viewModel.scannedBarcode.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
 
     var search by remember { mutableStateOf("") }
@@ -221,12 +224,13 @@ fun PosScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (filtered.isEmpty()) {
+                val canManageInventory = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)
                 EmptyStateView(
                     icon = Icons.Default.PointOfSale,
                     title = "No Sellable Products",
                     description = "Add products to your inventory first so cashiers can tap or scan them into the POS cart.",
-                    actionLabel = "Add Product",
-                    onAction = { onNavigate(AppRoute.AddEditProduct(null)) }
+                    actionLabel = if (canManageInventory) "Add Product" else null,
+                    onAction = if (canManageInventory) { { onNavigate(AppRoute.AddEditProduct(null)) } } else null
                 )
             } else {
                 LazyColumn(
@@ -638,9 +642,11 @@ fun SaleDetailScreen(
     onBack: () -> Unit
 ) {
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val bizId = business?.id ?: return
     val currency = business?.currencyCode ?: "NGN"
+    val canReverseSale = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.REVERSE_SALE)
 
     val sale by viewModel.opsRepo.observeSale(saleId, bizId).collectAsStateWithLifecycle(initialValue = null)
     val items by viewModel.opsRepo.observeSaleItems(saleId, bizId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -671,7 +677,7 @@ fun SaleDetailScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Receipt")
                             }
-                            if (s.status != "REVERSED") {
+                            if (s.status != "REVERSED" && canReverseSale) {
                                 OutlinedButton(onClick = { showReverseDialog = true }, modifier = Modifier.weight(1f)) {
                                     Text("Reverse / Refund", color = DangerRed)
                                 }
@@ -710,7 +716,7 @@ fun SaleDetailScreen(
             confirmButton = {
                 Button(onClick = {
                     scope.launch {
-                        viewModel.opsRepo.reverseSale(bizId, saleId, reverseReason, user?.fullName ?: "Owner")
+                        viewModel.opsRepo.reverseSale(bizId, saleId, reverseReason, activeOperatorName)
                         showReverseDialog = false
                     }
                 }) { Text("Confirm Reversal") }

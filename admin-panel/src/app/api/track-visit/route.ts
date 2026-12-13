@@ -1,12 +1,16 @@
 import crypto from "crypto";
 import { FieldValue } from "firebase-admin/firestore";
-import { NextResponse } from "next/server";
+import { corsJson, corsPreflight } from "@/lib/cors";
 import { getFirebaseAdmin } from "@/lib/firebase-admin";
+
+export async function OPTIONS() {
+  return corsPreflight();
+}
 
 export async function POST(req: Request) {
   const conn = getFirebaseAdmin();
   if (!conn.configured || !conn.db) {
-    return NextResponse.json({ ok: true, tracked: false });
+    return corsJson({ ok: true, tracked: false });
   }
 
   let body: Record<string, unknown> = {};
@@ -43,8 +47,8 @@ export async function POST(req: Request) {
       createdAt: FieldValue.serverTimestamp()
     });
   } catch {
-    return NextResponse.json({ ok: true, tracked: false });
+    return corsJson({ ok: true, tracked: false });
   }
 
-  return NextResponse.json({ ok: true, tracked: true });
+  return corsJson({ ok: true, tracked: true });
 }

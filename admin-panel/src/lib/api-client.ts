@@ -4,6 +4,7 @@ export async function apiFetch<T>(
     token?: string | null;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     body?: unknown;
+    timeoutMs?: number;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {};
@@ -14,12 +15,29 @@ export async function apiFetch<T>(
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(path, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    cache: "no-store"
-  });
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      cache: "no-store",
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        `Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const rawText = await res.text().catch(() => "");
   let data: Record<string, unknown> = {};

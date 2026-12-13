@@ -104,7 +104,7 @@ internal object FirestoreMappers {
             planCode = doc.str("planCode", "FREE"),
             billingCycle = doc.str("billingCycle", "MONTHLY"),
             amountMinor = doc.longVal("amountMinor"),
-            provider = doc.str("provider", "PAYSTACK"),
+            provider = doc.str("provider", "PAYVESSEL"),
             reference = doc.str("reference"),
             verificationStatus = doc.str("verificationStatus", "PENDING_WEBHOOK"),
             createdAt = doc.tsMillis("createdAt") ?: now
@@ -176,6 +176,7 @@ internal object FirestoreMappers {
             staffPhone = doc.str("staffPhone"),
             roleCode = doc.str("roleCode", "CASHIER"),
             branchId = doc.strOrNull("branchId"),
+            pinCodeHash = doc.strOrNull("operatorPinHash") ?: doc.strOrNull("pinCodeHash"),
             isActive = doc.boolVal("active", true),
             createdAt = doc.tsMillis("createdAt") ?: now,
             updatedAt = doc.tsMillis("updatedAt") ?: now,

@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.finance.FinanceEngine
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.SaleEntity
@@ -79,12 +81,15 @@ import com.example.ui.components.HeroBannerCard
 import com.example.ui.components.IbkhaLogoAvatar
 import com.example.ui.components.InteractiveSalesChart
 import com.example.ui.components.MetricTileCard
+import com.example.ui.components.StatusPill
 import com.example.ui.components.SyncStatusBadge
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.DangerRed
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.InfoTeal
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.OnEmeraldContainer
 import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.DashboardMetrics
 import com.example.ui.viewmodel.DateRangeFilter
@@ -102,6 +107,9 @@ fun DashboardScreen(
     pendingSyncCount: Int,
     recentSales: List<SaleEntity>,
     recentExpenses: List<ExpenseEntity>,
+    currentRoleCode: String = "OWNER",
+    activeOperatorName: String? = null,
+    onEndOperatorShift: (() -> Unit)? = null,
     onSelectFilter: (DateRangeFilter) -> Unit,
     onSelectCustomRange: (Long, Long) -> Unit = { _, _ -> },
     onSyncNow: () -> Unit,
@@ -145,9 +153,11 @@ fun DashboardScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${business?.category ?: "SME"} • $currency",
+                            text = "${business?.category ?: "SME"} • $currency • ${RolePermissionHelper.roleLabel(currentRoleCode)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -168,6 +178,40 @@ fun DashboardScreen(
                             }
                         ) {
                             Icon(Icons.Default.Notifications, contentDescription = "Notifications")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!activeOperatorName.isNullOrBlank()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Operator Shift: $activeOperatorName",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = OnEmeraldContainer
+                            )
+                            Text(
+                                text = "Role: ${RolePermissionHelper.roleLabel(currentRoleCode)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OnEmeraldContainer
+                            )
+                        }
+                        if (onEndOperatorShift != null) {
+                            TextButton(onClick = onEndOperatorShift) {
+                                Text("End Shift", color = OnEmeraldContainer, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -242,12 +286,14 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("7-Day Sales Performance", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "P&L →",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.clickable { onNavigate(AppRoute.ProfitLoss) }
-                        )
+                        if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.REPORTS)) {
+                            Text(
+                                text = "P&L →",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.clickable { onNavigate(AppRoute.ProfitLoss) }
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     InteractiveSalesChart(points = metrics.chartPoints)
@@ -368,20 +414,23 @@ fun DashboardScreen(
         item {
             Text(stringResource(R.string.dash_quick_actions), style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(10.dp))
-            val actions = listOf(
-                Triple("POS Sale", Icons.Default.PointOfSale, AppRoute.Pos),
-                Triple("Add Product", Icons.Default.AddBox, AppRoute.AddEditProduct(null)),
-                Triple("Add Expense", Icons.Default.Receipt, AppRoute.AddExpense),
-                Triple("Purchases", Icons.Default.ShoppingCart, AppRoute.Purchases),
-                Triple("Customers", Icons.Default.Group, AppRoute.CustomerList),
-                Triple("Debts", Icons.Default.CreditScore, AppRoute.CustomerDebts),
-                Triple("Suppliers", Icons.Default.LocalShipping, AppRoute.SupplierList),
-                Triple("Sales Log", Icons.Default.History, AppRoute.SalesHistory),
-                Triple("Expenses", Icons.AutoMirrored.Filled.ReceiptLong, AppRoute.ExpenseList),
-                Triple("Staff", Icons.Default.Badge, AppRoute.StaffManagement),
-                Triple("P&L Report", Icons.AutoMirrored.Filled.TrendingUp, AppRoute.ProfitLoss),
-                Triple("Plans", Icons.Default.AttachMoney, AppRoute.Subscriptions)
+            val allActions = listOf(
+                Triple("POS Sale", Icons.Default.PointOfSale, AppRoute.Pos) to AppPermission.POS,
+                Triple("Add Product", Icons.Default.AddBox, AppRoute.AddEditProduct(null)) to AppPermission.INVENTORY,
+                Triple("Add Expense", Icons.Default.Receipt, AppRoute.AddExpense) to AppPermission.EXPENSES,
+                Triple("Purchases", Icons.Default.ShoppingCart, AppRoute.Purchases) to AppPermission.PURCHASES,
+                Triple("Customers", Icons.Default.Group, AppRoute.CustomerList) to AppPermission.CUSTOMERS,
+                Triple("Debts", Icons.Default.CreditScore, AppRoute.CustomerDebts) to AppPermission.CUSTOMERS,
+                Triple("Suppliers", Icons.Default.LocalShipping, AppRoute.SupplierList) to AppPermission.SUPPLIERS,
+                Triple("Sales Log", Icons.Default.History, AppRoute.SalesHistory) to AppPermission.POS,
+                Triple("Expenses", Icons.AutoMirrored.Filled.ReceiptLong, AppRoute.ExpenseList) to AppPermission.EXPENSES,
+                Triple("Staff", Icons.Default.Badge, AppRoute.StaffManagement) to AppPermission.STAFF,
+                Triple("P&L Report", Icons.AutoMirrored.Filled.TrendingUp, AppRoute.ProfitLoss) to AppPermission.REPORTS,
+                Triple("Plans", Icons.Default.AttachMoney, AppRoute.Subscriptions) to AppPermission.BILLING
             )
+            val actions = allActions
+                .filter { (_, perm) -> RolePermissionHelper.hasPermission(currentRoleCode, perm) }
+                .map { it.first }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 actions.chunked(4).forEach { rowItems ->
                     Row(
@@ -408,12 +457,13 @@ fun DashboardScreen(
 
         if (recentSales.isEmpty() && recentExpenses.isEmpty()) {
             item {
+                val canAddProduct = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)
                 EmptyStateView(
                     icon = Icons.Default.BarChart,
                     title = "No Transactions Yet",
                     description = "Add your products and complete your first POS sale or expense entry to see real-time profit analytics.",
-                    actionLabel = "Add First Product",
-                    onAction = { onNavigate(AppRoute.AddEditProduct(null)) }
+                    actionLabel = if (canAddProduct) "Add First Product" else null,
+                    onAction = if (canAddProduct) { { onNavigate(AppRoute.AddEditProduct(null)) } } else null
                 )
             }
         } else {

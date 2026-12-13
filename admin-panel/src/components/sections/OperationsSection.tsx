@@ -102,8 +102,7 @@ export function MonitoringSection({ token }: { token: string }) {
           >
             <option value="ALL">All Services</option>
             <option value="API">API</option>
-            <option value="PAYSTACK_WEBHOOK">PAYSTACK_WEBHOOK</option>
-            <option value="FLUTTERWAVE_WEBHOOK">FLUTTERWAVE_WEBHOOK</option>
+            <option value="PAYVESSEL_WEBHOOK">PAYVESSEL_WEBHOOK</option>
             <option value="SYNC_BATCH">SYNC_BATCH</option>
           </select>
         </div>
@@ -458,10 +457,10 @@ interface PlatformSettings {
   default_currency: string;
   maintenance_mode: boolean;
   allow_new_registrations: boolean;
-  paystack_enabled: boolean;
-  flutterwave_enabled: boolean;
-  paystack_public_key: string;
-  flutterwave_public_key: string;
+  payvessel_enabled: boolean;
+  payvessel_mode: "LIVE" | "SANDBOX";
+  payvessel_public_key: string;
+  payvessel_business_id: string;
   webhook_base_url: string;
   auto_webhook_enabled: boolean;
   grace_period_days: number;
@@ -470,25 +469,32 @@ interface PlatformSettings {
 }
 
 interface SecretStatus {
-  paystack_secret_configured: boolean;
-  flutterwave_secret_configured: boolean;
-  flutterwave_hash_configured: boolean;
+  payvessel_api_key_configured: boolean;
+  payvessel_secret_key_configured: boolean;
+  payvessel_public_key_configured: boolean;
+  payvessel_business_id_configured: boolean;
+  payvessel_api_key_masked: string;
+  payvessel_secret_key_masked: string;
+  source?: string;
 }
 
 interface GatewayTestDiagnostic {
-  paystack: { configured: boolean; ok: boolean; message: string };
-  flutterwave: { configured: boolean; ok: boolean; message: string };
-  webhookHashConfigured: boolean;
+  payvessel: { configured: boolean; ok: boolean; mode: string; message: string };
   testedAt: string;
 }
 
 export function SettingsSection({ token, admin }: { token: string; admin: AdminProfile }) {
   const isSuperAdmin = admin.roleCode === "SUPER_ADMIN";
   const [form, setForm] = useState<PlatformSettings | null>(null);
+  const [payvesselApiKeyInput, setPayvesselApiKeyInput] = useState("");
+  const [payvesselSecretKeyInput, setPayvesselSecretKeyInput] = useState("");
   const [secretStatus, setSecretStatus] = useState<SecretStatus>({
-    paystack_secret_configured: false,
-    flutterwave_secret_configured: false,
-    flutterwave_hash_configured: false
+    payvessel_api_key_configured: false,
+    payvessel_secret_key_configured: false,
+    payvessel_public_key_configured: false,
+    payvessel_business_id_configured: false,
+    payvessel_api_key_masked: "",
+    payvessel_secret_key_masked: ""
   });
   const [testResult, setTestResult] = useState<GatewayTestDiagnostic | null>(null);
   const [testingPayment, setTestingPayment] = useState(false);
@@ -525,18 +531,27 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
     setBusy(true);
     setError(null);
     try {
+      const payload = {
+        ...form,
+        ...(payvesselApiKeyInput.trim() ? { payvessel_api_key: payvesselApiKeyInput.trim() } : {}),
+        ...(payvesselSecretKeyInput.trim()
+          ? { payvessel_secret_key: payvesselSecretKeyInput.trim() }
+          : {})
+      };
       const res = await apiFetch<{ settings: PlatformSettings; secret_status?: SecretStatus }>(
         "/api/admin/settings",
         {
           method: "PATCH",
           token,
-          body: form
+          body: payload
         }
       );
       setForm(res.settings);
       if (res.secret_status) setSecretStatus(res.secret_status);
+      setPayvesselApiKeyInput("");
+      setPayvesselSecretKeyInput("");
       setConfirmSave(false);
-      setNotice("Global platform & payment configuration saved and audited.");
+      setNotice("Global platform & PayVessel configuration saved securely and audited.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update settings");
     } finally {
@@ -554,7 +569,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
       });
       setTestResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Payment API test failed");
+      setError(err instanceof Error ? err.message : "PayVessel API test failed");
     } finally {
       setTestingPayment(false);
     }
@@ -659,14 +674,13 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 border-t border-[#E2EAE5] pt-4 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+        <div className="grid grid-cols-1 gap-3 border-t border-[#E2EAE5] pt-4 sm:grid-cols-2 lg:grid-cols-4 text-xs">
           {(
             [
               ["maintenance_mode", "Maintenance Mode (Pauses Client Sync)"],
-              ["allow_new_registrations", "Allow New Mobile Registrations"],
-              ["paystack_enabled", "Enable Paystack Gateway"],
-              ["flutterwave_enabled", "Enable Flutterwave Gateway"],
-              ["fcm_notifications_enabled", "Enable FCM Push Notifications"]
+              ["allow_new_registrations", "Allow New Registrations"],
+              ["payvessel_enabled", "Enable PayVessel Payments"],
+              ["fcm_notifications_enabled", "Enable Push Notifications"]
             ] as const
           ).map(([key, label]) => (
             <label
@@ -702,9 +716,9 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           <div className="flex items-center gap-2">
             <Webhook className="h-5 w-5 text-[#16A36A]" />
             <div>
-              <h3 className="text-base font-bold text-[#18231D]">Payment API & Automatic Webhooks</h3>
+              <h3 className="text-base font-bold text-[#18231D]">PayVessel API Keys &amp; Automatic Webhooks</h3>
               <p className="text-xs text-[#5A6B62]">
-                Configure Paystack / Flutterwave public keys, webhook domain, and test automated subscription activation.
+                Enter your PayVessel credentials below so both the Website and Android App can generate Virtual Accounts, process checkouts, and auto-activate subscriptions.
               </p>
             </div>
           </div>
@@ -715,55 +729,118 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
             className="inline-flex items-center gap-2 rounded-xl border border-[#123C2D] px-4 py-2 text-xs font-semibold text-[#123C2D] hover:bg-[#123C2D]/5 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${testingPayment ? "animate-spin" : ""}`} />
-            {testingPayment ? "Testing Gateways..." : "Test Payment API & Webhook"}
+            {testingPayment ? "Testing PayVessel..." : "Test PayVessel Connection"}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] p-3.5 text-xs">
           <KeyRound className="h-4 w-4 text-[#123C2D]" />
-          <span className="font-semibold text-[#18231D]">Server Environment Secrets:</span>
+          <span className="font-semibold text-[#18231D]">PayVessel Credential Status:</span>
           <StatusBadge
-            label={secretStatus.paystack_secret_configured ? "PAYSTACK_SECRET_KEY SET" : "PAYSTACK_SECRET_KEY MISSING"}
-            tone={secretStatus.paystack_secret_configured ? "success" : "warning"}
+            label={
+              secretStatus.payvessel_api_key_configured
+                ? `API KEY SET (${secretStatus.payvessel_api_key_masked})`
+                : "API KEY MISSING"
+            }
+            tone={secretStatus.payvessel_api_key_configured ? "success" : "warning"}
           />
           <StatusBadge
-            label={secretStatus.flutterwave_secret_configured ? "FLUTTERWAVE_SECRET_KEY SET" : "FLUTTERWAVE_SECRET_KEY MISSING"}
-            tone={secretStatus.flutterwave_secret_configured ? "success" : "warning"}
+            label={
+              secretStatus.payvessel_secret_key_configured
+                ? `SECRET KEY SET (${secretStatus.payvessel_secret_key_masked})`
+                : "SECRET KEY MISSING"
+            }
+            tone={secretStatus.payvessel_secret_key_configured ? "success" : "warning"}
           />
           <StatusBadge
-            label={secretStatus.flutterwave_hash_configured ? "FLUTTERWAVE_SECRET_HASH SET" : "FLUTTERWAVE_SECRET_HASH MISSING"}
-            tone={secretStatus.flutterwave_hash_configured ? "success" : "warning"}
+            label={secretStatus.payvessel_business_id_configured ? "BUSINESS ID SET" : "BUSINESS ID MISSING"}
+            tone={secretStatus.payvessel_business_id_configured ? "success" : "warning"}
           />
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-sm">
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
-              Paystack Public Key
+              PayVessel Environment Mode
+            </label>
+            <select
+              disabled={!isSuperAdmin}
+              value={form.payvessel_mode}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  payvessel_mode: e.target.value === "SANDBOX" ? "SANDBOX" : "LIVE"
+                })
+              }
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3.5 py-2 text-xs font-semibold disabled:bg-[#F4F7F5]"
+            >
+              <option value="LIVE">LIVE (Production - api.payvessel.com)</option>
+              <option value="SANDBOX">SANDBOX (Test - sandbox.payvessel.com)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              PayVessel Business ID
             </label>
             <input
               disabled={!isSuperAdmin}
-              placeholder="pk_live_... or pk_test_..."
-              value={form.paystack_public_key}
-              onChange={(e) => setForm({ ...form, paystack_public_key: e.target.value })}
+              placeholder="Enter PayVessel Business ID"
+              value={form.payvessel_business_id}
+              onChange={(e) => setForm({ ...form, payvessel_business_id: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
             />
           </div>
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
-              Flutterwave Public Key
+              PayVessel API Key (Server-Only)
             </label>
             <input
+              type="password"
+              autoComplete="new-password"
               disabled={!isSuperAdmin}
-              placeholder="FLWPUBK-..."
-              value={form.flutterwave_public_key}
-              onChange={(e) => setForm({ ...form, flutterwave_public_key: e.target.value })}
+              placeholder={
+                secretStatus.payvessel_api_key_configured
+                  ? `Saved (${secretStatus.payvessel_api_key_masked}) — leave blank to keep`
+                  : "Enter PayVessel API Key (PVAPIK-...)"
+              }
+              value={payvesselApiKeyInput}
+              onChange={(e) => setPayvesselApiKeyInput(e.target.value)}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
             />
           </div>
-          <div className="md:col-span-2">
+          <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
-              Public Payment & Webhook Base URL (HTTPS)
+              PayVessel Secret Key (Server-Only &amp; Webhook HMAC)
+            </label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              disabled={!isSuperAdmin}
+              placeholder={
+                secretStatus.payvessel_secret_key_configured
+                  ? `Saved (${secretStatus.payvessel_secret_key_masked}) — leave blank to keep`
+                  : "Enter PayVessel Secret Key (PVSECK-...)"
+              }
+              value={payvesselSecretKeyInput}
+              onChange={(e) => setPayvesselSecretKeyInput(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              PayVessel Public Key (Optional Checkout)
+            </label>
+            <input
+              disabled={!isSuperAdmin}
+              placeholder="PVPUBK-..."
+              value={form.payvessel_public_key}
+              onChange={(e) => setForm({ ...form, payvessel_public_key: e.target.value })}
+              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
+              Public Payment &amp; Webhook Base URL (HTTPS)
             </label>
             <input
               disabled={!isSuperAdmin}
@@ -772,9 +849,6 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               onChange={(e) => setForm({ ...form, webhook_base_url: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
             />
-            <p className="mt-1 text-[11px] text-[#5A6B62]">
-              Enter the same HTTPS domain into the Android app&apos;s Subscription Checkout screen for automatic Paystack/Flutterwave redirects.
-            </p>
           </div>
         </div>
 
@@ -785,13 +859,13 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               ""
             );
           const endpoints = [
-            { label: "Paystack Webhook Callback URL (HMAC-SHA512)", url: `${origin}/api/webhooks/paystack` },
-            { label: "Flutterwave Webhook Callback URL (verif-hash)", url: `${origin}/api/webhooks/flutterwave` },
-            { label: "Android Checkout Init Endpoint (Bearer Firebase ID Token)", url: `${origin}/api/payments/initialize` }
+            { label: "PayVessel Webhook Callback URL (PAYVESSEL-HTTP-SIGNATURE)", url: `${origin}/api/webhooks/payvessel` },
+            { label: "Website & Android Virtual Account Init URL", url: `${origin}/api/payments/initialize` },
+            { label: "Website & Android Payment Verify URL", url: `${origin}/api/payments/verify-reference` }
           ];
           return (
             <div className="space-y-2 rounded-xl border border-[#E2EAE5] bg-[#F9FBFA] p-4">
-              <p className="text-xs font-bold text-[#18231D]">Webhook & Integration Endpoints</p>
+              <p className="text-xs font-bold text-[#18231D]">PayVessel Integration &amp; Webhook Endpoints</p>
               {endpoints.map((ep) => (
                 <div key={ep.url} className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div>
@@ -819,29 +893,25 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
             checked={form.auto_webhook_enabled}
             onChange={(e) => setForm({ ...form, auto_webhook_enabled: e.target.checked })}
           />
-          Auto-Activate Customer Plan Immediately When Verified Webhook Arrives
+          Auto-Activate Customer Plan Immediately When Verified PayVessel Webhook Arrives
         </label>
 
         <div className="rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] p-4 text-xs text-[#5A6B62] space-y-1">
-          <p className="font-bold text-[#18231D]">Setup Instructions for Automatic Payments</p>
-          <p>1. Set <code className="font-mono text-[#123C2D]">PAYSTACK_SECRET_KEY</code>, <code className="font-mono text-[#123C2D]">FLUTTERWAVE_SECRET_KEY</code>, and <code className="font-mono text-[#123C2D]">FLUTTERWAVE_SECRET_HASH</code> in your server environment / Secrets panel (private secrets stay strictly on the server).</p>
-          <p>2. Copy the Paystack and Flutterwave webhook URLs above into your Paystack Dashboard (Settings → API Keys &amp; Webhooks) and Flutterwave Dashboard (Settings → Webhooks).</p>
-          <p>3. Click <strong>Test Payment API &amp; Webhook</strong> to verify live gateway authentication and webhook signature readiness.</p>
+          <p className="font-bold text-[#18231D]">PayVessel Setup Steps (docs.payvessel.com)</p>
+          <p>1. Get your <strong>Business ID</strong>, <strong>API Key</strong>, and <strong>Secret Key</strong> from your PayVessel Merchant Dashboard and save them above (private secrets stay server-side in <code className="font-mono text-[#123C2D]">admin_secrets/payvessel</code>).</p>
+          <p>2. Paste the PayVessel Webhook URL above into your PayVessel Dashboard webhook settings so transfers and checkouts auto-upgrade customers in real time.</p>
+          <p>3. Click <strong>Test PayVessel Connection</strong> to verify your credentials and HMAC-SHA512 webhook verification.</p>
         </div>
 
         {testResult && (
           <div className="space-y-2 rounded-xl border border-[#CBD8D1] bg-white p-4 text-xs">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-[#18231D]">Gateway Diagnostic Result</span>
+              <span className="font-bold text-[#18231D]">PayVessel Diagnostic Result ({testResult.payvessel.mode})</span>
               <span className="text-[#5A6B62]">{new Date(testResult.testedAt).toLocaleTimeString()}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span>Paystack: {testResult.paystack.message}</span>
-              <StatusBadge label={testResult.paystack.ok ? "PASS" : "CHECK"} tone={testResult.paystack.ok ? "success" : "warning"} />
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span>Flutterwave: {testResult.flutterwave.message}</span>
-              <StatusBadge label={testResult.flutterwave.ok ? "PASS" : "CHECK"} tone={testResult.flutterwave.ok ? "success" : "warning"} />
+              <span>{testResult.payvessel.message}</span>
+              <StatusBadge label={testResult.payvessel.ok ? "PASS" : "CHECK"} tone={testResult.payvessel.ok ? "success" : "warning"} />
             </div>
           </div>
         )}
@@ -853,7 +923,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               onClick={() => setConfirmSave(true)}
               className="rounded-xl bg-[#123C2D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23]"
             >
-              Save Payment & Webhook Settings
+              Save PayVessel &amp; Webhook Settings
             </button>
           </div>
         )}

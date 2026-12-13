@@ -22,9 +22,11 @@ import com.example.data.local.entity.UserEntity
 import com.example.data.remote.AccountCloudState
 import com.example.data.remote.FirestoreSyncService
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -218,7 +220,7 @@ class AuthBusinessRepository(
         firestoreSync?.syncUserProfileAndEnsureFreeSub(firebaseUser)
             ?.onSuccess { suspended -> prefs.setAccountSuspended(suspended) }
             ?.onFailure { err -> onCloudError(err.message ?: "Could not sync account to Firebase") }
-        firestoreSync?.pullAllForUser(firebaseUser.uid)
+        firestoreSync?.pullAllForUser(firebaseUser.uid, firebaseUser)
             ?.onFailure { err -> onCloudError(err.message ?: "Could not restore cloud data from Firebase") }
 
         val refreshed = authDao.getUserById(firebaseUser.uid) ?: localRes.getOrThrow()
@@ -226,8 +228,17 @@ class AuthBusinessRepository(
         return Result.success(refreshed)
     }
 
+    suspend fun refreshStaffClaims(firebaseUser: FirebaseUser?): Result<Int> {
+        if (firebaseUser == null) return Result.success(0)
+        val claimRes = firestoreSync?.claimStaffInvites(firebaseUser) ?: Result.success(0)
+        firestoreSync?.pullAllForUser(firebaseUser.uid, firebaseUser)
+        ensureActiveBusinessSelected(firebaseUser.uid)
+        return claimRes
+    }
+
     suspend fun ensureActiveBusinessSelected(userId: String): String? {
-        val businesses = authDao.getBusinessesForOwner(userId)
+        val email = authDao.getUserById(userId)?.email.orEmpty()
+        val businesses = authDao.getAccessibleBusinesses(userId, email)
         if (businesses.isEmpty()) return null
         val currentPrefBiz = prefs.preferencesFlow.first().activeBusinessId
         val chosen = businesses.firstOrNull { it.id == currentPrefBiz } ?: businesses.first()
@@ -239,7 +250,8 @@ class AuthBusinessRepository(
     }
 
     suspend fun hasBusinessesForUser(userId: String): Boolean {
-        return authDao.getBusinessesForOwner(userId).isNotEmpty()
+        val email = authDao.getUserById(userId)?.email.orEmpty()
+        return authDao.getAccessibleBusinesses(userId, email).isNotEmpty()
     }
 
     suspend fun hasPinConfigured(userId: String): Boolean {
@@ -585,9 +597,21 @@ class AuthBusinessRepository(
         staffPhone: String,
         roleCode: String,
         branchId: String?,
-        actorName: String
+        actorName: String,
+        pinCode: String = "",
+        actorRole: String = "OWNER"
     ): Result<Unit> {
         if (staffName.isBlank()) return Result.failure(IllegalArgumentException("Staff name is required"))
+        val normalizedEmail = staffEmail.trim().lowercase()
+        if (normalizedEmail.isNotBlank() && !SecurityUtils.isValidEmail(normalizedEmail)) {
+            return Result.failure(IllegalArgumentException("Enter a valid staff email address"))
+        }
+        val cleanPin = pinCode.trim()
+        if (cleanPin.isNotEmpty() && (cleanPin.length !in 4..6 || !cleanPin.all { it.isDigit() })) {
+            return Result.failure(IllegalArgumentException("Operator PIN must be 4 to 6 digits"))
+        }
+        val pinHash = if (cleanPin.isNotEmpty()) SecurityUtils.sha256Hex(cleanPin) else null
+
         val biz = authDao.getBusiness(businessId)
         val sub = biz?.let { govDao.getSubscriptionForUser(it.ownerUserId) }
         val maxStaff = when (sub?.planCode) {
@@ -605,16 +629,17 @@ class AuthBusinessRepository(
             id = SecurityUtils.newUuid(),
             businessId = businessId,
             staffName = staffName.trim(),
-            staffEmail = staffEmail.trim(),
+            staffEmail = normalizedEmail,
             staffPhone = staffPhone.trim(),
             roleCode = roleCode,
-            branchId = branchId
+            branchId = branchId,
+            pinCodeHash = pinHash
         )
         val audit = AuditLogEntity(
             id = SecurityUtils.newUuid(),
             businessId = businessId,
             actorName = actorName,
-            actorRole = "OWNER",
+            actorRole = actorRole,
             action = "STAFF_ADDED",
             entityType = "business_members",
             entityId = member.id,
@@ -635,6 +660,7 @@ class AuthBusinessRepository(
                     put("staffPhone", member.staffPhone)
                     put("roleCode", member.roleCode)
                     if (!branchId.isNullOrBlank()) put("branchId", branchId)
+                    if (!pinHash.isNullOrBlank()) put("operatorPinHash", pinHash)
                     put("active", member.isActive)
                 }.toString()
             )
@@ -658,19 +684,269 @@ class AuthBusinessRepository(
         return Result.success(Unit)
     }
 
+    suspend fun updateStaffMember(
+        businessId: String,
+        memberId: String,
+        staffName: String,
+        staffEmail: String,
+        staffPhone: String,
+        roleCode: String,
+        branchId: String?,
+        pinCode: String = "",
+        clearPin: Boolean = false,
+        actorName: String,
+        actorRole: String = "OWNER"
+    ): Result<Unit> {
+        if (staffName.isBlank()) return Result.failure(IllegalArgumentException("Staff name is required"))
+        val existing = authDao.getMember(memberId, businessId)
+            ?: return Result.failure(IllegalStateException("Staff member not found"))
+        val normalizedEmail = staffEmail.trim().lowercase()
+        if (normalizedEmail.isNotBlank() && !SecurityUtils.isValidEmail(normalizedEmail)) {
+            return Result.failure(IllegalArgumentException("Enter a valid staff email address"))
+        }
+        val cleanPin = pinCode.trim()
+        if (cleanPin.isNotEmpty() && (cleanPin.length !in 4..6 || !cleanPin.all { it.isDigit() })) {
+            return Result.failure(IllegalArgumentException("Operator PIN must be 4 to 6 digits"))
+        }
+        val nextPinHash = when {
+            cleanPin.isNotEmpty() -> SecurityUtils.sha256Hex(cleanPin)
+            clearPin -> null
+            else -> existing.pinCodeHash
+        }
+        val emailChanged = !normalizedEmail.equals(existing.staffEmail, ignoreCase = true)
+        val nextLinkedUid = if (emailChanged) null else existing.userId
+
+        val updated = existing.copy(
+            userId = nextLinkedUid,
+            staffName = staffName.trim(),
+            staffEmail = normalizedEmail,
+            staffPhone = staffPhone.trim(),
+            roleCode = roleCode,
+            branchId = branchId,
+            pinCodeHash = nextPinHash,
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = "PENDING"
+        )
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = actorName,
+            actorRole = actorRole,
+            action = "STAFF_UPDATED",
+            entityType = "business_members",
+            entityId = memberId,
+            details = "Updated ${updated.staffName} ($roleCode)"
+        )
+        db.withTransaction {
+            authDao.updateMember(updated)
+            govDao.insertAuditLog(audit)
+            enqueue(
+                businessId = businessId,
+                tableName = "business_members",
+                recordId = memberId,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", businessId)
+                    if (!nextLinkedUid.isNullOrBlank()) put("userId", nextLinkedUid)
+                    put("staffName", updated.staffName)
+                    put("staffEmail", updated.staffEmail)
+                    put("staffPhone", updated.staffPhone)
+                    put("roleCode", updated.roleCode)
+                    if (!branchId.isNullOrBlank()) put("branchId", branchId)
+                    if (clearPin || !nextPinHash.isNullOrBlank()) {
+                        put("operatorPinHash", nextPinHash ?: "")
+                    }
+                    put("active", updated.isActive)
+                }.toString()
+            )
+            enqueue(
+                businessId = businessId,
+                tableName = "audit_logs",
+                recordId = audit.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", businessId)
+                    put("actorName", audit.actorName)
+                    put("actorRole", audit.actorRole)
+                    put("action", audit.action)
+                    put("entityType", audit.entityType)
+                    put("entityId", audit.entityId)
+                    put("details", audit.details)
+                }.toString()
+            )
+        }
+        val biz = authDao.getBusiness(businessId)
+        if (biz != null) {
+            if (emailChanged && !existing.userId.isNullOrBlank()) {
+                firestoreSync?.deleteStaffAccessGrant(businessId, existing.userId)
+            } else if (!updated.userId.isNullOrBlank()) {
+                firestoreSync?.syncStaffAccessGrant(
+                    businessId = businessId,
+                    ownerUserId = biz.ownerUserId,
+                    staffUid = updated.userId,
+                    memberId = memberId,
+                    roleCode = updated.roleCode,
+                    branchId = updated.branchId,
+                    active = updated.isActive
+                )
+            }
+        }
+        onScheduleSync()
+        return Result.success(Unit)
+    }
+
+    suspend fun toggleStaffActive(
+        businessId: String,
+        memberId: String,
+        active: Boolean,
+        actorName: String,
+        actorRole: String = "OWNER"
+    ): Result<Unit> {
+        val existing = authDao.getMember(memberId, businessId)
+            ?: return Result.failure(IllegalStateException("Staff member not found"))
+        if (existing.roleCode == "OWNER" && !active) {
+            return Result.failure(IllegalArgumentException("The business owner cannot be disabled"))
+        }
+        val updated = existing.copy(
+            isActive = active,
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = "PENDING"
+        )
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = actorName,
+            actorRole = actorRole,
+            action = "STAFF_STATUS_CHANGED",
+            entityType = "business_members",
+            entityId = memberId,
+            details = "${if (active) "Enabled" else "Disabled"} ${updated.staffName}"
+        )
+        db.withTransaction {
+            authDao.updateMember(updated)
+            govDao.insertAuditLog(audit)
+            enqueue(
+                businessId = businessId,
+                tableName = "business_members",
+                recordId = memberId,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", businessId)
+                    if (!updated.userId.isNullOrBlank()) put("userId", updated.userId)
+                    put("staffName", updated.staffName)
+                    put("staffEmail", updated.staffEmail)
+                    put("staffPhone", updated.staffPhone)
+                    put("roleCode", updated.roleCode)
+                    if (!updated.branchId.isNullOrBlank()) put("branchId", updated.branchId)
+                    if (!updated.pinCodeHash.isNullOrBlank()) put("operatorPinHash", updated.pinCodeHash)
+                    put("active", active)
+                }.toString()
+            )
+            enqueue(
+                businessId = businessId,
+                tableName = "audit_logs",
+                recordId = audit.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", businessId)
+                    put("actorName", audit.actorName)
+                    put("actorRole", audit.actorRole)
+                    put("action", audit.action)
+                    put("entityType", audit.entityType)
+                    put("entityId", audit.entityId)
+                    put("details", audit.details)
+                }.toString()
+            )
+        }
+        val biz = authDao.getBusiness(businessId)
+        if (biz != null && !updated.userId.isNullOrBlank()) {
+            firestoreSync?.syncStaffAccessGrant(
+                businessId = businessId,
+                ownerUserId = biz.ownerUserId,
+                staffUid = updated.userId,
+                memberId = memberId,
+                roleCode = updated.roleCode,
+                branchId = updated.branchId,
+                active = active
+            )
+        }
+        onScheduleSync()
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteStaffMember(
+        businessId: String,
+        memberId: String,
+        actorName: String,
+        actorRole: String = "OWNER"
+    ): Result<Unit> {
+        val existing = authDao.getMember(memberId, businessId)
+            ?: return Result.failure(IllegalStateException("Staff member not found"))
+        if (existing.roleCode == "OWNER") {
+            return Result.failure(IllegalArgumentException("The business owner cannot be removed"))
+        }
+        val audit = AuditLogEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            actorName = actorName,
+            actorRole = actorRole,
+            action = "STAFF_REMOVED",
+            entityType = "business_members",
+            entityId = memberId,
+            details = "Removed ${existing.staffName} (${existing.roleCode})"
+        )
+        db.withTransaction {
+            authDao.deleteMember(memberId, businessId)
+            govDao.insertAuditLog(audit)
+            enqueue(
+                businessId = businessId,
+                tableName = "business_members",
+                recordId = memberId,
+                operation = "DELETE",
+                payloadJson = "{}"
+            )
+            enqueue(
+                businessId = businessId,
+                tableName = "audit_logs",
+                recordId = audit.id,
+                operation = "UPSERT",
+                payloadJson = buildJsonObject {
+                    put("businessId", businessId)
+                    put("actorName", audit.actorName)
+                    put("actorRole", audit.actorRole)
+                    put("action", audit.action)
+                    put("entityType", audit.entityType)
+                    put("entityId", audit.entityId)
+                    put("details", audit.details)
+                }.toString()
+            )
+        }
+        if (!existing.userId.isNullOrBlank()) {
+            firestoreSync?.deleteStaffAccessGrant(businessId, existing.userId)
+        }
+        onScheduleSync()
+        return Result.success(Unit)
+    }
+
     suspend fun initiateSubscriptionCheckout(
         userId: String,
         businessId: String?,
         planCode: String,
         billingCycle: String,
         amountMinor: Long,
-        provider: String,
-        reference: String
+        provider: String = "PAYVESSEL",
+        reference: String,
+        trackingReference: String? = null,
+        virtualAccountNumber: String? = null,
+        virtualBankName: String? = null,
+        virtualAccountName: String? = null,
+        accountExpiresAt: String? = null
     ): SubscriptionPaymentEntity {
         val existingSub = govDao.getSubscriptionForUser(userId)
         val subId = existingSub?.id ?: userId
         val now = System.currentTimeMillis()
         val durationDays = if (billingCycle == "ANNUAL") 365L else 30L
+        val normalizedProvider = if (provider.equals("MANUAL", ignoreCase = true)) "MANUAL" else "PAYVESSEL"
         val payment = SubscriptionPaymentEntity(
             id = SecurityUtils.newUuid(),
             userId = userId,
@@ -678,7 +954,7 @@ class AuthBusinessRepository(
             planCode = planCode,
             billingCycle = billingCycle,
             amountMinor = amountMinor,
-            provider = provider,
+            provider = normalizedProvider,
             reference = reference,
             verificationStatus = "PENDING_WEBHOOK",
             createdAt = now
@@ -709,8 +985,13 @@ class AuthBusinessRepository(
                     put("planCode", planCode)
                     put("billingCycle", billingCycle)
                     put("amountMinor", amountMinor)
-                    put("provider", provider)
+                    put("provider", normalizedProvider)
                     put("reference", reference)
+                    if (!trackingReference.isNullOrBlank()) put("trackingReference", trackingReference)
+                    if (!virtualAccountNumber.isNullOrBlank()) put("virtualAccountNumber", virtualAccountNumber)
+                    if (!virtualBankName.isNullOrBlank()) put("virtualBankName", virtualBankName)
+                    if (!virtualAccountName.isNullOrBlank()) put("virtualAccountName", virtualAccountName)
+                    if (!accountExpiresAt.isNullOrBlank()) put("accountExpiresAt", accountExpiresAt)
                     put("verificationStatus", "PENDING_WEBHOOK")
                 }.toString()
             )
@@ -719,8 +1000,8 @@ class AuthBusinessRepository(
                     id = SecurityUtils.newUuid(),
                     businessId = businessId,
                     type = "SUBSCRIPTION",
-                    title = "Payment Reference Created",
-                    message = "Reference $reference submitted for $planCode ($billingCycle). Awaiting admin/webhook verification.",
+                    title = "PayVessel Payment Initiated",
+                    message = "PayVessel reference $reference submitted for $planCode ($billingCycle). Complete bank transfer and verify payment.",
                     referenceId = reference
                 )
                 govDao.insertNotification(notif)
@@ -744,8 +1025,8 @@ class AuthBusinessRepository(
         return payment
     }
 
-    suspend fun refreshCloudBillingStatus(userId: String): Result<Int> {
-        return firestoreSync?.pullAllForUser(userId) ?: Result.success(0)
+    suspend fun refreshCloudBillingStatus(userId: String, firebaseUser: FirebaseUser? = null): Result<Int> {
+        return firestoreSync?.pullAllForUser(userId, firebaseUser) ?: Result.success(0)
     }
 
     suspend fun activateSubscriptionLocalForTesting(
@@ -823,7 +1104,12 @@ class AuthBusinessRepository(
     }
 
     fun observeUser(userId: String): Flow<UserEntity?> = authDao.observeUserById(userId)
-    fun observeBusinesses(userId: String): Flow<List<BusinessEntity>> = authDao.observeBusinessesForOwner(userId)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeBusinesses(userId: String): Flow<List<BusinessEntity>> =
+        authDao.observeUserById(userId).flatMapLatest { user ->
+            authDao.observeAccessibleBusinesses(userId, user?.email.orEmpty())
+        }
     fun observeBusiness(businessId: String): Flow<BusinessEntity?> = authDao.observeBusiness(businessId)
     fun observeBranches(businessId: String): Flow<List<BranchEntity>> = authDao.observeBranches(businessId)
     fun observeSettings(businessId: String): Flow<BusinessSettingsEntity?> = authDao.observeBusinessSettings(businessId)

@@ -43,6 +43,28 @@ interface AuthBusinessDao {
     @Query("SELECT * FROM businesses WHERE ownerUserId = :userId ORDER BY createdAt ASC")
     suspend fun getBusinessesForOwner(userId: String): List<BusinessEntity>
 
+    @Query("""
+        SELECT DISTINCT b.* FROM businesses b
+        WHERE b.ownerUserId = :userId
+           OR b.id IN (
+               SELECT m.businessId FROM business_members m
+               WHERE m.isActive = 1 AND (m.userId = :userId OR (TRIM(:email) != '' AND LOWER(TRIM(m.staffEmail)) = LOWER(TRIM(:email))))
+           )
+        ORDER BY b.createdAt ASC
+    """)
+    fun observeAccessibleBusinesses(userId: String, email: String): Flow<List<BusinessEntity>>
+
+    @Query("""
+        SELECT DISTINCT b.* FROM businesses b
+        WHERE b.ownerUserId = :userId
+           OR b.id IN (
+               SELECT m.businessId FROM business_members m
+               WHERE m.isActive = 1 AND (m.userId = :userId OR (TRIM(:email) != '' AND LOWER(TRIM(m.staffEmail)) = LOWER(TRIM(:email))))
+           )
+        ORDER BY b.createdAt ASC
+    """)
+    suspend fun getAccessibleBusinesses(userId: String, email: String): List<BusinessEntity>
+
     @Query("SELECT * FROM businesses WHERE id = :businessId LIMIT 1")
     fun observeBusiness(businessId: String): Flow<BusinessEntity?>
 
@@ -90,6 +112,9 @@ interface AuthBusinessDao {
 
     @Query("SELECT COUNT(*) FROM business_members WHERE businessId = :businessId")
     suspend fun countMembers(businessId: String): Int
+
+    @Query("SELECT * FROM business_members WHERE id = :memberId AND businessId = :businessId LIMIT 1")
+    suspend fun getMember(memberId: String, businessId: String): BusinessMemberEntity?
 
     @Query("DELETE FROM business_members WHERE id = :memberId AND businessId = :businessId")
     suspend fun deleteMember(memberId: String, businessId: String)

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { KeyRound, ShieldCheck, Smartphone, Wallet } from "lucide-react";
+import { KeyRound, ShieldCheck, Smartphone } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { AdminProfile } from "@/lib/types";
 import { ErrorBanner } from "./ui/Primitives";
@@ -39,9 +39,11 @@ export function AuthGate({
       <div className="flex min-h-screen items-center justify-center bg-[#F4F7F5] p-6">
         <div className="w-full max-w-xl rounded-2xl border border-[#E2EAE5] bg-white p-8 shadow-lg">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#123C2D] text-white">
-              <Wallet className="h-6 w-6" />
-            </div>
+            <img
+              src="/ibkha-logo.jpg"
+              alt="IBKHABUDGET logo"
+              className="h-12 w-12 rounded-2xl object-cover shadow-sm border border-[#E2EAE5]"
+            />
             <div>
               <h1 className="text-xl font-bold text-[#18231D]">IBKHABUDGET Super Admin</h1>
               <p className="text-xs font-semibold tracking-wider text-[#16A36A]">
@@ -150,9 +152,11 @@ export function AuthGate({
     <div className="flex min-h-screen items-center justify-center bg-[#F4F7F5] p-6">
       <div className="w-full max-w-md rounded-2xl border border-[#E2EAE5] bg-white p-8 shadow-lg">
         <div className="flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#123C2D] text-white">
-            <Wallet className="h-6 w-6" />
-          </div>
+          <img
+            src="/ibkha-logo.jpg"
+            alt="IBKHABUDGET logo"
+            className="h-12 w-12 rounded-2xl object-cover shadow-sm border border-[#E2EAE5]"
+          />
           <div>
             <h1 className="text-xl font-bold text-[#18231D]">IBKHABUDGET Admin</h1>
             <p className="text-xs font-semibold tracking-wider text-[#16A36A]">

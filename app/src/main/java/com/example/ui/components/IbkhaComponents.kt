@@ -449,13 +449,15 @@ val MainBottomTabs = listOf(
 @Composable
 fun IbkhaBottomNavBar(
     currentRoute: AppRoute?,
-    onNavigate: (AppRoute) -> Unit
+    onNavigate: (AppRoute) -> Unit,
+    visibleRoutes: Set<AppRoute> = MainBottomTabs.map { it.route }.toSet()
 ) {
+    val tabs = MainBottomTabs.filter { it.route in visibleRoutes }
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
         windowInsets = WindowInsets.navigationBars
     ) {
-        MainBottomTabs.forEach { tab ->
+        tabs.forEach { tab ->
             val selected = currentRoute == tab.route
             val label = stringResource(tab.labelRes)
             NavigationBarItem(
@@ -489,13 +491,15 @@ fun IbkhaBottomNavBar(
 @Composable
 fun IbkhaNavigationRail(
     currentRoute: AppRoute?,
-    onNavigate: (AppRoute) -> Unit
+    onNavigate: (AppRoute) -> Unit,
+    visibleRoutes: Set<AppRoute> = MainBottomTabs.map { it.route }.toSet()
 ) {
+    val tabs = MainBottomTabs.filter { it.route in visibleRoutes }
     NavigationRail(
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Spacer(modifier = Modifier.height(16.dp))
-        MainBottomTabs.forEach { tab ->
+        tabs.forEach { tab ->
             val selected = currentRoute == tab.route
             val label = stringResource(tab.labelRes)
             NavigationRailItem(

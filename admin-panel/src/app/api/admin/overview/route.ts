@@ -123,7 +123,7 @@ export async function GET(req: Request) {
         id: doc.id,
         reference: String(p.reference ?? ""),
         plan_code: String(p.planCode ?? p.plan_code ?? "FREE"),
-        provider: String(p.provider ?? "PAYSTACK"),
+        provider: String(p.provider ?? "PAYVESSEL"),
         amount_minor: Number(p.amountMinor ?? p.amount_minor ?? 0),
         verification_status: String(p.verificationStatus ?? p.verification_status ?? "PENDING_WEBHOOK"),
         refund_status: String(p.refundStatus ?? p.refund_status ?? "NONE"),

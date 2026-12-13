@@ -279,7 +279,13 @@ export function toEpochMs(value: unknown, fallback = Date.now()): number {
 export async function ensureCoreSeedData(db: Firestore): Promise<void> {
   if (globalForFirebase.__ibkhaSeeded) return;
 
-  const plansSnap = await db.collection("subscription_plans").limit(1).get();
+  const [plansSnap, settingsSnap] = await Promise.all([
+    db.collection("subscription_plans").limit(1).get(),
+    db.collection("platform_settings").doc("global").get()
+  ]);
+
+  const tasks: Array<Promise<unknown>> = [];
+
   if (plansSnap.empty) {
     const defaultPlans = [
       {
@@ -330,48 +336,35 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         updatedAt: FieldValue.serverTimestamp()
       });
     }
-    await batch.commit();
-  } else {
-    const freeRef = db.collection("subscription_plans").doc("FREE");
-    const freeSnap = await freeRef.get();
-    if (freeSnap.exists) {
-      const freeData = freeSnap.data() as Record<string, unknown>;
-      if (Number(freeData.maxProducts ?? 30) === 30) {
-        await freeRef.set(
-          {
-            maxProducts: 20,
-            featuresSummary:
-              "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger",
-            updatedAt: FieldValue.serverTimestamp()
-          },
-          { merge: true }
-        );
-      }
-    }
+    tasks.push(batch.commit());
   }
 
-  const settingsRef = db.collection("platform_settings").doc("global");
-  const settingsSnap = await settingsRef.get();
   if (!settingsSnap.exists) {
-    await settingsRef.set({
-      key: "global",
-      platformName: "IBKHABUDGET",
-      tagline: "SMART BUSINESS. BETTER CONTROL.",
-      supportEmail: "support@ibkhabudget.com",
-      defaultCurrency: "NGN",
-      maintenanceMode: false,
-      allowNewRegistrations: true,
-      paystackEnabled: true,
-      flutterwaveEnabled: true,
-      paystackPublicKey: "",
-      flutterwavePublicKey: "",
-      webhookBaseUrl: "",
-      autoWebhookEnabled: true,
-      gracePeriodDays: 5,
-      backupRetentionDays: 30,
-      fcmNotificationsEnabled: true,
-      updatedAt: FieldValue.serverTimestamp()
-    });
+    tasks.push(
+      db.collection("platform_settings").doc("global").set({
+        key: "global",
+        platformName: "IBKHABUDGET",
+        tagline: "SMART BUSINESS. BETTER CONTROL.",
+        supportEmail: "support@ibkhabudget.com",
+        defaultCurrency: "NGN",
+        maintenanceMode: false,
+        allowNewRegistrations: true,
+        payvesselEnabled: true,
+        payvesselMode: "LIVE",
+        payvesselPublicKey: "",
+        payvesselBusinessId: "",
+        webhookBaseUrl: "",
+        autoWebhookEnabled: true,
+        gracePeriodDays: 5,
+        backupRetentionDays: 30,
+        fcmNotificationsEnabled: true,
+        updatedAt: FieldValue.serverTimestamp()
+      })
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
   }
 
   globalForFirebase.__ibkhaSeeded = true;

@@ -195,6 +195,7 @@ export function mapBusinessMember(snap: QueryDocumentSnapshot): BusinessMember {
     staffPhone: str(d, "staffPhone"),
     roleCode: (str(d, "roleCode", "CASHIER") as StaffRoleCode),
     branchId: strOrNull(d, "branchId"),
+    operatorPinHash: strOrNull(d, "operatorPinHash"),
     active: bool(d, "active", true),
     createdAt: tsMillis(d.createdAt),
     updatedAt: tsMillis(d.updatedAt)
@@ -582,8 +583,13 @@ export function mapSubscriptionPayment(snap: QueryDocumentSnapshot, uid: string)
     planCode: str(d, "planCode", "FREE"),
     billingCycle: str(d, "billingCycle", "MONTHLY") as BillingCycle,
     amountMinor: num(d, "amountMinor"),
-    provider: str(d, "provider", "PAYSTACK"),
+    provider: str(d, "provider", "PAYVESSEL"),
     reference: str(d, "reference"),
+    trackingReference: strOrNull(d, "trackingReference"),
+    virtualAccountNumber: strOrNull(d, "virtualAccountNumber"),
+    virtualBankName: strOrNull(d, "virtualBankName"),
+    virtualAccountName: strOrNull(d, "virtualAccountName"),
+    accountExpiresAt: strOrNull(d, "accountExpiresAt"),
     verificationStatus: str(d, "verificationStatus", "PENDING_WEBHOOK"),
     createdAt: tsMillis(d.createdAt)
   };

@@ -1,15 +1,8 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { ensureCoreSeedData } from "@/lib/firebase-admin";
+import { getPayVesselConfig, maskSecret } from "@/lib/payvessel";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
-
-function getSecretStatus() {
-  return {
-    paystack_secret_configured: Boolean((process.env.PAYSTACK_SECRET_KEY ?? "").trim()),
-    flutterwave_secret_configured: Boolean((process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim()),
-    flutterwave_hash_configured: Boolean((process.env.FLUTTERWAVE_SECRET_HASH ?? "").trim())
-  };
-}
 
 function sanitizeHttpBaseUrl(raw: unknown): string {
   const val = String(raw ?? "").trim().replace(/\/+$/, "");
@@ -23,7 +16,7 @@ function sanitizeHttpBaseUrl(raw: unknown): string {
   }
 }
 
-function mapSettingsDoc(s: Record<string, unknown>) {
+function mapSettingsDoc(s: Record<string, unknown>, pv: Awaited<ReturnType<typeof getPayVesselConfig>>) {
   return {
     platform_name: String(s.platformName ?? s.platform_name ?? "IBKHABUDGET"),
     tagline: String(s.tagline ?? "SMART BUSINESS. BETTER CONTROL."),
@@ -33,10 +26,10 @@ function mapSettingsDoc(s: Record<string, unknown>) {
     allow_new_registrations: Boolean(
       s.allowNewRegistrations ?? s.allow_new_registrations ?? true
     ),
-    paystack_enabled: Boolean(s.paystackEnabled ?? s.paystack_enabled ?? true),
-    flutterwave_enabled: Boolean(s.flutterwaveEnabled ?? s.flutterwave_enabled ?? true),
-    paystack_public_key: String(s.paystackPublicKey ?? s.paystack_public_key ?? ""),
-    flutterwave_public_key: String(s.flutterwavePublicKey ?? s.flutterwave_public_key ?? ""),
+    payvessel_enabled: Boolean(s.payvesselEnabled ?? s.payvessel_enabled ?? true),
+    payvessel_mode: pv.mode,
+    payvessel_public_key: pv.publicKey,
+    payvessel_business_id: pv.businessId,
     webhook_base_url: String(s.webhookBaseUrl ?? s.webhook_base_url ?? ""),
     auto_webhook_enabled: Boolean(s.autoWebhookEnabled ?? s.auto_webhook_enabled ?? true),
     grace_period_days: Number(s.gracePeriodDays ?? s.grace_period_days ?? 5),
@@ -47,17 +40,32 @@ function mapSettingsDoc(s: Record<string, unknown>) {
   };
 }
 
+function buildSecretStatus(pv: Awaited<ReturnType<typeof getPayVesselConfig>>) {
+  return {
+    payvessel_api_key_configured: Boolean(pv.apiKey),
+    payvessel_secret_key_configured: Boolean(pv.apiSecret),
+    payvessel_public_key_configured: Boolean(pv.publicKey),
+    payvessel_business_id_configured: Boolean(pv.businessId),
+    payvessel_api_key_masked: maskSecret(pv.apiKey),
+    payvessel_secret_key_masked: maskSecret(pv.apiSecret),
+    source: pv.source
+  };
+}
+
 export async function GET(req: Request) {
   const guard = await requireAdminSession(req, "settings:read");
   if (!guard.ok) return guard.response;
 
   await ensureCoreSeedData(guard.db);
-  const snap = await guard.db.collection("platform_settings").doc("global").get();
+  const [snap, pv] = await Promise.all([
+    guard.db.collection("platform_settings").doc("global").get(),
+    getPayVesselConfig(guard.db)
+  ]);
   const data = (snap.data() ?? {}) as Record<string, unknown>;
 
   return NextResponse.json({
-    settings: mapSettingsDoc(data),
-    secret_status: getSecretStatus()
+    settings: mapSettingsDoc(data, pv),
+    secret_status: buildSecretStatus(pv)
   });
 }
 
@@ -88,6 +96,11 @@ export async function PATCH(req: Request) {
     );
   }
 
+  const rawMode = String(body.payvessel_mode ?? "LIVE").trim().toUpperCase();
+  const payvesselMode = rawMode === "SANDBOX" ? "SANDBOX" : "LIVE";
+  const payvesselPublicKey = String(body.payvessel_public_key ?? "").trim().slice(0, 200);
+  const payvesselBusinessId = String(body.payvessel_business_id ?? "").trim().slice(0, 120);
+
   const updates = {
     key: "global",
     platformName: String(body.platform_name ?? "IBKHABUDGET").trim(),
@@ -96,10 +109,10 @@ export async function PATCH(req: Request) {
     defaultCurrency: String(body.default_currency ?? "NGN").trim().toUpperCase(),
     maintenanceMode: Boolean(body.maintenance_mode),
     allowNewRegistrations: Boolean(body.allow_new_registrations),
-    paystackEnabled: Boolean(body.paystack_enabled),
-    flutterwaveEnabled: Boolean(body.flutterwave_enabled),
-    paystackPublicKey: String(body.paystack_public_key ?? "").trim().slice(0, 160),
-    flutterwavePublicKey: String(body.flutterwave_public_key ?? "").trim().slice(0, 160),
+    payvesselEnabled: Boolean(body.payvessel_enabled ?? true),
+    payvesselMode,
+    payvesselPublicKey,
+    payvesselBusinessId,
     webhookBaseUrl,
     autoWebhookEnabled: Boolean(body.auto_webhook_enabled ?? true),
     gracePeriodDays: Math.max(0, Math.min(30, Number(body.grace_period_days ?? 5))),
@@ -111,6 +124,26 @@ export async function PATCH(req: Request) {
 
   await guard.db.collection("platform_settings").doc("global").set(updates, { merge: true });
 
+  const newApiKey = String(body.payvessel_api_key ?? "").trim().slice(0, 240);
+  const newApiSecret = String(body.payvessel_secret_key ?? "").trim().slice(0, 240);
+
+  const secretUpdates: Record<string, unknown> = {
+    mode: payvesselMode,
+    publicKey: payvesselPublicKey,
+    businessId: payvesselBusinessId,
+    updatedBy: guard.admin.id,
+    updatedAt: FieldValue.serverTimestamp()
+  };
+  if (newApiKey) secretUpdates.apiKey = newApiKey;
+  if (newApiSecret) secretUpdates.apiSecret = newApiSecret;
+
+  await guard.db
+    .collection("admin_secrets")
+    .doc("payvessel")
+    .set(secretUpdates, { merge: true });
+
+  const pv = await getPayVesselConfig(guard.db);
+
   await writeAdminAuditLog({
     db: guard.db,
     admin: guard.admin,
@@ -118,11 +151,18 @@ export async function PATCH(req: Request) {
     resourceType: "PLATFORM_SETTINGS",
     resourceId: "global",
     req,
-    metadata: updates
+    metadata: {
+      payvesselEnabled: updates.payvesselEnabled,
+      payvesselMode,
+      payvesselBusinessIdUpdated: Boolean(payvesselBusinessId),
+      payvesselApiKeyUpdated: Boolean(newApiKey),
+      payvesselSecretKeyUpdated: Boolean(newApiSecret),
+      webhookBaseUrl
+    }
   });
 
   return NextResponse.json({
-    settings: mapSettingsDoc(updates),
-    secret_status: getSecretStatus()
+    settings: mapSettingsDoc(updates, pv),
+    secret_status: buildSecretStatus(pv)
   });
 }

@@ -1,7 +1,18 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { CheckCircle2, CreditCard, ExternalLink, RefreshCw, Sparkles, X } from "lucide-react";
+import {
+  Building2,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Loader2,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  X
+} from "lucide-react";
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { friendlyFirebaseError } from "@/lib/firebase";
@@ -11,11 +22,35 @@ import { initiateSubscriptionPaymentRecord } from "@/lib/workspace-service";
 
 const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_PAYMENT_API_URL ?? "";
 
+interface PayVesselBankAccount {
+  bankCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  expireDate?: string;
+}
+
+interface PayVesselInitResponse {
+  ok?: boolean;
+  provider?: string;
+  mode?: string;
+  reference?: string;
+  trackingReference?: string;
+  amountMinor?: number;
+  amountNaira?: number;
+  currency?: string;
+  primaryBank?: PayVesselBankAccount | null;
+  banks?: PayVesselBankAccount[];
+  error?: string;
+}
+
 export default function BillingPage() {
   const {
     db,
     firebaseUser,
     activeBusiness,
+    isBusinessOwner,
+    hasPermission,
     subscriptionPlans,
     activeSubscription,
     subscriptionPayments,
@@ -26,7 +61,6 @@ export default function BillingPage() {
     activeSubscription?.billingCycle ?? "MONTHLY"
   );
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
-  const [provider, setProvider] = useState<"PAYSTACK" | "FLUTTERWAVE">("PAYSTACK");
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("ibkha_payment_api_url") || DEFAULT_API_BASE;
@@ -34,24 +68,37 @@ export default function BillingPage() {
     return DEFAULT_API_BASE;
   });
   const [processing, setProcessing] = useState(false);
-  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [payvesselAccount, setPayvesselAccount] = useState<PayVesselBankAccount | null>(null);
   const [pendingRef, setPendingRef] = useState<string | null>(null);
+  const [pendingMode, setPendingMode] = useState<string>("LIVE");
 
   const currentPlanCode = activeSubscription?.planCode ?? "FREE";
   const currentStatus = activeSubscription?.status ?? "ACTIVE";
+  const canManageBilling = isBusinessOwner && hasPermission("BILLING");
 
   const activeReference = useMemo(() => {
     if (!pendingRef) return null;
     return subscriptionPayments.find((p) => p.reference === pendingRef) ?? null;
   }, [pendingRef, subscriptionPayments]);
 
-  async function handleStartCheckout(e: React.FormEvent) {
+  async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function handleGeneratePayVesselAccount(e: React.FormEvent) {
     e.preventDefault();
-    if (!db || !firebaseUser || !selectedPlan) return;
+    if (!db || !firebaseUser || !selectedPlan || !canManageBilling) return;
     const cleanBase = apiBaseUrl.trim().replace(/\/+$/, "");
     if (!cleanBase) {
       notify(
-        "Enter your IBKHABUDGET payment backend URL (e.g., https://your-admin-domain.com) or configure NEXT_PUBLIC_PAYMENT_API_URL.",
+        "Enter your IBKHABUDGET payment backend URL (your Admin Vercel URL) or configure NEXT_PUBLIC_PAYMENT_API_URL.",
         "error"
       );
       return;
@@ -62,23 +109,14 @@ export default function BillingPage() {
     const reference = generateInvoiceNumber("SUB");
 
     setProcessing(true);
-    setCheckoutUrl(null);
+    setPayvesselAccount(null);
     try {
       if (typeof window !== "undefined") {
         localStorage.setItem("ibkha_payment_api_url", cleanBase);
       }
 
-      await initiateSubscriptionPaymentRecord(db, {
-        userId: firebaseUser.uid,
-        planCode: selectedPlan.code,
-        billingCycle: cycle,
-        amountMinor,
-        provider,
-        reference
-      });
-
       const idToken = await firebaseUser.getIdToken();
-      const resp = await fetch(`${cleanBase}/api/payments/initialize`, {
+      const resp = await fetchWithTimeout(`${cleanBase}/api/payments/initialize`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -87,28 +125,100 @@ export default function BillingPage() {
         body: JSON.stringify({
           planCode: selectedPlan.code,
           billingCycle: cycle,
-          provider,
+          provider: "PAYVESSEL",
           businessId: activeBusiness?.id ?? "",
           reference
         })
       });
 
-      const payload = (await resp.json().catch(() => ({}))) as {
-        checkoutUrl?: string;
-        error?: string;
-      };
-
-      if (!resp.ok || !payload.checkoutUrl) {
-        throw new Error(payload.error || `Payment initialization failed (HTTP ${resp.status})`);
+      const payload = (await resp.json().catch(() => ({}))) as PayVesselInitResponse;
+      if (!resp.ok || !payload.primaryBank?.accountNumber) {
+        throw new Error(
+          payload.error || `PayVessel checkout initialization failed (HTTP ${resp.status})`
+        );
       }
 
+      await initiateSubscriptionPaymentRecord(db, {
+        userId: firebaseUser.uid,
+        planCode: selectedPlan.code,
+        billingCycle: cycle,
+        amountMinor,
+        provider: "PAYVESSEL",
+        reference,
+        trackingReference: payload.trackingReference ?? reference,
+        virtualAccountNumber: payload.primaryBank.accountNumber,
+        virtualBankName: payload.primaryBank.bankName,
+        virtualAccountName: payload.primaryBank.accountName,
+        accountExpiresAt: payload.primaryBank.expireDate
+      });
+
       setPendingRef(reference);
-      setCheckoutUrl(payload.checkoutUrl);
-      notify("Secure payment link generated. Complete checkout in the gateway tab.", "success");
+      setPendingMode(payload.mode ?? "LIVE");
+      setPayvesselAccount(payload.primaryBank);
+      notify(
+        "PayVessel bank account generated. Transfer the exact amount to activate your plan.",
+        "success"
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === "AbortError"
+          ? "Payment server timed out. Check your Admin server URL and try again."
+          : friendlyFirebaseError(err);
+      notify(msg, "error");
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function handleVerifyReference(refCode: string) {
+    if (!firebaseUser) return;
+    const cleanBase = apiBaseUrl.trim().replace(/\/+$/, "");
+    if (!cleanBase) {
+      notify("Enter your Payment Server URL first to verify payment.", "error");
+      return;
+    }
+
+    setVerifying(true);
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const resp = await fetchWithTimeout(`${cleanBase}/api/payments/verify-reference`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ reference: refCode })
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        verified?: boolean;
+        planCode?: string;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(data.error || `Verification failed (HTTP ${resp.status})`);
+      }
+      if (data.verified) {
+        notify(`Payment verified! ${data.planCode ?? ""} plan is now active.`, "success");
+      } else {
+        notify(
+          data.message || "Transfer not confirmed yet. Complete bank transfer and check again.",
+          "info"
+        );
+      }
     } catch (err) {
       notify(friendlyFirebaseError(err), "error");
     } finally {
-      setProcessing(false);
+      setVerifying(false);
+    }
+  }
+
+  function copyText(label: string, val: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(val).then(
+        () => notify(`${label} copied: ${val}`, "success"),
+        () => notify("Unable to copy automatically.", "error")
+      );
     }
   }
 
@@ -116,9 +226,9 @@ export default function BillingPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold">Plans, Quotas & Billing</h1>
+          <h1 className="font-display text-2xl font-bold">Plans, Quotas & PayVessel Billing</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            Shared subscription across your Android app and web portal
+            Pay via PayVessel instant bank transfer — shared across Android & Web
           </p>
         </div>
 
@@ -140,6 +250,19 @@ export default function BillingPage() {
         </div>
       </div>
 
+      {!canManageBilling && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-bold">Owner Billing Only</p>
+            <p className="mt-0.5">
+              You are signed in as a staff member for {activeBusiness?.name}. Only the business
+              owner ({activeBusiness?.ownerName}) can upgrade or renew the workspace subscription.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Active Subscription Card */}
       <div className="rounded-2xl bg-gradient-to-br from-brand-deep via-[#164A37] to-[#0D2E22] p-6 text-white shadow-md">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -159,9 +282,9 @@ export default function BillingPage() {
             )}
           </div>
           <div className="rounded-xl bg-white/10 px-4 py-3 text-xs backdrop-blur">
-            <p className="font-semibold text-emerald-200">Synced with Android</p>
+            <p className="font-semibold text-emerald-200">Powered by PayVessel</p>
             <p className="mt-0.5 text-white/90">
-              Upgrades unlock both mobile & customer web instantly after webhook verification.
+              Instant virtual account transfers unlock both Android & Web after verification.
             </p>
           </div>
         </div>
@@ -214,17 +337,17 @@ export default function BillingPage() {
 
               <button
                 type="button"
-                disabled={isCurrent || priceMinor === 0}
+                disabled={!canManageBilling || isCurrent || priceMinor === 0}
                 onClick={() => {
                   setSelectedPlan(plan);
-                  setCheckoutUrl(null);
+                  setPayvesselAccount(null);
                   setPendingRef(null);
                 }}
                 className={`mt-5 flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold transition ${
                   isCurrent
                     ? "bg-brand-surfaceTint text-brand-muted dark:bg-brand-darkSurfaceVariant"
-                    : priceMinor === 0
-                      ? "border border-brand-border text-brand-muted dark:border-brand-darkBorder"
+                    : priceMinor === 0 || !canManageBilling
+                      ? "border border-brand-border text-brand-muted opacity-60 dark:border-brand-darkBorder"
                       : "bg-brand-emerald text-white hover:bg-emerald-700"
                 }`}
               >
@@ -234,7 +357,7 @@ export default function BillingPage() {
                   "Included by Default"
                 ) : (
                   <>
-                    <Sparkles className="h-3.5 w-3.5" /> Choose {plan.name}
+                    <Sparkles className="h-3.5 w-3.5" /> Pay with PayVessel
                   </>
                 )}
               </button>
@@ -247,7 +370,7 @@ export default function BillingPage() {
       <div className="overflow-hidden rounded-2xl border border-brand-border bg-white shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
         <div className="border-b border-brand-border px-5 py-3 dark:border-brand-darkBorder">
           <h2 className="font-display text-sm font-bold">
-            Subscription Payment History ({subscriptionPayments.length})
+            PayVessel Subscription History ({subscriptionPayments.length})
           </h2>
         </div>
         <div className="overflow-x-auto">
@@ -256,20 +379,30 @@ export default function BillingPage() {
               <tr>
                 <th className="px-4 py-3">Reference</th>
                 <th className="px-4 py-3">Plan & Cycle</th>
-                <th className="px-4 py-3">Gateway</th>
+                <th className="px-4 py-3">Channel / Virtual Account</th>
                 <th className="px-4 py-3">Verification</th>
                 <th className="px-4 py-3 text-right">Amount</th>
-                <th className="px-4 py-3 text-right">Date</th>
+                <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-brand-border dark:divide-brand-darkBorder">
               {subscriptionPayments.map((p) => (
                 <tr key={p.id}>
-                  <td className="px-4 py-3 font-mono font-bold">{p.reference}</td>
+                  <td className="px-4 py-3">
+                    <p className="font-mono font-bold">{p.reference}</p>
+                    <p className="text-[10px] text-brand-muted">{formatDateTime(p.createdAt)}</p>
+                  </td>
                   <td className="px-4 py-3">
                     {p.planCode} • {p.billingCycle}
                   </td>
-                  <td className="px-4 py-3">{p.provider}</td>
+                  <td className="px-4 py-3">
+                    <span className="font-semibold">{p.provider}</span>
+                    {p.virtualAccountNumber && (
+                      <p className="font-mono text-[11px] text-brand-muted">
+                        {p.virtualBankName} • {p.virtualAccountNumber}
+                      </p>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <StatusPill
                       label={p.verificationStatus}
@@ -285,15 +418,26 @@ export default function BillingPage() {
                   <td className="px-4 py-3 text-right font-mono font-bold">
                     {formatMoney(p.amountMinor, "NGN")}
                   </td>
-                  <td className="px-4 py-3 text-right text-brand-muted">
-                    {formatDateTime(p.createdAt)}
+                  <td className="px-4 py-3 text-right">
+                    {p.verificationStatus === "PENDING_WEBHOOK" ? (
+                      <button
+                        type="button"
+                        disabled={verifying}
+                        onClick={() => void handleVerifyReference(p.reference)}
+                        className="rounded-lg bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep hover:bg-brand-emeraldContainer dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
+                      >
+                        Check Status
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-brand-muted">—</span>
+                    )}
                   </td>
                 </tr>
               ))}
               {subscriptionPayments.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-brand-muted">
-                    No subscription payments initiated yet.
+                    No PayVessel payments initiated yet.
                   </td>
                 </tr>
               )}
@@ -302,26 +446,28 @@ export default function BillingPage() {
         </div>
       </div>
 
-      {/* Checkout Modal */}
+      {/* PayVessel Virtual Account Checkout Modal */}
       {selectedPlan && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
             <div className="flex items-center justify-between pb-3">
               <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-                <CreditCard className="h-5 w-5 text-brand-emerald" /> Upgrade to {selectedPlan.name}
+                <CreditCard className="h-5 w-5 text-brand-emerald" /> PayVessel Checkout
               </h2>
-              <button type="button" onClick={() => setSelectedPlan(null)}>
+              <button type="button" onClick={() => setSelectedPlan(null)} aria-label="Close">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="rounded-xl bg-brand-bg p-3.5 text-xs dark:bg-brand-darkBg">
               <div className="flex justify-between">
-                <span>Billing Cycle</span>
-                <strong>{cycle}</strong>
+                <span>Selected Plan</span>
+                <strong>
+                  {selectedPlan.name} ({cycle})
+                </strong>
               </div>
               <div className="mt-1 flex justify-between text-sm font-bold text-brand-emerald">
-                <span>Total Due</span>
+                <span>Exact Amount Due</span>
                 <span className="font-mono">
                   {formatMoney(
                     cycle === "ANNUAL"
@@ -333,73 +479,104 @@ export default function BillingPage() {
               </div>
             </div>
 
-            <form onSubmit={handleStartCheckout} className="mt-4 space-y-3">
+            <form onSubmit={handleGeneratePayVesselAccount} className="mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold">Payment Gateway</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(["PAYSTACK", "FLUTTERWAVE"] as const).map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => setProvider(g)}
-                      className={`rounded-xl py-2.5 text-xs font-bold ${
-                        provider === g
-                          ? "bg-brand-deep text-white"
-                          : "border border-brand-border dark:border-brand-darkBorder"
-                      }`}
-                    >
-                      {g}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold">
-                  Payment Server URL
-                </label>
+                <label className="mb-1 block text-xs font-semibold">Payment Server URL</label>
                 <input
                   type="url"
                   required
                   value={apiBaseUrl}
                   onChange={(e) => setApiBaseUrl(e.target.value)}
-                  placeholder="https://your-admin-backend.example.com"
+                  placeholder="https://your-admin-backend.vercel.app"
                   className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
                 />
                 <p className="mt-1 text-[11px] text-brand-muted">
-                  Payments are initialized and verified securely on the IBKHABUDGET payment server.
+                  Uses PayVessel credentials securely stored on your IBKHABUDGET Admin backend.
                 </p>
               </div>
 
-              {!checkoutUrl ? (
+              {!payvesselAccount ? (
                 <button
                   type="submit"
                   disabled={processing}
-                  className="w-full rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
-                  {processing ? "Initializing Secure Checkout..." : `Pay via ${provider}`}
+                  {processing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> Creating Virtual Account...
+                    </>
+                  ) : (
+                    <>
+                      <Building2 className="h-4 w-4" /> Generate PayVessel Bank Account
+                    </>
+                  )}
                 </button>
               ) : (
                 <div className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-xs dark:border-emerald-800 dark:bg-emerald-950/30">
-                  <p className="font-semibold text-emerald-900 dark:text-emerald-200">
-                    Checkout ready! Reference: <span className="font-mono">{pendingRef}</span>
-                  </p>
-                  <a
-                    href={checkoutUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    Open Gateway Checkout <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-emerald-950 dark:text-emerald-200">
+                      Transfer Exact Amount To:
+                    </span>
+                    <StatusPill label={pendingMode} tone="success" />
+                  </div>
+
+                  <div className="space-y-2 rounded-xl bg-white p-3 dark:bg-brand-darkSurface">
+                    <div className="flex items-center justify-between">
+                      <span className="text-brand-muted">Bank Name</span>
+                      <strong className="text-brand-text dark:text-white">
+                        {payvesselAccount.bankName}
+                      </strong>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-brand-muted">Account Number</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText("Account Number", payvesselAccount.accountNumber)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-brand-surfaceTint px-2.5 py-1 font-mono text-sm font-bold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
+                      >
+                        {payvesselAccount.accountNumber}
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-brand-muted">Account Name</span>
+                      <span className="font-semibold">{payvesselAccount.accountName}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-brand-muted">Reference</span>
+                      <span className="font-mono text-[11px]">{pendingRef}</span>
+                    </div>
+                    {payvesselAccount.expireDate && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-brand-muted">Expires</span>
+                        <span className="text-[11px]">{payvesselAccount.expireDate}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {activeReference?.verificationStatus === "VERIFIED" ? (
+                    <div className="flex items-center gap-2 rounded-xl bg-emerald-600 p-3 font-bold text-white">
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                      Payment Verified! Your {selectedPlan.name} plan is active.
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={verifying || !pendingRef}
+                      onClick={() => pendingRef && void handleVerifyReference(pendingRef)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand-deep py-2.5 text-xs font-bold text-white hover:bg-brand-deepHover disabled:opacity-60"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${verifying ? "animate-spin" : ""}`} />
+                      {verifying ? "Verifying with PayVessel..." : "I Have Paid — Verify Now"}
+                    </button>
+                  )}
+
                   <div className="flex items-center justify-between pt-1 text-[11px]">
                     <span>
                       Status:{" "}
                       <strong>{activeReference?.verificationStatus ?? "PENDING_WEBHOOK"}</strong>
                     </span>
-                    <span className="inline-flex items-center gap-1 text-brand-muted">
-                      <RefreshCw className="h-3 w-3" /> Updates live automatically
-                    </span>
+                    <span className="text-brand-muted">Auto-activates on webhook</span>
                   </div>
                 </div>
               )}

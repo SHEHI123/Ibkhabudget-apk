@@ -85,6 +85,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.finance.FinanceEngine
 import com.example.core.media.MediaStorageHelper
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.core.security.SecurityUtils
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
@@ -119,6 +121,9 @@ fun ProductListScreen(
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
+    val canManageInventory = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)
     val currency = business?.currencyCode ?: "NGN"
     val maxProducts = viewModel.maxProductsForPlan(subscription?.planCode)
 
@@ -144,13 +149,15 @@ fun ProductListScreen(
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { onNavigate(AppRoute.AddEditProduct(null)) },
-                containerColor = MaterialTheme.colorScheme.secondary,
-                contentColor = Color.White,
-                modifier = Modifier.testTag("add_product_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add product")
+            if (canManageInventory) {
+                FloatingActionButton(
+                    onClick = { onNavigate(AppRoute.AddEditProduct(null)) },
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("add_product_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add product")
+                }
             }
         }
     ) { innerPadding ->
@@ -230,11 +237,13 @@ fun ProductListScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (nearCap) WarningAmber else MaterialTheme.colorScheme.onSurface
                             )
-                            TextButton(
-                                onClick = { onNavigate(AppRoute.Subscriptions) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                            ) {
-                                Text(if (nearCap) "Upgrade Now" else "Upgrade")
+                            if (isBusinessOwner) {
+                                TextButton(
+                                    onClick = { onNavigate(AppRoute.Subscriptions) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(if (nearCap) "Upgrade Now" else "Upgrade")
+                                }
                             }
                         }
                         LinearProgressIndicator(
@@ -251,8 +260,8 @@ fun ProductListScreen(
                     icon = Icons.Default.Inventory2,
                     title = "No Products Found",
                     description = "Add products with cost, retail & wholesale prices to track stock levels and margins.",
-                    actionLabel = "Add Product",
-                    onAction = { onNavigate(AppRoute.AddEditProduct(null)) }
+                    actionLabel = if (canManageInventory) "Add Product" else null,
+                    onAction = if (canManageInventory) { { onNavigate(AppRoute.AddEditProduct(null)) } } else null
                 )
             } else {
                 LazyColumn(
@@ -342,6 +351,7 @@ fun AddEditProductScreen(
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val scannedCode by viewModel.scannedBarcode.collectAsStateWithLifecycle()
 
     val allProducts by viewModel.allProductsIncludingArchived.collectAsStateWithLifecycle()
@@ -599,7 +609,7 @@ fun AddEditProductScreen(
                                 unit = unit,
                                 expiryDate = expiryMs,
                                 imageUri = imageUriPath,
-                                performedBy = user?.fullName ?: biz.ownerName
+                                performedBy = activeOperatorName
                             ).map { Unit }
                         } else {
                             viewModel.opsRepo.updateProductMetadata(
@@ -615,7 +625,7 @@ fun AddEditProductScreen(
                                 unit = unit,
                                 expiryDate = expiryMs ?: existingProduct?.expiryDate,
                                 imageUri = imageUriPath,
-                                performedBy = user?.fullName ?: biz.ownerName,
+                                performedBy = activeOperatorName,
                                 clearImage = imageCleared
                             )
                         }
@@ -641,7 +651,9 @@ fun ProductDetailScreen(
     onBack: () -> Unit
 ) {
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
+    val canManageInventory = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)
     val currency = business?.currencyCode ?: "NGN"
     val bizId = business?.id ?: return
 
@@ -655,13 +667,13 @@ fun ProductDetailScreen(
                 title = product?.name ?: "Product Details",
                 onBack = onBack,
                 actions = {
-                    if (product != null) {
+                    if (product != null && canManageInventory) {
                         IconButton(onClick = { onNavigate(AppRoute.AddEditProduct(productId)) }) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit product")
                         }
                         IconButton(onClick = {
                             scope.launch {
-                                viewModel.opsRepo.archiveProduct(bizId, productId, !(product!!.isArchived), user?.fullName ?: "Owner")
+                                viewModel.opsRepo.archiveProduct(bizId, productId, !(product!!.isArchived), activeOperatorName)
                                 withContext(Dispatchers.Main) { onBack() }
                             }
                         }) {
@@ -713,14 +725,16 @@ fun ProductDetailScreen(
                             Text("Cost: ${FinanceEngine.formatMoney(p.purchasePriceMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
                             Text("Wholesale: ${FinanceEngine.formatMoney(p.wholesalePriceMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Button(
-                            onClick = { onNavigate(AppRoute.StockAdjust(p.id)) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Adjust Stock / Damage / Transfer")
+                        if (canManageInventory) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Button(
+                                onClick = { onNavigate(AppRoute.StockAdjust(p.id)) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Adjust Stock / Damage / Transfer")
+                            }
                         }
                     }
                 }
@@ -831,7 +845,7 @@ fun StockAdjustScreen(
     val products by viewModel.products.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
 
     var selectedProduct by remember(products, initialProductId) {
         mutableStateOf(products.firstOrNull { it.id == initialProductId } ?: products.firstOrNull())
@@ -922,7 +936,7 @@ fun StockAdjustScreen(
                             movementType = movementType,
                             quantityDelta = delta,
                             reason = reason,
-                            performedBy = user?.fullName ?: biz.ownerName,
+                            performedBy = activeOperatorName,
                             destinationBranchName = destBranch.takeIf { it.isNotBlank() }
                         )
                         withContext(Dispatchers.Main) {

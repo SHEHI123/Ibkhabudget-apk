@@ -17,7 +17,6 @@ import {
   Settings,
   ShieldCheck,
   Users,
-  Wallet,
   X
 } from "lucide-react";
 import { AdminPermission, AdminProfile, ROLE_META, hasPermission } from "@/lib/types";
@@ -132,9 +131,11 @@ export function AdminShell({
     <div className="flex h-full flex-col bg-[#123C2D] text-white">
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#16A36A] text-white shadow">
-            <Wallet className="h-5 w-5" />
-          </div>
+          <img
+            src="/ibkha-logo.jpg"
+            alt="IBKHABUDGET logo"
+            className="h-10 w-10 rounded-xl object-cover shadow border border-white/15"
+          />
           <div>
             <p className="text-sm font-bold tracking-wide">IBKHABUDGET</p>
             <p className="text-[10px] font-semibold tracking-widest text-emerald-300">

@@ -27,7 +27,8 @@ export default function SalesHistoryPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    activeOperatorName,
+    hasPermission,
     activeBusiness,
     businessSettings,
     sales,
@@ -73,7 +74,7 @@ export default function SalesHistoryPage() {
         items: selectedItems,
         productsById: prodMap,
         reason: reverseReason,
-        authorizedBy: userProfile?.fullName || firebaseUser.displayName || "Owner"
+        authorizedBy: activeOperatorName
       });
       notify(`Invoice ${selectedSale.invoiceNumber} reversed and stock restored.`, "success");
       setReverseReason("");
@@ -358,7 +359,7 @@ export default function SalesHistoryPage() {
               </a>
             </div>
 
-            {selectedSale.status !== "REVERSED" && (
+            {selectedSale.status !== "REVERSED" && hasPermission("REVERSE_SALE") && (
               <div className="mt-5 border-t border-brand-border pt-4 dark:border-brand-darkBorder">
                 <p className="text-xs font-bold text-red-600">Reverse / Refund Sale</p>
                 <div className="mt-2 flex gap-2">

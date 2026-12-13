@@ -12,10 +12,12 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState<string | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
+  const [slowHint, setSlowHint] = useState(false);
   const visitTrackedRef = useRef(false);
 
   const checkHealth = useCallback(async () => {
     setLoading(true);
+    setSlowHint(false);
     try {
       const res = await apiFetch<HealthStatus>("/api/health");
       setHealth(res);
@@ -34,6 +36,7 @@ export default function HomePage() {
 
   useEffect(() => {
     checkHealth();
+    const timer = setTimeout(() => setSlowHint(true), 4000);
     if (!visitTrackedRef.current) {
       visitTrackedRef.current = true;
       fetch("/api/track-visit", {
@@ -45,13 +48,23 @@ export default function HomePage() {
         })
       }).catch(() => {});
     }
+    return () => clearTimeout(timer);
   }, [checkHealth]);
 
   if (loading || !health) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F4F7F5] p-6">
-        <div className="w-full max-w-md">
+        <div className="w-full max-w-md space-y-4 text-center">
           <LoadingState label="Connecting to IBKHABUDGET platform backend..." />
+          {slowHint && (
+            <button
+              type="button"
+              onClick={checkHealth}
+              className="rounded-xl border border-[#CBD8D1] bg-white px-4 py-2 text-xs font-semibold text-[#123C2D] shadow-sm hover:bg-[#F4F7F5]"
+            >
+              Taking longer than expected? Retry Connection
+            </button>
+          )}
         </div>
       </div>
     );

@@ -44,63 +44,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "This payment has already been refunded." }, { status: 409 });
   }
 
-  if (provider === "PAYSTACK") {
-    const secret = (process.env.PAYSTACK_SECRET_KEY ?? "").trim();
-    if (!secret) {
-      return NextResponse.json(
-        { error: "PAYSTACK_SECRET_KEY is not configured on the server." },
-        { status: 503 }
-      );
-    }
-    const res = await fetch("https://api.paystack.co/refund", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        transaction: reference,
-        merchant_note: reason
-      })
-    });
-    const json = await res.json();
-    if (!res.ok || !json.status) {
-      return NextResponse.json(
-        { error: `Paystack refund rejected: ${json.message ?? "Gateway error"}` },
-        { status: 400 }
-      );
-    }
-  } else if (provider === "FLUTTERWAVE") {
-    const secret = (process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim();
-    const txId = String(payment.providerTransactionId ?? payment.provider_transaction_id ?? "").trim();
-    if (!secret || !txId) {
-      return NextResponse.json(
-        { error: "FLUTTERWAVE_SECRET_KEY and provider transaction ID are required for Flutterwave refunds." },
-        { status: 503 }
-      );
-    }
-    const res = await fetch(
-      `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(txId)}/refund`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${secret}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          amount: amountMinor / 100,
-          comments: reason
-        })
-      }
-    );
-    const json = await res.json();
-    if (!res.ok || json.status !== "success") {
-      return NextResponse.json(
-        { error: `Flutterwave refund rejected: ${json.message ?? "Gateway error"}` },
-        { status: 400 }
-      );
-    }
-  } else {
+  if (provider !== "PAYVESSEL" && provider !== "MANUAL") {
     return NextResponse.json({ error: `Unsupported provider: ${provider}` }, { status: 400 });
   }
 
@@ -127,9 +71,9 @@ export async function POST(req: Request) {
 
   await guard.db.collection("system_logs").add({
     level: "INFO",
-    service: provider === "PAYSTACK" ? "PAYSTACK_WEBHOOK" : "FLUTTERWAVE_WEBHOOK",
-    message: `Refunded payment ${reference} (${amountMinor} minor)`,
-    metadata: { paymentId: paymentSnap.id, reason },
+    service: "PAYVESSEL_WEBHOOK",
+    message: `Recorded refund & cancelled subscription for ${reference} (${amountMinor} minor)`,
+    metadata: { paymentId: paymentSnap.id, provider, reason },
     createdAt: FieldValue.serverTimestamp()
   });
 
@@ -141,7 +85,7 @@ export async function POST(req: Request) {
     resourceId: paymentSnap.id,
     justification: reason,
     req,
-    metadata: { reference, amountMinor }
+    metadata: { reference, provider, amountMinor }
   });
 
   return NextResponse.json({ ok: true });

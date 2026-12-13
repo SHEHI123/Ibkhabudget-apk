@@ -56,7 +56,7 @@ export const ROLE_META: Record<
   },
   FINANCE_ADMIN: {
     label: "Finance Admin",
-    description: "Manages subscription pricing, Paystack/Flutterwave verification, refunds, and revenue.",
+    description: "Manages subscription pricing, PayVessel verification, refunds, and revenue.",
     requiresMfa: true
   },
   SUPPORT_AGENT: {

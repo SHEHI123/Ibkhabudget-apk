@@ -125,22 +125,26 @@ class SyncWorker(
             syncService.syncUserProfileAndEnsureFreeSub(firebaseUser)
                 .onSuccess { suspended -> prefsStore.setAccountSuspended(suspended) }
 
+            val userEmail = (authDao.getUserById(uid)?.email ?: firebaseUser.email.orEmpty()).trim().lowercase()
+            val accessibleBizMap = authDao.getAccessibleBusinesses(uid, userEmail).associateBy { it.id }
+
             val pending = govDao.getPendingSyncItems()
                 .sortedWith(compareBy({ collectionPriority(it.tableName) }, { it.createdAt }))
             var syncedCount = 0
             var lastError: String? = null
 
             for (item in pending) {
-                val biz = authDao.getBusiness(item.businessId)
+                val biz = authDao.getBusiness(item.businessId) ?: accessibleBizMap[item.businessId]
                 val belongsToCurrentUser = when {
-                    biz != null -> biz.ownerUserId == uid
+                    biz != null -> biz.ownerUserId == uid || accessibleBizMap.containsKey(biz.id)
                     item.tableName == "subscription_payments" -> item.businessId == uid
                     else -> false
                 }
                 if (!belongsToCurrentUser) continue
+                val effectiveOwnerId = biz?.ownerUserId ?: uid
 
                 govDao.updateSyncItem(item.copy(status = "IN_PROGRESS", updatedAt = System.currentTimeMillis()))
-                val result = syncService.pushSyncQueueItem(item, uid)
+                val result = syncService.pushSyncQueueItem(item, effectiveOwnerId)
                 if (result.isSuccess) {
                     govDao.updateSyncItem(
                         item.copy(
@@ -173,7 +177,7 @@ class SyncWorker(
 
             val now = System.currentTimeMillis()
             if (lastError == null) {
-                runCatching { syncService.pullAllForUser(uid) }
+                runCatching { syncService.pullAllForUser(uid, firebaseUser) }
                 prefsStore.setLastSyncedAt(now)
                 govDao.pruneSyncedItems(now - 7L * 24 * 60 * 60 * 1000)
                 if (syncedCount > 0 && prefs.activeBusinessId != null) {

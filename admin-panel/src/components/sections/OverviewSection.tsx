@@ -167,7 +167,7 @@ export function OverviewSection({ token }: { token: string }) {
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h3 className="text-base font-bold text-[#18231D]">14-Day Verified Subscription Revenue</h3>
-              <p className="text-xs text-[#5A6B62]">Calculated live from verified Paystack & Flutterwave payments</p>
+              <p className="text-xs text-[#5A6B62]">Calculated live from verified PayVessel payments</p>
             </div>
             <button
               type="button"

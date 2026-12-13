@@ -52,14 +52,45 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == request.auth.uid;
     }
 
-    // --- Admin Registry (Read-only for self-check; managed server-side) ---
+    function isBusinessTenantAfter(businessId, ownerUserIdField) {
+      return isValidId(businessId) &&
+        isValidId(ownerUserIdField) &&
+        existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
+        getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == ownerUserIdField;
+    }
+
+    function hasStaffGrant(businessId) {
+      return isValidId(businessId) &&
+        exists(/databases/$(database)/documents/staff_access/$(businessId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/staff_access/$(businessId + '_' + request.auth.uid)).data.active == true;
+    }
+
+    function staffRole(businessId) {
+      return get(/databases/$(database)/documents/staff_access/$(businessId + '_' + request.auth.uid)).data.roleCode;
+    }
+
+    function isStaffWithRole(businessId, roles) {
+      return hasStaffGrant(businessId) && (staffRole(businessId) in roles);
+    }
+
+    function canCreateBusinessDoc(businessId, ownerUserIdField, allowedRoles) {
+      return (
+        incoming().ownerUserId == request.auth.uid &&
+        isBusinessOwnerAfter(businessId)
+      ) || (
+        isStaffWithRole(businessId, allowedRoles) &&
+        isBusinessTenantAfter(businessId, ownerUserIdField)
+      );
+    }
+
+    // --- Admin Registry & Server-Only Collections ---
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
       allow list, write: if false;
     }
 
-    // Server-only Admin Panel internal collections
     match /admin_users/{docId} { allow read, write: if false; }
+    match /admin_secrets/{docId} { allow read, write: if false; }
     match /admin_audit_logs/{docId} { allow read, write: if false; }
     match /controlled_support_access_grants/{docId} { allow read, write: if false; }
     match /system_logs/{docId} { allow read, write: if false; }
@@ -126,6 +157,18 @@ service cloud.firestore {
         d.staffName is string && d.staffName.size() >= 1 && d.staffName.size() <= 120 &&
         d.staffEmail is string && d.staffEmail.size() <= 200 &&
         d.staffPhone is string && d.staffPhone.size() <= 40 &&
+        d.roleCode in ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'INVENTORY_MANAGER', 'ACCOUNTANT'] &&
+        (!('branchId' in d) || isValidId(d.branchId)) &&
+        (!('operatorPinHash' in d) || (d.operatorPinHash is string && d.operatorPinHash.size() <= 128)) &&
+        d.active is bool &&
+        isValidTs(d.createdAt) && isValidTs(d.updatedAt);
+    }
+
+    function isValidStaffAccess(d) {
+      return isValidId(d.businessId) &&
+        isValidId(d.ownerUserId) &&
+        isValidId(d.staffUid) &&
+        isValidId(d.memberId) &&
         d.roleCode in ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'INVENTORY_MANAGER', 'ACCOUNTANT'] &&
         (!('branchId' in d) || isValidId(d.branchId)) &&
         d.active is bool &&
@@ -383,9 +426,15 @@ service cloud.firestore {
         d.planCode in ['FREE', 'STARTER', 'PROFESSIONAL', 'BUSINESS_PLUS'] &&
         d.billingCycle in ['MONTHLY', 'ANNUAL'] &&
         isNonNegInt(d.amountMinor) &&
-        d.provider in ['PAYSTACK', 'FLUTTERWAVE', 'MANUAL'] &&
+        d.provider in ['PAYVESSEL', 'MANUAL'] &&
         d.reference is string && d.reference.size() >= 1 && d.reference.size() <= 120 &&
         d.verificationStatus in ['PENDING_WEBHOOK', 'VERIFIED', 'FAILED', 'REFUNDED'] &&
+        (!('trackingReference' in d) || (d.trackingReference is string && d.trackingReference.size() <= 120)) &&
+        (!('virtualAccountNumber' in d) || (d.virtualAccountNumber is string && d.virtualAccountNumber.size() <= 40)) &&
+        (!('virtualBankName' in d) || (d.virtualBankName is string && d.virtualBankName.size() <= 120)) &&
+        (!('virtualAccountName' in d) || (d.virtualAccountName is string && d.virtualAccountName.size() <= 160)) &&
+        (!('accountExpiresAt' in d) || (d.accountExpiresAt is string && d.accountExpiresAt.size() <= 60)) &&
+        (!('providerTransactionId' in d) || (d.providerTransactionId is string && d.providerTransactionId.size() <= 120)) &&
         (!('refundStatus' in d) || (d.refundStatus is string && d.refundStatus.size() <= 40)) &&
         (!('refundReason' in d) || (d.refundReason is string && d.refundReason.size() <= 300)) &&
         (!('verifiedByAdminId' in d) || (d.verifiedByAdminId is string && d.verifiedByAdminId.size() <= 128)) &&
@@ -448,8 +497,87 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /staff_access/{grantId} {
+      allow get: if isSignedIn() && isValidId(grantId) && (
+        existing().staffUid == request.auth.uid ||
+        existing().ownerUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.staffUid == request.auth.uid ||
+        resource.data.ownerUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(grantId) &&
+        isValidStaffAccess(incoming()) &&
+        grantId == incoming().businessId + '_' + incoming().staffUid &&
+        incoming().keys().hasAll(['businessId', 'ownerUserId', 'staffUid', 'memberId', 'roleCode', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['businessId', 'ownerUserId', 'staffUid', 'memberId', 'roleCode', 'branchId', 'active', 'createdAt', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUserId == request.auth.uid &&
+            isBusinessOwnerAfter(incoming().businessId)
+          ) ||
+          (
+            incoming().staffUid == request.auth.uid &&
+            incoming().active == true &&
+            exists(/databases/$(database)/documents/business_members/$(incoming().memberId)) &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.businessId == incoming().businessId &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.ownerUserId == incoming().ownerUserId &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.active == true &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.roleCode == incoming().roleCode &&
+            (
+              get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.userId == request.auth.uid ||
+              (
+                request.auth.token.email_verified == true &&
+                get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.staffEmail == request.auth.token.email
+              )
+            )
+          )
+        );
+      allow update: if isSignedIn() && isValidId(grantId) &&
+        isValidStaffAccess(incoming()) &&
+        incoming().businessId == existing().businessId &&
+        incoming().ownerUserId == existing().ownerUserId &&
+        incoming().staffUid == existing().staffUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'roleCode', 'branchId', 'active', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUserId == request.auth.uid
+          ) ||
+          (
+            existing().staffUid == request.auth.uid &&
+            incoming().active == true &&
+            exists(/databases/$(database)/documents/business_members/$(incoming().memberId)) &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.businessId == incoming().businessId &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.ownerUserId == incoming().ownerUserId &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.active == true &&
+            get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.roleCode == incoming().roleCode &&
+            (
+              get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.userId == request.auth.uid ||
+              (
+                request.auth.token.email_verified == true &&
+                get(/databases/$(database)/documents/business_members/$(incoming().memberId)).data.staffEmail == request.auth.token.email
+              )
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(grantId) && (
+        existing().ownerUserId == request.auth.uid ||
+        existing().staffUid == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
     match /businesses/{businessId} {
-      allow get: if isSignedIn() && isValidId(businessId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(businessId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(businessId) ||
+        isAdmin()
+      );
       allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
@@ -464,7 +592,7 @@ service cloud.firestore {
         isValidBusiness(incoming()) && (
           isAdmin() ||
           (
-            existing().ownerUserId == request.auth.uid &&
+            (existing().ownerUserId == request.auth.uid || isStaffWithRole(businessId, ['OWNER', 'ADMIN'])) &&
             incoming().ownerUserId == existing().ownerUserId &&
             incoming().createdAt == existing().createdAt &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'logoUri', 'ownerName', 'phone', 'email', 'address', 'country', 'currencyCode', 'taxRatePercent', 'taxEnabled', 'updatedAt'])
@@ -475,17 +603,24 @@ service cloud.firestore {
     }
 
     match /branches/{branchId} {
-      allow get: if isSignedIn() && isValidId(branchId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(branchId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(branchId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'name', 'address', 'phone', 'defaultBranch', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'name', 'address', 'phone', 'defaultBranch', 'createdAt', 'updatedAt']) &&
-        isValidBranch(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidBranch(incoming());
       allow update: if isSignedIn() && isValidId(branchId) && isValidBranch(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
@@ -496,17 +631,24 @@ service cloud.firestore {
     }
 
     match /business_settings/{settingId} {
-      allow get: if isSignedIn() && isValidId(settingId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(settingId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(settingId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'createdAt', 'updatedAt']) &&
-        isValidBusinessSettings(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidBusinessSettings(incoming());
       allow update: if isSignedIn() && isValidId(settingId) && isValidBusinessSettings(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
@@ -517,114 +659,191 @@ service cloud.firestore {
     }
 
     match /business_members/{memberId} {
-      allow get: if isSignedIn() && isValidId(memberId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(memberId) && (
+        existing().ownerUserId == request.auth.uid ||
+        existing().userId == request.auth.uid ||
+        (request.auth.token.email_verified == true && existing().staffEmail == request.auth.token.email) ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        resource.data.userId == request.auth.uid ||
+        (request.auth.token.email_verified == true && resource.data.staffEmail == request.auth.token.email) ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(memberId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'staffName', 'staffEmail', 'staffPhone', 'roleCode', 'active', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'userId', 'staffName', 'staffEmail', 'staffPhone', 'roleCode', 'branchId', 'active', 'createdAt', 'updatedAt']) &&
-        isValidBusinessMember(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'userId', 'staffName', 'staffEmail', 'staffPhone', 'roleCode', 'branchId', 'operatorPinHash', 'active', 'createdAt', 'updatedAt']) &&
+        isValidBusinessMember(incoming());
       allow update: if isSignedIn() && isValidId(memberId) && isValidBusinessMember(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'staffName', 'staffEmail', 'staffPhone', 'roleCode', 'branchId', 'active', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'staffName', 'staffEmail', 'staffPhone', 'roleCode', 'branchId', 'operatorPinHash', 'active', 'updatedAt'])
+        ) || (
+          request.auth.token.email_verified == true &&
+          existing().staffEmail == request.auth.token.email &&
+          existing().active == true &&
+          incoming().userId == request.auth.uid &&
+          incoming().ownerUserId == existing().ownerUserId &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(memberId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(memberId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN']) ||
+        isAdmin()
+      );
     }
 
     match /categories/{categoryId} {
-      allow get: if isSignedIn() && isValidId(categoryId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(categoryId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(categoryId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'name', 'description', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'name', 'description', 'createdAt', 'updatedAt']) &&
-        isValidCategory(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidCategory(incoming());
       allow update: if isSignedIn() && isValidId(categoryId) && isValidCategory(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(categoryId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(categoryId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER']) ||
+        isAdmin()
+      );
     }
 
     match /expense_categories/{categoryId} {
-      allow get: if isSignedIn() && isValidId(categoryId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(categoryId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(categoryId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'name', 'iconKey', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'name', 'iconKey', 'createdAt', 'updatedAt']) &&
-        isValidExpenseCategory(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidExpenseCategory(incoming());
       allow update: if isSignedIn() && isValidId(categoryId) && isValidExpenseCategory(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconKey', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(categoryId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(categoryId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT']) ||
+        isAdmin()
+      );
     }
 
     match /products/{productId} {
-      allow get: if isSignedIn() && isValidId(productId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(productId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(productId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'categoryName', 'name', 'sku', 'barcode', 'purchasePriceMinor', 'sellingPriceMinor', 'wholesalePriceMinor', 'quantity', 'minStockLevel', 'unit', 'archived', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'categoryId', 'categoryName', 'name', 'sku', 'barcode', 'imageUri', 'purchasePriceMinor', 'sellingPriceMinor', 'wholesalePriceMinor', 'quantity', 'minStockLevel', 'unit', 'expiryDate', 'archived', 'createdAt', 'updatedAt']) &&
-        isValidProduct(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidProduct(incoming());
       allow update: if isSignedIn() && isValidId(productId) && isValidProduct(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'categoryId', 'categoryName', 'name', 'sku', 'barcode', 'imageUri', 'purchasePriceMinor', 'sellingPriceMinor', 'wholesalePriceMinor', 'quantity', 'minStockLevel', 'unit', 'expiryDate', 'archived', 'updatedAt'])
+        ) || (
+          isStaffWithRole(existing().businessId, ['CASHIER']) &&
+          incoming().ownerUserId == existing().ownerUserId &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(productId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(productId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER']) ||
+        isAdmin()
+      );
     }
 
     match /stock_movements/{movementId} {
-      allow get: if isSignedIn() && isValidId(movementId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(movementId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(movementId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'CASHIER']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'productId', 'productName', 'movementType', 'quantityDelta', 'quantityAfter', 'unitCostMinor', 'reason', 'performedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'productId', 'productName', 'movementType', 'quantityDelta', 'quantityAfter', 'unitCostMinor', 'reason', 'referenceId', 'performedBy', 'createdAt', 'updatedAt']) &&
-        isValidStockMovement(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidStockMovement(incoming());
       allow update: if isAdmin() && isValidId(movementId) && isValidStockMovement(incoming());
       allow delete: if isAdmin() && isValidId(movementId);
     }
 
     match /sales/{saleId} {
-      allow get: if isSignedIn() && isValidId(saleId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(saleId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(saleId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'invoiceNumber', 'customerName', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'totalCostMinor', 'amountPaidMinor', 'balanceDueMinor', 'paymentMethod', 'status', 'notes', 'cashierName', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'invoiceNumber', 'customerId', 'customerName', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'totalCostMinor', 'amountPaidMinor', 'balanceDueMinor', 'paymentMethod', 'status', 'notes', 'cashierName', 'createdAt', 'updatedAt']) &&
-        isValidSale(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidSale(incoming());
       allow update: if isSignedIn() && isValidId(saleId) && isValidSale(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER'])) &&
           existing().status != 'REVERSED' &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
@@ -636,41 +855,62 @@ service cloud.firestore {
     }
 
     match /sale_items/{itemId} {
-      allow get: if isSignedIn() && isValidId(itemId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(itemId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(itemId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'saleId', 'productId', 'productName', 'quantity', 'unitSellingPriceMinor', 'unitPurchaseCostMinor', 'lineTotalMinor', 'lineCostMinor', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'saleId', 'productId', 'productName', 'quantity', 'unitSellingPriceMinor', 'unitPurchaseCostMinor', 'lineTotalMinor', 'lineCostMinor', 'createdAt', 'updatedAt']) &&
-        isValidSaleItem(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidSaleItem(incoming());
       allow update, delete: if isAdmin() && isValidId(itemId);
     }
 
     match /sale_payments/{paymentId} {
-      allow get: if isSignedIn() && isValidId(paymentId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(paymentId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(paymentId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'saleId', 'paymentMethod', 'amountMinor', 'reference', 'receivedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'saleId', 'paymentMethod', 'amountMinor', 'reference', 'receivedBy', 'createdAt', 'updatedAt']) &&
-        isValidSalePayment(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidSalePayment(incoming());
       allow update, delete: if isAdmin() && isValidId(paymentId);
     }
 
     match /purchases/{purchaseId} {
-      allow get: if isSignedIn() && isValidId(purchaseId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(purchaseId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(purchaseId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'supplierName', 'invoiceNumber', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'amountPaidMinor', 'balanceDueMinor', 'status', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'supplierId', 'supplierName', 'invoiceNumber', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'amountPaidMinor', 'balanceDueMinor', 'status', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
-        isValidPurchase(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidPurchase(incoming());
       allow update: if isSignedIn() && isValidId(purchaseId) && isValidPurchase(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT'])) &&
           existing().status != 'RETURNED' &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
@@ -682,83 +922,126 @@ service cloud.firestore {
     }
 
     match /purchase_items/{itemId} {
-      allow get: if isSignedIn() && isValidId(itemId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(itemId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(itemId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'purchaseId', 'productId', 'productName', 'quantity', 'unitPurchasePriceMinor', 'lineTotalMinor', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'purchaseId', 'productId', 'productName', 'quantity', 'unitPurchasePriceMinor', 'lineTotalMinor', 'createdAt', 'updatedAt']) &&
-        isValidPurchaseItem(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidPurchaseItem(incoming());
       allow update, delete: if isAdmin() && isValidId(itemId);
     }
 
     match /suppliers/{supplierId} {
-      allow get: if isSignedIn() && isValidId(supplierId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(supplierId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(supplierId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'name', 'contactPerson', 'phone', 'email', 'address', 'notes', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'name', 'contactPerson', 'phone', 'email', 'address', 'notes', 'createdAt', 'updatedAt']) &&
-        isValidSupplier(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidSupplier(incoming());
       allow update: if isSignedIn() && isValidId(supplierId) && isValidSupplier(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'address', 'notes', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(supplierId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(supplierId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER']) ||
+        isAdmin()
+      );
     }
 
     match /supplier_payments/{paymentId} {
-      allow get: if isSignedIn() && isValidId(paymentId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(paymentId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(paymentId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'supplierId', 'amountMinor', 'paymentMethod', 'reference', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'supplierId', 'purchaseId', 'amountMinor', 'paymentMethod', 'reference', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
-        isValidSupplierPayment(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidSupplierPayment(incoming());
       allow update, delete: if isAdmin() && isValidId(paymentId);
     }
 
     match /customers/{customerId} {
-      allow get: if isSignedIn() && isValidId(customerId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(customerId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(customerId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'fullName', 'phone', 'address', 'email', 'notes', 'registeredAt', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'fullName', 'phone', 'address', 'email', 'notes', 'registeredAt', 'createdAt', 'updatedAt']) &&
-        isValidCustomer(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidCustomer(incoming());
       allow update: if isSignedIn() && isValidId(customerId) && isValidCustomer(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'address', 'email', 'notes', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(customerId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(customerId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER']) ||
+        isAdmin()
+      );
     }
 
     match /customer_debts/{debtId} {
-      allow get: if isSignedIn() && isValidId(debtId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(debtId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(debtId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'customerId', 'customerName', 'invoiceNumber', 'originalAmountMinor', 'adjustmentsMinor', 'notes', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'customerId', 'customerName', 'saleId', 'invoiceNumber', 'originalAmountMinor', 'adjustmentsMinor', 'dueDate', 'notes', 'createdAt', 'updatedAt']) &&
-        isValidCustomerDebt(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidCustomerDebt(incoming());
       allow update: if isSignedIn() && isValidId(debtId) && isValidCustomerDebt(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().originalAmountMinor == existing().originalAmountMinor &&
@@ -770,74 +1053,113 @@ service cloud.firestore {
     }
 
     match /debt_payments/{paymentId} {
-      allow get: if isSignedIn() && isValidId(paymentId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(paymentId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(paymentId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'debtId', 'customerId', 'amountMinor', 'paymentMethod', 'receiptNumber', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'debtId', 'customerId', 'amountMinor', 'paymentMethod', 'receiptNumber', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
-        isValidDebtPayment(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidDebtPayment(incoming());
       allow update, delete: if isAdmin() && isValidId(paymentId);
     }
 
     match /expenses/{expenseId} {
-      allow get: if isSignedIn() && isValidId(expenseId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(expenseId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(expenseId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'title', 'categoryName', 'amountMinor', 'description', 'paymentMethod', 'transactionDate', 'recordedBy', 'editHistoryJson', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'title', 'categoryName', 'amountMinor', 'description', 'paymentMethod', 'transactionDate', 'receiptImageUri', 'recordedBy', 'editHistoryJson', 'createdAt', 'updatedAt']) &&
-        isValidExpense(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidExpense(incoming());
       allow update: if isSignedIn() && isValidId(expenseId) && isValidExpense(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT'])) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'categoryName', 'amountMinor', 'description', 'paymentMethod', 'transactionDate', 'receiptImageUri', 'editHistoryJson', 'updatedAt'])
         )
       );
-      allow delete: if isSignedIn() && isValidId(expenseId) && (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(expenseId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT']) ||
+        isAdmin()
+      );
     }
 
     match /cash_transactions/{txId} {
-      allow get: if isSignedIn() && isValidId(txId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(txId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(txId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'direction', 'sourceType', 'referenceId', 'paymentMethod', 'amountMinor', 'description', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'direction', 'sourceType', 'referenceId', 'paymentMethod', 'amountMinor', 'description', 'createdAt', 'updatedAt']) &&
-        isValidCashTransaction(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidCashTransaction(incoming());
       allow update, delete: if isAdmin() && isValidId(txId);
     }
 
     match /returns/{returnId} {
-      allow get: if isSignedIn() && isValidId(returnId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(returnId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(returnId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'returnType', 'totalAmountMinor', 'reason', 'authorizedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'saleId', 'purchaseId', 'returnType', 'totalAmountMinor', 'reason', 'authorizedBy', 'createdAt', 'updatedAt']) &&
-        isValidReturnRecord(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidReturnRecord(incoming());
       allow update, delete: if isAdmin() && isValidId(returnId);
     }
 
     match /notifications/{notificationId} {
-      allow get: if isSignedIn() && isValidId(notificationId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(notificationId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'type', 'title', 'message', 'read', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'type', 'title', 'message', 'referenceId', 'read', 'createdAt', 'updatedAt']) &&
-        isValidNotificationRecord(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidNotificationRecord(incoming());
       allow update: if isSignedIn() && isValidId(notificationId) && isValidNotificationRecord(incoming()) && (
         isAdmin() || (
-          existing().ownerUserId == request.auth.uid &&
+          (existing().ownerUserId == request.auth.uid || hasStaffGrant(existing().businessId)) &&
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
@@ -848,14 +1170,21 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
-      allow get: if isSignedIn() && isValidId(logId) && (existing().ownerUserId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerUserId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(logId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() && isValidId(logId) &&
-        incoming().ownerUserId == request.auth.uid &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'INVENTORY_MANAGER', 'ACCOUNTANT']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'details', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'details', 'createdAt', 'updatedAt']) &&
-        isValidAuditLog(incoming()) &&
-        isBusinessOwnerAfter(incoming().businessId);
+        isValidAuditLog(incoming());
       allow update, delete: if isAdmin() && isValidId(logId);
     }
 
@@ -899,7 +1228,7 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().verificationStatus == 'PENDING_WEBHOOK' &&
         incoming().keys().hasAll(['userId', 'subscriptionId', 'planCode', 'billingCycle', 'amountMinor', 'provider', 'reference', 'verificationStatus', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'subscriptionId', 'planCode', 'billingCycle', 'amountMinor', 'provider', 'reference', 'verificationStatus', 'refundStatus', 'refundReason', 'verifiedByAdminId', 'verifiedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'subscriptionId', 'planCode', 'billingCycle', 'amountMinor', 'provider', 'reference', 'verificationStatus', 'trackingReference', 'virtualAccountNumber', 'virtualBankName', 'virtualAccountName', 'accountExpiresAt', 'providerTransactionId', 'refundStatus', 'refundReason', 'verifiedByAdminId', 'verifiedAt', 'createdAt', 'updatedAt']) &&
         isValidSubscriptionPayment(incoming());
       allow update, delete: if isAdmin() && isValidId(paymentId) && isValidSubscriptionPayment(incoming());
     }

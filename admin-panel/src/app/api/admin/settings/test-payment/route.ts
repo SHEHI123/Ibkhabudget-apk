@@ -1,100 +1,74 @@
-import crypto from "crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import {
+  confirmPayVesselTransaction,
+  getPayVesselConfig,
+  verifyPayVesselWebhookSignature
+} from "@/lib/payvessel";
 import { requireAdminSession } from "@/lib/security";
-
-interface GatewayTestResult {
-  configured: boolean;
-  ok: boolean;
-  message: string;
-}
+import crypto from "crypto";
 
 export async function POST(req: Request) {
   const guard = await requireAdminSession(req, "settings:read");
   if (!guard.ok) return guard.response;
 
-  const paystackSecret = (process.env.PAYSTACK_SECRET_KEY ?? "").trim();
-  const flwSecret = (process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim();
-  const flwHash = (process.env.FLUTTERWAVE_SECRET_HASH ?? "").trim();
+  const pv = await getPayVesselConfig(guard.db);
 
-  let paystack: GatewayTestResult;
-  if (!paystackSecret) {
-    paystack = {
+  let payvessel = {
+    configured: Boolean(pv.apiKey && pv.apiSecret && pv.businessId),
+    ok: false,
+    mode: pv.mode,
+    message: ""
+  };
+
+  if (!pv.apiKey || !pv.apiSecret || !pv.businessId) {
+    payvessel = {
       configured: false,
       ok: false,
-      message: "PAYSTACK_SECRET_KEY is not set in server environment variables."
+      mode: pv.mode,
+      message:
+        "Enter PayVessel API Key, Secret Key, and Business ID above and save before testing."
     };
   } else {
-    try {
-      const samplePayload = JSON.stringify({ event: "charge.success", ping: true });
-      const digest = crypto.createHmac("sha512", paystackSecret).update(samplePayload).digest("hex");
-      const hmacSelfOk = crypto.timingSafeEqual(Buffer.from(digest), Buffer.from(digest));
-      const res = await fetch("https://api.paystack.co/transaction?perPage=1", {
-        headers: { Authorization: `Bearer ${paystackSecret}` }
-      });
-      const json = (await res.json()) as { status?: boolean; message?: string };
-      paystack = {
-        configured: true,
-        ok: res.ok && Boolean(json.status) && hmacSelfOk,
-        message:
-          res.ok && json.status
-            ? "Connected to Paystack API & HMAC-SHA512 webhook signature ready."
-            : `Paystack API returned ${res.status}: ${json.message ?? "Check secret key"}`
-      };
-    } catch (err) {
-      paystack = {
-        configured: true,
-        ok: false,
-        message: err instanceof Error ? err.message : "Network error reaching Paystack"
-      };
-    }
-  }
+    const sampleBody = JSON.stringify({ event: "transaction.success", ping: true });
+    const sig = crypto
+      .createHmac("sha512", pv.apiSecret)
+      .update(sampleBody)
+      .digest("hex");
+    const hmacOk = verifyPayVesselWebhookSignature(sampleBody, sig, pv.apiSecret);
 
-  let flutterwave: GatewayTestResult;
-  if (!flwSecret) {
-    flutterwave = {
-      configured: false,
-      ok: false,
-      message: "FLUTTERWAVE_SECRET_KEY is not set in server environment variables."
+    const probe = await confirmPayVesselTransaction(pv, `PING_${Date.now()}`);
+    const authRejected = probe.httpStatus === 401 || probe.httpStatus === 403;
+    const reachable =
+      !authRejected &&
+      typeof probe.httpStatus === "number" &&
+      probe.httpStatus > 0 &&
+      probe.httpStatus < 500;
+
+    payvessel = {
+      configured: true,
+      ok: hmacOk && reachable,
+      mode: pv.mode,
+      message:
+        hmacOk && reachable
+          ? `Connected to PayVessel (${pv.mode}) & HMAC-SHA512 webhook verification ready.`
+          : authRejected
+            ? `PayVessel rejected API credentials (HTTP ${probe.httpStatus}): ${probe.message}`
+            : `PayVessel check failed: ${probe.message}`
     };
-  } else {
-    try {
-      const res = await fetch("https://api.flutterwave.com/v3/banks/NG", {
-        headers: { Authorization: `Bearer ${flwSecret}` }
-      });
-      const json = (await res.json()) as { status?: string; message?: string };
-      flutterwave = {
-        configured: true,
-        ok: res.ok && json.status === "success",
-        message:
-          res.ok && json.status === "success"
-            ? flwHash
-              ? "Connected to Flutterwave API & verif-hash webhook secret ready."
-              : "Connected to Flutterwave API (add FLUTTERWAVE_SECRET_HASH for automatic webhook verification)."
-            : `Flutterwave API returned ${res.status}: ${json.message ?? "Check secret key"}`
-      };
-    } catch (err) {
-      flutterwave = {
-        configured: true,
-        ok: false,
-        message: err instanceof Error ? err.message : "Network error reaching Flutterwave"
-      };
-    }
   }
 
   await guard.db.collection("system_logs").add({
-    level: "INFO",
+    level: payvessel.ok ? "INFO" : "WARN",
     service: "API",
-    message: `Payment API diagnostic test ran by ${guard.admin.email}: Paystack=${paystack.ok}, Flutterwave=${flutterwave.ok}`,
-    metadata: { paystackOk: paystack.ok, flutterwaveOk: flutterwave.ok, flwHashConfigured: Boolean(flwHash) },
+    message: `PayVessel diagnostic run by ${guard.admin.email} (${pv.mode}): ok=${payvessel.ok}`,
+    metadata: { ok: payvessel.ok, mode: pv.mode, configured: payvessel.configured },
     createdAt: FieldValue.serverTimestamp()
   });
 
   return NextResponse.json({
     ok: true,
-    paystack,
-    flutterwave,
-    webhookHashConfigured: Boolean(flwHash),
+    payvessel,
     testedAt: new Date().toISOString()
   });
 }

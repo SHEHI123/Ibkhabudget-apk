@@ -12,6 +12,9 @@ import com.example.core.finance.FinanceEngine
 import com.example.core.finance.FinancialSummary
 import com.example.core.firebase.FirebaseErrorHandler
 import com.example.core.firebase.OperationType
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
+import com.example.core.security.SecurityUtils
 import com.example.data.local.AppPreferences
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -52,9 +55,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +111,18 @@ sealed interface LaunchState {
     ) : LaunchState
 }
 
+data class PayVesselAccountUi(
+    val reference: String,
+    val trackingReference: String,
+    val bankName: String,
+    val accountNumber: String,
+    val accountName: String,
+    val expireDate: String,
+    val amountMinor: Long,
+    val planCode: String,
+    val billingCycle: String
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     application: Application,
@@ -142,6 +159,12 @@ class MainViewModel(
 
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage
+
+    private val _activeOperator = MutableStateFlow<com.example.data.local.entity.BusinessMemberEntity?>(null)
+    val activeOperator: StateFlow<com.example.data.local.entity.BusinessMemberEntity?> = _activeOperator
+
+    private val _payVesselAccount = MutableStateFlow<PayVesselAccountUi?>(null)
+    val payVesselAccount: StateFlow<PayVesselAccountUi?> = _payVesselAccount
 
     init {
         viewModelScope.launch {
@@ -230,6 +253,11 @@ class MainViewModel(
                 authRepo.setAccountSuspended(state.suspended)
             }
         }
+        viewModelScope.launch {
+            preferences.map { it.activeBusinessId }.distinctUntilChanged().collect {
+                _activeOperator.value = null
+            }
+        }
     }
 
     val currentUser: StateFlow<UserEntity?> = authRepo.observeUser(userId)
@@ -305,6 +333,89 @@ class MainViewModel(
 
     val staffMembers: StateFlow<List<BusinessMemberEntity>> = forActiveBusiness { authRepo.observeMembers(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentRoleCode: StateFlow<String> = combine(
+        activeBusiness,
+        staffMembers,
+        _activeOperator,
+        currentUser
+    ) { biz, members, op, user ->
+        if (op != null && op.businessId == biz?.id && op.isActive) {
+            op.roleCode
+        } else if (biz == null || biz.ownerUserId == userId) {
+            "OWNER"
+        } else {
+            val email = user?.email?.trim().orEmpty()
+            val matched = members.firstOrNull { m ->
+                m.isActive && (
+                    m.userId == userId ||
+                        (email.isNotBlank() && m.staffEmail.equals(email, ignoreCase = true))
+                    )
+            }
+            matched?.roleCode ?: "CASHIER"
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "OWNER")
+
+    val isBusinessOwner: StateFlow<Boolean> = combine(activeBusiness, _activeOperator) { biz, op ->
+        op == null && (biz == null || biz.ownerUserId == userId)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val activeOperatorName: StateFlow<String> = combine(
+        _activeOperator,
+        currentUser,
+        activeBusiness
+    ) { op, user, biz ->
+        when {
+            op != null && op.businessId == biz?.id -> op.staffName
+            !user?.fullName.isNullOrBlank() -> user!!.fullName
+            !biz?.ownerName.isNullOrBlank() -> biz!!.ownerName
+            else -> "Owner"
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "Owner")
+
+    fun hasPermission(permission: AppPermission): Boolean {
+        return RolePermissionHelper.hasPermission(currentRoleCode.value, permission)
+    }
+
+    fun switchOperator(member: BusinessMemberEntity?, pin: String): Result<Unit> {
+        if (member == null) {
+            _activeOperator.value = null
+            _uiMessage.value = "Switched back to ${currentUser.value?.fullName ?: "Primary Account"}"
+            return Result.success(Unit)
+        }
+        if (!member.isActive) {
+            return Result.failure(IllegalStateException("This staff member is currently disabled"))
+        }
+        if (!member.pinCodeHash.isNullOrBlank()) {
+            if (!SecurityUtils.verifyOperatorPin(pin.trim(), member.pinCodeHash)) {
+                return Result.failure(IllegalArgumentException("Incorrect operator PIN"))
+            }
+        }
+        _activeOperator.value = member
+        _uiMessage.value = "Shift active: ${member.staffName} (${RolePermissionHelper.roleLabel(member.roleCode)})"
+        return Result.success(Unit)
+    }
+
+    fun setPayVesselAccount(account: PayVesselAccountUi?) {
+        _payVesselAccount.value = account
+    }
+
+    fun refreshStaffClaims() {
+        viewModelScope.launch {
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val email = firebaseUser?.email ?: currentUser.value?.email.orEmpty()
+            val res = authRepo.refreshStaffClaims(firebaseUser)
+            res.onSuccess { claimed ->
+                _uiMessage.value = if (claimed > 0) {
+                    "Joined $claimed team workspace(s) for $email"
+                } else {
+                    "Checked invites for $email"
+                }
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not check team invites"
+            }
+        }
+    }
 
     val notifications: StateFlow<List<NotificationEntity>> = forActiveBusiness { authRepo.observeNotifications(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -635,7 +746,7 @@ class MainViewModel(
     ) {
         val biz = activeBusiness.value ?: return
         val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
-        val cashier = currentUser.value?.fullName ?: biz.ownerName
+        val cashier = activeOperatorName.value
         val lines = _cart.value.map {
             CartLineRequest(it.product.id, it.quantity, it.unitPriceMinor)
         }
@@ -677,7 +788,7 @@ class MainViewModel(
     ) {
         val biz = activeBusiness.value ?: return
         val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
-        val actor = currentUser.value?.fullName ?: biz.ownerName
+        val actor = activeOperatorName.value
         viewModelScope.launch {
             val res = opsRepo.completePurchase(
                 businessId = biz.id,
@@ -725,7 +836,8 @@ class MainViewModel(
 
     fun refreshCloudBillingStatus() {
         viewModelScope.launch {
-            val res = authRepo.refreshCloudBillingStatus(userId)
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val res = authRepo.refreshCloudBillingStatus(userId, firebaseUser)
             res.onSuccess {
                 _uiMessage.value = "Refreshed subscription status from Firebase"
             }.onFailure {
@@ -827,6 +939,8 @@ class MainViewModel(
                 GoogleAuthHelper.signOutWithCredentialClear(context) {
                     authRepo.logout()
                     _pinUnlocked.value = false
+                    _activeOperator.value = null
+                    _payVesselAccount.value = null
                     clearCart()
                 }
             } finally {

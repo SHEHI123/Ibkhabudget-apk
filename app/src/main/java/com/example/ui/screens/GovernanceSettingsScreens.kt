@@ -32,16 +32,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,6 +59,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -71,14 +79,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
@@ -86,7 +95,10 @@ import com.example.BuildConfig
 import com.example.core.finance.FinanceEngine
 import com.example.core.media.MediaStorageHelper
 import com.example.core.notifications.LocalNotificationHelper
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.core.security.SecurityUtils
+import com.example.data.local.entity.BusinessMemberEntity
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
 import com.example.ui.components.IbkhaLogoAvatar
@@ -94,6 +106,7 @@ import com.example.ui.components.IbkhaTopBar
 import com.example.ui.components.StatusPill
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.DangerRed
+import com.example.ui.theme.DangerRedContainer
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.MonoFontFamily
@@ -101,6 +114,7 @@ import com.example.ui.theme.OnEmeraldContainer
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.PayVesselAccountUi
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +142,10 @@ fun ProfileScreen(
     val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val pendingSync by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isLoggingOut by viewModel.isLoggingOut.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
+    val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -159,14 +177,46 @@ fun ProfileScreen(
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(user?.fullName ?: "Business Owner", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                        Text(activeOperatorName, style = MaterialTheme.typography.titleLarge, color = Color.White)
                         Text(user?.email ?: "", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD1FAE5))
-                        Spacer(modifier = Modifier.height(4.dp))
-                        StatusPill(
-                            text = "${subscription?.planCode ?: "FREE"} PLAN",
-                            containerColor = EmeraldGreen,
-                            contentColor = Color.White
-                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusPill(
+                                text = RolePermissionHelper.roleLabel(currentRoleCode),
+                                containerColor = Color.White.copy(alpha = 0.2f),
+                                contentColor = Color.White
+                            )
+                            if (isBusinessOwner) {
+                                StatusPill(
+                                    text = "${subscription?.planCode ?: "FREE"} PLAN",
+                                    containerColor = EmeraldGreen,
+                                    contentColor = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeOperator != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Active Staff Shift", style = MaterialTheme.typography.labelLarge, color = OnEmeraldContainer, fontWeight = FontWeight.Bold)
+                            Text("Operating as $activeOperatorName (${RolePermissionHelper.roleLabel(currentRoleCode)})", style = MaterialTheme.typography.bodySmall, color = OnEmeraldContainer)
+                        }
+                        TextButton(onClick = { viewModel.switchOperator(null, "") }) {
+                            Text("End Shift", color = OnEmeraldContainer, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -179,17 +229,23 @@ fun ProfileScreen(
             ProfileMenuItem("User Profile & Security PIN", "Profile photo, PIN lock & biometrics", Icons.Default.Person) {
                 onNavigate(AppRoute.UserProfileEdit)
             }
-            ProfileMenuItem("Business Settings & Branches", "Tax config, branches, receipt footer & audit log", Icons.Default.Settings) {
-                onNavigate(AppRoute.BusinessSettings)
+            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.SETTINGS)) {
+                ProfileMenuItem("Business Settings & Branches", "Tax config, branches, receipt footer & audit log", Icons.Default.Settings) {
+                    onNavigate(AppRoute.BusinessSettings)
+                }
             }
-            ProfileMenuItem("Staff & Role Permissions", "Owner, Admin, Manager, Cashier, Accountant", Icons.Default.Badge) {
-                onNavigate(AppRoute.StaffManagement)
+            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.STAFF)) {
+                ProfileMenuItem("Staff & Role Permissions", "Invite team, switch operator shift & manage roles", Icons.Default.Badge) {
+                    onNavigate(AppRoute.StaffManagement)
+                }
             }
-            ProfileMenuItem("Subscription & Billing", "Upgrade plan via Paystack / Flutterwave", Icons.Default.CreditCard) {
-                onNavigate(AppRoute.Subscriptions)
-            }
-            ProfileMenuItem("Payment History", "Verify subscription invoices & status", Icons.Default.Receipt) {
-                onNavigate(AppRoute.PaymentHistory)
+            if (isBusinessOwner) {
+                ProfileMenuItem("Subscription & Billing", "Upgrade plan via PayVessel bank transfer", Icons.Default.CreditCard) {
+                    onNavigate(AppRoute.Subscriptions)
+                }
+                ProfileMenuItem("Payment History", "Verify subscription invoices & PayVessel transfers", Icons.Default.Receipt) {
+                    onNavigate(AppRoute.PaymentHistory)
+                }
             }
             ProfileMenuItem("Language & Theme", "English / Hausa • Light / Dark mode", Icons.Default.Language) {
                 onNavigate(AppRoute.LanguageSettings)
@@ -270,28 +326,127 @@ fun StaffManagementScreen(
     val members by viewModel.staffMembers.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
     val maxStaff = viewModel.maxStaffForPlan(activeSub?.planCode)
+    val canManageStaff = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.STAFF)
 
-    var showAdd by remember { mutableStateOf(false) }
+    var showStaffDialog by remember { mutableStateOf(false) }
+    var editingMember by remember { mutableStateOf<BusinessMemberEntity?>(null) }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var pinCode by remember { mutableStateOf("") }
+    var clearPin by remember { mutableStateOf(false) }
     var roleCode by remember { mutableStateOf("CASHIER") }
-    val roles = listOf("OWNER", "ADMIN", "MANAGER", "CASHIER", "INVENTORY_MANAGER", "ACCOUNTANT")
+
+    var showShiftDialog by remember { mutableStateOf(false) }
+    var pinPromptMember by remember { mutableStateOf<BusinessMemberEntity?>(null) }
+    var shiftPinInput by remember { mutableStateOf("") }
+    var shiftPinError by remember { mutableStateOf<String?>(null) }
+
+    var confirmRemoveMember by remember { mutableStateOf<BusinessMemberEntity?>(null) }
+
+    val assignableRoles = listOf("ADMIN", "MANAGER", "CASHIER", "INVENTORY_MANAGER", "ACCOUNTANT")
     val scope = rememberCoroutineScope()
 
     Scaffold(
-        topBar = { IbkhaTopBar(title = "Staff & Roles", onBack = onBack) },
+        topBar = {
+            IbkhaTopBar(
+                title = "Staff & Roles",
+                onBack = onBack,
+                actions = {
+                    TextButton(
+                        onClick = { viewModel.refreshStaffClaims() },
+                        modifier = Modifier.testTag("check_invites_button")
+                    ) {
+                        Text("Check Invites")
+                    }
+                }
+            )
+        },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAdd = true }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
-                Icon(Icons.Default.Add, contentDescription = "Add Staff")
+            if (canManageStaff) {
+                FloatingActionButton(
+                    onClick = {
+                        editingMember = null
+                        name = ""
+                        email = ""
+                        phone = ""
+                        pinCode = ""
+                        clearPin = false
+                        roleCode = "CASHIER"
+                        showStaffDialog = true
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("add_staff_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Staff")
+                }
             }
         }
     ) { innerPadding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (maxStaff != Int.MAX_VALUE) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Operator Shift Mode", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Active: $activeOperatorName (${RolePermissionHelper.roleLabel(currentRoleCode)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                text = if (activeOperator != null) "OPERATOR" else "PRIMARY",
+                                containerColor = EmeraldContainer,
+                                contentColor = OnEmeraldContainer
+                            )
+                        }
+                        Text(
+                            text = "Switch staff shifts on this shared device using a staff member's 4–6 digit Operator PIN, or invite staff by email so they sign in on their own phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showShiftDialog = true },
+                                modifier = Modifier.weight(1f).testTag("switch_operator_button")
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Switch Staff")
+                            }
+                            if (activeOperator != null) {
+                                OutlinedButton(
+                                    onClick = { viewModel.switchOperator(null, "") },
+                                    modifier = Modifier.weight(1f).testTag("end_operator_shift_button")
+                                ) {
+                                    Text("End Shift")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (canManageStaff && maxStaff != Int.MAX_VALUE) {
                 item {
                     Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                         Row(
@@ -303,57 +458,382 @@ fun StaffManagementScreen(
                                 Text("${activeSub?.planCode ?: "FREE"} Plan Staff Quota", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 Text("${members.size} / $maxStaff staff members used", style = MaterialTheme.typography.bodySmall)
                             }
-                            TextButton(onClick = onUpgrade) { Text("Upgrade") }
+                            if (currentRoleCode == "OWNER") {
+                                TextButton(onClick = onUpgrade) { Text("Upgrade") }
+                            }
                         }
                     }
                 }
             }
-            items(members, key = { it.id }) { m ->
-                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(m.staffName, style = MaterialTheme.typography.titleMedium)
-                            Text("${m.staffEmail} • ${m.staffPhone}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            if (members.isEmpty()) {
+                item {
+                    EmptyStateView(
+                        icon = Icons.Default.Badge,
+                        title = "No Staff Members",
+                        description = "Add team members with roles (Admin, Manager, Cashier, Inventory, Accountant) and optional 4–6 digit shift PINs."
+                    )
+                }
+            } else {
+                items(members, key = { it.id }) { m ->
+                    val isOwnerMember = m.roleCode.equals("OWNER", ignoreCase = true)
+                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(m.staffName, style = MaterialTheme.typography.titleMedium)
+                                    val contact = listOfNotNull(
+                                        m.staffEmail.takeIf { it.isNotBlank() },
+                                        m.staffPhone.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ").ifBlank { "No contact details" }
+                                    Text(contact, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        RolePermissionHelper.roleSummary(m.roleCode),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                StatusPill(
+                                    text = RolePermissionHelper.roleLabel(m.roleCode),
+                                    containerColor = EmeraldContainer,
+                                    contentColor = OnEmeraldContainer
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatusPill(
+                                    text = if (m.isActive) "ACTIVE" else "DISABLED",
+                                    containerColor = if (m.isActive) EmeraldContainer else DangerRedContainer,
+                                    contentColor = if (m.isActive) OnEmeraldContainer else DangerRed
+                                )
+                                if (!m.pinCodeHash.isNullOrBlank()) {
+                                    StatusPill(
+                                        text = "PIN SET",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                StatusPill(
+                                    text = if (!m.userId.isNullOrBlank()) "Cloud Linked" else "Pending Invite",
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (canManageStaff && !isOwnerMember) {
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            editingMember = m
+                                            name = m.staffName
+                                            email = m.staffEmail
+                                            phone = m.staffPhone
+                                            roleCode = m.roleCode
+                                            pinCode = ""
+                                            clearPin = false
+                                            showStaffDialog = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            val bizId = biz?.id ?: return@TextButton
+                                            scope.launch {
+                                                val res = viewModel.authRepo.toggleStaffActive(
+                                                    businessId = bizId,
+                                                    memberId = m.id,
+                                                    active = !m.isActive,
+                                                    actorName = activeOperatorName,
+                                                    actorRole = currentRoleCode
+                                                )
+                                                withContext(Dispatchers.Main) {
+                                                    res.onSuccess {
+                                                        viewModel.showMessage(if (m.isActive) "${m.staffName} disabled" else "${m.staffName} enabled")
+                                                    }.onFailure { err ->
+                                                        viewModel.showMessage(err.message ?: "Failed to update staff status")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text(if (m.isActive) "Disable" else "Enable")
+                                    }
+                                    TextButton(
+                                        onClick = { confirmRemoveMember = m },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Remove", color = DangerRed)
+                                    }
+                                }
+                            }
                         }
-                        StatusPill(m.roleCode, EmeraldContainer, OnEmeraldContainer)
                     }
                 }
             }
         }
     }
 
-    if (showAdd) {
+    if (showStaffDialog) {
+        val isEditing = editingMember != null
         AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Add Staff Member") },
+            onDismissRequest = { showStaffDialog = false },
+            title = { Text(if (isEditing) "Edit Staff Member" else "Add Staff Member") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name *") })
-                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") })
-                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") })
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        roles.forEach { r -> FilterChip(selected = roleCode == r, onClick = { roleCode = r }, label = { Text(r) }) }
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Full Name *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("Google Email (for cloud invite)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it },
+                        label = { Text("Phone") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pinCode,
+                        onValueChange = { if (it.length <= 6 && it.all { c -> c.isDigit() }) pinCode = it },
+                        label = {
+                            Text(
+                                if (isEditing) "New Operator PIN (leave blank to keep)"
+                                else "Operator PIN (optional, 4–6 digits)"
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isEditing && !editingMember?.pinCodeHash.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Clear existing Operator PIN", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = clearPin, onCheckedChange = { clearPin = it })
+                        }
                     }
+                    Text("Role", style = MaterialTheme.typography.labelLarge)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        assignableRoles.forEach { r ->
+                            FilterChip(
+                                selected = roleCode == r,
+                                onClick = { roleCode = r },
+                                label = { Text(r.replace("_", " ")) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = RolePermissionHelper.roleSummary(roleCode),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val bizId = biz?.id ?: return@Button
+                    val target = editingMember
                     scope.launch {
-                        val res = viewModel.authRepo.addStaffMember(bizId, name, email, phone, roleCode, branches.firstOrNull()?.id, user?.fullName ?: "Owner")
+                        val res = if (target == null) {
+                            viewModel.authRepo.addStaffMember(
+                                businessId = bizId,
+                                staffName = name,
+                                staffEmail = email,
+                                staffPhone = phone,
+                                roleCode = roleCode,
+                                branchId = branches.firstOrNull()?.id,
+                                actorName = activeOperatorName,
+                                pinCode = pinCode,
+                                actorRole = currentRoleCode
+                            )
+                        } else {
+                            viewModel.authRepo.updateStaffMember(
+                                businessId = bizId,
+                                memberId = target.id,
+                                staffName = name,
+                                staffEmail = email,
+                                staffPhone = phone,
+                                roleCode = roleCode,
+                                branchId = target.branchId ?: branches.firstOrNull()?.id,
+                                pinCode = pinCode,
+                                clearPin = clearPin,
+                                actorName = activeOperatorName,
+                                actorRole = currentRoleCode
+                            )
+                        }
                         withContext(Dispatchers.Main) {
                             res.onSuccess {
-                                name = ""; email = ""; phone = ""
-                                showAdd = false
-                                viewModel.showMessage("Staff member added")
+                                name = ""; email = ""; phone = ""; pinCode = ""; clearPin = false
+                                editingMember = null
+                                showStaffDialog = false
+                                viewModel.showMessage(if (target == null) "Staff member added" else "Staff member updated")
                             }.onFailure { err ->
-                                viewModel.showMessage(err.message ?: "Staff name is required")
+                                viewModel.showMessage(err.message ?: "Failed to save staff member")
                             }
                         }
                     }
-                }) { Text("Add") }
+                }) { Text(if (isEditing) "Save" else "Add") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showStaffDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showShiftDialog) {
+        val activeMembers = members.filter { it.isActive }
+        AlertDialog(
+            onDismissRequest = { showShiftDialog = false },
+            title = { Text("Switch Operator Shift") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Select a staff member to operate POS/Inventory on this device:", style = MaterialTheme.typography.bodySmall)
+                    activeMembers.forEach { m ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                showShiftDialog = false
+                                if (m.pinCodeHash.isNullOrBlank()) {
+                                    viewModel.switchOperator(m, "")
+                                } else {
+                                    shiftPinInput = ""
+                                    shiftPinError = null
+                                    pinPromptMember = m
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(m.staffName, style = MaterialTheme.typography.titleSmall)
+                                    Text(RolePermissionHelper.roleLabel(m.roleCode), style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (!m.pinCodeHash.isNullOrBlank()) {
+                                    Icon(Icons.Default.Lock, contentDescription = "PIN protected", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showShiftDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    val pinTarget = pinPromptMember
+    if (pinTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pinPromptMember = null },
+            title = { Text("Enter Operator PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Verify PIN for ${pinTarget.staffName} (${RolePermissionHelper.roleLabel(pinTarget.roleCode)})")
+                    OutlinedTextField(
+                        value = shiftPinInput,
+                        onValueChange = {
+                            if (it.length <= 6 && it.all { c -> c.isDigit() }) {
+                                shiftPinInput = it
+                                shiftPinError = null
+                            }
+                        },
+                        label = { Text("4–6 Digit PIN") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (shiftPinError != null) {
+                        Text(shiftPinError!!, color = DangerRed, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val res = viewModel.switchOperator(pinTarget, shiftPinInput)
+                    res.onSuccess {
+                        pinPromptMember = null
+                        shiftPinInput = ""
+                        shiftPinError = null
+                    }.onFailure { err ->
+                        shiftPinError = err.message ?: "Incorrect PIN"
+                    }
+                }) { Text("Start Shift") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pinPromptMember = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val removeTarget = confirmRemoveMember
+    if (removeTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveMember = null },
+            title = { Text("Remove Staff Member") },
+            text = { Text("Remove ${removeTarget.staffName} from ${biz?.name ?: "this business"}? Their cloud access grant will also be revoked.") },
+            confirmButton = {
+                Button(onClick = {
+                    val bizId = biz?.id ?: return@Button
+                    scope.launch {
+                        val res = viewModel.authRepo.deleteStaffMember(
+                            businessId = bizId,
+                            memberId = removeTarget.id,
+                            actorName = activeOperatorName,
+                            actorRole = currentRoleCode
+                        )
+                        withContext(Dispatchers.Main) {
+                            confirmRemoveMember = null
+                            res.onSuccess {
+                                viewModel.showMessage("${removeTarget.staffName} removed")
+                            }.onFailure { err ->
+                                viewModel.showMessage(err.message ?: "Could not remove staff member")
+                            }
+                        }
+                    }
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveMember = null }) { Text("Cancel") } }
         )
     }
 }
@@ -477,9 +957,27 @@ fun SubscriptionsScreen(
 ) {
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val currentSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
     var billingCycle by remember { mutableStateOf("MONTHLY") }
 
     Scaffold(topBar = { IbkhaTopBar(title = "IBKHABUDGET Plans", onBack = onBack) }) { innerPadding ->
+        if (!isBusinessOwner) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                EmptyStateView(
+                    icon = Icons.Default.CreditCard,
+                    title = "Owner Access Required",
+                    description = "Only the business owner can manage or upgrade subscription plans via PayVessel.",
+                    actionLabel = "Go Back",
+                    onAction = onBack
+                )
+            }
+            return@Scaffold
+        }
+
         LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -520,7 +1018,7 @@ fun SubscriptionsScreen(
                             }
                         } else if (priceMinor > 0L) {
                             Button(onClick = { onSelectPlan(plan.code, billingCycle) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Subscribe to ${plan.name}")
+                                Text("Subscribe with PayVessel")
                             }
                         }
                     }
@@ -538,27 +1036,34 @@ fun SubscriptionCheckoutScreen(
     onCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val payVesselAccount by viewModel.payVesselAccount.collectAsStateWithLifecycle()
 
     val plan = plans.firstOrNull { it.code == planCode }
     val amountMinor = if (billingCycle == "ANNUAL") plan?.annualPriceMinor ?: 0L else plan?.monthlyPriceMinor ?: 0L
-    var provider by remember { mutableStateOf("PAYSTACK") }
-    var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("SUB")) }
+    var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("PV")) }
     var paymentApiUrl by remember(prefs.paymentApiBaseUrl) { mutableStateOf(prefs.paymentApiBaseUrl) }
-    var awaitingWebhook by remember { mutableStateOf(false) }
+    var phoneNumber by remember(user?.phone, biz?.phone) {
+        mutableStateOf((user?.phone?.ifBlank { biz?.phone.orEmpty() }) ?: "")
+    }
     var isInitializing by remember { mutableStateOf(false) }
+    var isVerifying by remember { mutableStateOf(false) }
     var serverMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val httpClient = remember { OkHttpClient() }
 
-    val isVerifiedActive = awaitingWebhook && activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
+    val activeAccount = payVesselAccount?.takeIf {
+        it.planCode == planCode && it.billingCycle == billingCycle
+    }
+    val activeRef = activeAccount?.reference ?: reference
+    val isVerifiedActive = activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
 
-    Scaffold(topBar = { IbkhaTopBar(title = "Subscription Checkout", onBack = onBack) }) { innerPadding ->
+    Scaffold(topBar = { IbkhaTopBar(title = "PayVessel Checkout", onBack = onBack) }) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -571,77 +1076,156 @@ fun SubscriptionCheckoutScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${plan?.name ?: planCode} ($billingCycle)", style = MaterialTheme.typography.titleLarge)
                     Text(FinanceEngine.formatMoney(amountMinor, "NGN"), fontFamily = MonoFontFamily, style = MaterialTheme.typography.headlineSmall, color = EmeraldGreen)
-                    Text("Reference: $reference", style = MaterialTheme.typography.labelSmall)
+                    Text("Reference: $activeRef", style = MaterialTheme.typography.labelSmall)
                     Text(
-                        "Payments are verified automatically by Paystack/Flutterwave webhook or manually approved in the Admin Panel before unlocking plan limits.",
+                        "Pay safely via PayVessel dynamic bank transfer. Transfer the exact amount to the generated virtual account, then tap Verify Payment.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = provider == "PAYSTACK", onClick = { provider = "PAYSTACK" }, label = { Text("Paystack") })
-                FilterChip(selected = provider == "FLUTTERWAVE", onClick = { provider = "FLUTTERWAVE" }, label = { Text("Flutterwave") })
-            }
+
             OutlinedTextField(
                 value = paymentApiUrl,
                 onValueChange = { paymentApiUrl = it },
-                label = { Text("Payment Server URL (for instant checkout)") },
-                placeholder = { Text("https://your-admin-domain.com") },
+                label = { Text("Payment Server URL (Admin Portal)") },
+                placeholder = { Text("https://your-admin-domain.vercel.app") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("payment_api_url_input")
             )
+
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { phoneNumber = it },
+                label = { Text("Phone Number for Virtual Account") },
+                placeholder = { Text("08012345678") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Button(
                 onClick = {
                     val uid = user?.id ?: return@Button
+                    val cleanBase = paymentApiUrl.trim().trimEnd('/')
+                    if (!cleanBase.startsWith("http://", ignoreCase = true) && !cleanBase.startsWith("https://", ignoreCase = true)) {
+                        serverMessage = "Enter a valid Admin Payment Server URL (https://...) to generate your PayVessel transfer account."
+                        return@Button
+                    }
                     isInitializing = true
                     serverMessage = null
                     scope.launch {
                         try {
-                            viewModel.authRepo.initiateSubscriptionCheckout(uid, biz?.id, planCode, billingCycle, amountMinor, provider, reference)
-                            viewModel.triggerManualSync()
-                            val cleanBase = paymentApiUrl.trim().trimEnd('/')
-                            if (cleanBase.startsWith("http://", ignoreCase = true) || cleanBase.startsWith("https://", ignoreCase = true)) {
-                                viewModel.setPaymentApiBaseUrl(cleanBase)
-                                val initResult = withContext(Dispatchers.IO) {
-                                    initializeOnlineCheckout(
-                                        client = httpClient,
-                                        baseUrl = cleanBase,
-                                        planCode = planCode,
-                                        billingCycle = billingCycle,
-                                        provider = provider,
-                                        businessId = biz?.id,
-                                        reference = reference
-                                    )
-                                }
-                                if (initResult.checkoutUrl != null) {
-                                    serverMessage = "Opening $provider checkout page..."
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, initResult.checkoutUrl.toUri()))
-                                    }.onFailure {
-                                        serverMessage = "Could not open browser: ${it.message}"
-                                    }
-                                } else if (!initResult.error.isNullOrBlank()) {
-                                    serverMessage = "Checkout saved offline (${initResult.error}). Complete verification in Admin Panel or tap Check Status."
-                                }
-                            } else {
-                                serverMessage = "Checkout request saved to Firebase ($reference). Add your Payment Server URL above for instant Paystack/Flutterwave redirect, or verify in Admin."
+                            viewModel.setPaymentApiBaseUrl(cleanBase)
+                            val newRef = SecurityUtils.generateInvoiceNumber("PV")
+                            reference = newRef
+                            val initResult = withContext(Dispatchers.IO) {
+                                initializePayVesselCheckout(
+                                    client = httpClient,
+                                    baseUrl = cleanBase,
+                                    planCode = planCode,
+                                    billingCycle = billingCycle,
+                                    businessId = biz?.id,
+                                    reference = newRef,
+                                    phoneNumber = phoneNumber.trim()
+                                )
                             }
-                            awaitingWebhook = true
+                            if (initResult.account != null) {
+                                val pv = initResult.account
+                                viewModel.setPayVesselAccount(pv)
+                                viewModel.authRepo.initiateSubscriptionCheckout(
+                                    userId = uid,
+                                    businessId = biz?.id,
+                                    planCode = planCode,
+                                    billingCycle = billingCycle,
+                                    amountMinor = pv.amountMinor.takeIf { it > 0L } ?: amountMinor,
+                                    provider = "PAYVESSEL",
+                                    reference = pv.reference,
+                                    trackingReference = pv.trackingReference,
+                                    virtualAccountNumber = pv.accountNumber,
+                                    virtualBankName = pv.bankName,
+                                    virtualAccountName = pv.accountName,
+                                    accountExpiresAt = pv.expireDate
+                                )
+                                viewModel.triggerManualSync()
+                                serverMessage = "Transfer ${FinanceEngine.formatMoney(pv.amountMinor, "NGN")} to the PayVessel account below, then tap Verify Payment."
+                            } else {
+                                viewModel.authRepo.initiateSubscriptionCheckout(
+                                    userId = uid,
+                                    businessId = biz?.id,
+                                    planCode = planCode,
+                                    billingCycle = billingCycle,
+                                    amountMinor = amountMinor,
+                                    provider = "PAYVESSEL",
+                                    reference = newRef
+                                )
+                                viewModel.triggerManualSync()
+                                serverMessage = initResult.error ?: "Could not generate PayVessel account. Check Admin Panel PayVessel keys."
+                            }
                         } finally {
                             isInitializing = false
                         }
                     }
                 },
-                enabled = !isInitializing,
+                enabled = !isInitializing && !isVerifiedActive,
                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("proceed_payment_button")
             ) {
                 if (isInitializing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Initializing $provider...")
+                    Text("Generating Transfer Account...")
                 } else {
-                    Text("Proceed with $provider")
+                    Icon(Icons.Default.AccountBalance, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (activeAccount == null) "Generate PayVessel Transfer Account" else "Regenerate Transfer Account")
+                }
+            }
+
+            if (activeAccount != null && !isVerifiedActive) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("PayVessel Bank Transfer Details", style = MaterialTheme.typography.titleMedium, color = OnEmeraldContainer, fontWeight = FontWeight.Bold)
+                        Text("Bank: ${activeAccount.bankName}", style = MaterialTheme.typography.bodyMedium, color = OnEmeraldContainer)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Account Number", style = MaterialTheme.typography.labelSmall, color = OnEmeraldContainer)
+                                Text(
+                                    text = activeAccount.accountNumber,
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OnEmeraldContainer
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(activeAccount.accountNumber))
+                                    viewModel.showMessage("Account number copied")
+                                }
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy")
+                            }
+                        }
+                        if (activeAccount.accountName.isNotBlank()) {
+                            Text("Account Name: ${activeAccount.accountName}", style = MaterialTheme.typography.bodySmall, color = OnEmeraldContainer)
+                        }
+                        Text("Exact Amount: ${FinanceEngine.formatMoney(activeAccount.amountMinor, "NGN")}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = OnEmeraldContainer)
+                        if (activeAccount.expireDate.isNotBlank()) {
+                            Text("Expires: ${activeAccount.expireDate}", style = MaterialTheme.typography.labelSmall, color = OnEmeraldContainer)
+                        }
+                    }
                 }
             }
 
@@ -650,28 +1234,81 @@ fun SubscriptionCheckoutScreen(
             }
 
             if (isVerifiedActive) {
-                StatusPill("Subscription Verified & Active ($reference)", EmeraldContainer, OnEmeraldContainer)
+                StatusPill("Subscription Verified & Active ($activeRef)", EmeraldContainer, OnEmeraldContainer)
                 Button(
-                    onClick = onCompleted,
+                    onClick = {
+                        viewModel.setPayVesselAccount(null)
+                        onCompleted()
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Return to Plans")
                 }
-            } else if (awaitingWebhook) {
-                StatusPill("Pending Verification ($reference)", WarningAmberContainer, WarningAmber)
+            } else if (activeAccount != null) {
+                StatusPill("Awaiting Bank Transfer ($activeRef)", WarningAmberContainer, WarningAmber)
+                Button(
+                    onClick = {
+                        val cleanBase = paymentApiUrl.trim().trimEnd('/')
+                        if (!cleanBase.startsWith("http://", ignoreCase = true) && !cleanBase.startsWith("https://", ignoreCase = true)) {
+                            viewModel.refreshCloudBillingStatus()
+                            return@Button
+                        }
+                        isVerifying = true
+                        scope.launch {
+                            try {
+                                val res = withContext(Dispatchers.IO) {
+                                    verifyPayVesselReference(
+                                        client = httpClient,
+                                        baseUrl = cleanBase,
+                                        reference = activeAccount.reference
+                                    )
+                                }
+                                if (res.verified) {
+                                    viewModel.refreshCloudBillingStatus()
+                                    viewModel.setPayVesselAccount(null)
+                                    serverMessage = res.message ?: "Payment confirmed and subscription activated."
+                                } else {
+                                    serverMessage = res.message ?: res.error ?: "Transfer not yet settled. Wait a moment and try again."
+                                }
+                            } finally {
+                                isVerifying = false
+                            }
+                        }
+                    },
+                    enabled = !isVerifying,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("verify_payvessel_button")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Verifying with PayVessel...")
+                    } else {
+                        Icon(Icons.Default.Verified, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("I Have Sent It — Verify Payment")
+                    }
+                }
                 OutlinedButton(
                     onClick = { viewModel.refreshCloudBillingStatus() },
                     modifier = Modifier.fillMaxWidth().testTag("check_verification_button")
                 ) {
-                    Text("Check Verification Status")
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Refresh Cloud Billing Status")
                 }
             }
         }
     }
 }
 
-private data class CheckoutInitResponse(
-    val checkoutUrl: String? = null,
+private data class PayVesselInitResponse(
+    val account: PayVesselAccountUi? = null,
+    val error: String? = null
+)
+
+private data class PayVesselVerifyResponse(
+    val verified: Boolean = false,
+    val message: String? = null,
     val error: String? = null
 )
 
@@ -686,23 +1323,23 @@ private suspend fun fetchFirebaseIdToken(): String? = suspendCancellableCoroutin
         .addOnFailureListener { if (cont.isActive) cont.resume(null) }
 }
 
-private suspend fun initializeOnlineCheckout(
+private suspend fun initializePayVesselCheckout(
     client: OkHttpClient,
     baseUrl: String,
     planCode: String,
     billingCycle: String,
-    provider: String,
     businessId: String?,
-    reference: String
-): CheckoutInitResponse {
+    reference: String,
+    phoneNumber: String
+): PayVesselInitResponse {
     val token = fetchFirebaseIdToken()
-        ?: return CheckoutInitResponse(error = "Sign in with Google first")
+        ?: return PayVesselInitResponse(error = "Sign in with Google first")
     val bodyJson = JSONObject().apply {
         put("planCode", planCode)
         put("billingCycle", billingCycle)
-        put("provider", provider)
         put("businessId", businessId ?: "")
         put("reference", reference)
+        if (phoneNumber.isNotBlank()) put("phoneNumber", phoneNumber)
     }.toString()
 
     return runCatching {
@@ -715,16 +1352,75 @@ private suspend fun initializeOnlineCheckout(
         client.newCall(request).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val json = runCatching { JSONObject(raw) }.getOrNull()
-            if (resp.isSuccessful) {
-                val url = json?.optString("checkoutUrl")?.takeIf { it.startsWith("http") }
-                if (url != null) CheckoutInitResponse(checkoutUrl = url)
-                else CheckoutInitResponse(error = json?.optString("error")?.ifBlank { "No checkoutUrl returned" } ?: "No checkoutUrl returned")
+            if (resp.isSuccessful && json != null) {
+                val primary = json.optJSONObject("primaryBank")
+                val acctNum = primary?.optString("accountNumber").orEmpty()
+                if (acctNum.isNotBlank()) {
+                    PayVesselInitResponse(
+                        account = PayVesselAccountUi(
+                            reference = json.optString("reference").ifBlank { reference },
+                            trackingReference = json.optString("trackingReference")
+                                .ifBlank { primary?.optString("trackingReference").orEmpty() },
+                            bankName = primary?.optString("bankName").orEmpty().ifBlank { "PayVessel Bank" },
+                            accountNumber = acctNum,
+                            accountName = primary?.optString("accountName").orEmpty(),
+                            expireDate = primary?.optString("expireDate").orEmpty(),
+                            amountMinor = json.optLong("amountMinor", 0L),
+                            planCode = planCode,
+                            billingCycle = billingCycle
+                        )
+                    )
+                } else {
+                    PayVesselInitResponse(
+                        error = json.optString("error").ifBlank { "PayVessel did not return a bank account" }
+                    )
+                }
             } else {
-                CheckoutInitResponse(error = json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}")
+                PayVesselInitResponse(
+                    error = json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}"
+                )
             }
         }
     }.getOrElse { err ->
-        CheckoutInitResponse(error = err.message ?: "Network error")
+        PayVesselInitResponse(error = err.message ?: "Network error")
+    }
+}
+
+private suspend fun verifyPayVesselReference(
+    client: OkHttpClient,
+    baseUrl: String,
+    reference: String
+): PayVesselVerifyResponse {
+    val token = fetchFirebaseIdToken()
+        ?: return PayVesselVerifyResponse(error = "Sign in with Google first")
+    val bodyJson = JSONObject().apply {
+        put("reference", reference)
+    }.toString()
+
+    return runCatching {
+        val request = Request.Builder()
+            .url("$baseUrl/api/payments/verify-reference")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "application/json")
+            .post(bodyJson.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            if (resp.isSuccessful && json != null) {
+                PayVesselVerifyResponse(
+                    verified = json.optBoolean("verified", false),
+                    message = json.optString("message").ifBlank { null }
+                )
+            } else {
+                PayVesselVerifyResponse(
+                    verified = false,
+                    error = json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}"
+                )
+            }
+        }
+    }.getOrElse { err ->
+        PayVesselVerifyResponse(verified = false, error = err.message ?: "Network error")
     }
 }
 

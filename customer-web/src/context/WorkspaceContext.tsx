@@ -3,14 +3,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { User, onAuthStateChanged, signOut } from "firebase/auth";
 import {
+  DocumentData,
   Firestore,
+  QueryDocumentSnapshot,
   collection,
   doc,
+  getDoc,
   onSnapshot,
   query,
   where
 } from "firebase/firestore";
-import { friendlyFirebaseError, getFirebaseClient } from "@/lib/firebase";
+import { friendlyFirebaseError, getFirebaseClient, hashPinSha256 } from "@/lib/firebase";
 import {
   DEFAULT_PLANS,
   mapAnnouncement,
@@ -44,6 +47,7 @@ import {
   mapUserProfile
 } from "@/lib/firestore-mappers";
 import { LangCode } from "@/lib/i18n";
+import { AppPermission, hasRolePermission } from "@/lib/rbac";
 import {
   AdminAnnouncement,
   AuditLog,
@@ -66,6 +70,8 @@ import {
   Sale,
   SaleItem,
   SalePayment,
+  StaffAccessGrant,
+  StaffRoleCode,
   StockMovement,
   Subscription,
   SubscriptionPayment,
@@ -75,7 +81,10 @@ import {
   SupportTicket,
   UserProfile
 } from "@/lib/types";
-import { upsertUserAndEnsureFreeSubscription } from "@/lib/workspace-service";
+import {
+  claimStaffInvitesForUser,
+  upsertUserAndEnsureFreeSubscription
+} from "@/lib/workspace-service";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -89,12 +98,22 @@ interface WorkspaceContextValue {
   configured: boolean;
   db: Firestore | null;
   authLoading: boolean;
+  businessesLoaded: boolean;
   syncing: boolean;
   isOnline: boolean;
   firebaseUser: User | null;
   userProfile: UserProfile | null;
   businesses: Business[];
+  staffGrants: StaffAccessGrant[];
   activeBusiness: Business | null;
+  tenantOwnerId: string;
+  isBusinessOwner: boolean;
+  currentRoleCode: StaffRoleCode;
+  activeOperator: BusinessMember | null;
+  activeOperatorName: string;
+  hasPermission: (permission: AppPermission) => boolean;
+  switchOperator: (member: BusinessMember | null, pin?: string) => Promise<boolean>;
+  refreshStaffClaims: () => Promise<number>;
   activeBranchId: string;
   setActiveBusinessId: (businessId: string) => void;
   setActiveBranchId: (branchId: string) => void;
@@ -142,6 +161,7 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 const PREF_BIZ_KEY = "ibkha_web_active_biz";
 const PREF_BRANCH_KEY = "ibkha_web_active_branch";
+const PREF_OPERATOR_KEY = "ibkha_web_active_operator";
 const PREF_LANG_KEY = "ibkha_web_lang";
 const PREF_THEME_KEY = "ibkha_web_theme";
 const PREF_EXPORT_KEY = "ibkha_web_export_quota";
@@ -151,42 +171,68 @@ function currentMonthKey(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 }
 
+function mapBusinessDocData(id: string, d: DocumentData): Business {
+  return {
+    id,
+    ownerUserId: String(d.ownerUserId ?? ""),
+    name: String(d.name ?? "Business"),
+    category: String(d.category ?? "General"),
+    logoUri: typeof d.logoUri === "string" && d.logoUri.trim() ? d.logoUri : null,
+    ownerName: String(d.ownerName ?? "Owner"),
+    phone: String(d.phone ?? ""),
+    email: String(d.email ?? ""),
+    address: String(d.address ?? ""),
+    country: String(d.country ?? "Nigeria"),
+    currencyCode: String(d.currencyCode ?? "NGN"),
+    openingDate: typeof d.openingDate === "number" ? d.openingDate : Date.now(),
+    taxRatePercent: typeof d.taxRatePercent === "number" ? d.taxRatePercent : 0,
+    taxEnabled: Boolean(d.taxEnabled ?? false),
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+}
+
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [configured, setConfigured] = useState(true);
   const [db, setDb] = useState<Firestore | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [ownedLoaded, setOwnedLoaded] = useState(false);
+  const [grantsLoaded, setGrantsLoaded] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
-  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [ownedBusinesses, setOwnedBusinesses] = useState<Business[]>([]);
+  const [staffGrants, setStaffGrants] = useState<StaffAccessGrant[]>([]);
+  const [staffBusinesses, setStaffBusinesses] = useState<Business[]>([]);
   const [activeBusinessId, setActiveBusinessIdState] = useState<string>("");
   const [activeBranchId, setActiveBranchIdState] = useState<string>("");
+  const [activeOperatorId, setActiveOperatorIdState] = useState<string>("");
 
-  const [allBranches, setAllBranches] = useState<Branch[]>([]);
-  const [allSettings, setAllSettings] = useState<BusinessSettings[]>([]);
-  const [allMembers, setAllMembers] = useState<BusinessMember[]>([]);
-  const [allCategories, setAllCategories] = useState<Category[]>([]);
-  const [allExpenseCategories, setAllExpenseCategories] = useState<ExpenseCategory[]>([]);
-  const [allProducts, setAllProducts] = useState<Product[]>([]);
-  const [allMovements, setAllMovements] = useState<StockMovement[]>([]);
-  const [allSales, setAllSales] = useState<Sale[]>([]);
-  const [allSaleItems, setAllSaleItems] = useState<SaleItem[]>([]);
-  const [allSalePayments, setAllSalePayments] = useState<SalePayment[]>([]);
-  const [allPurchases, setAllPurchases] = useState<Purchase[]>([]);
-  const [allPurchaseItems, setAllPurchaseItems] = useState<PurchaseItem[]>([]);
-  const [allSuppliers, setAllSuppliers] = useState<Supplier[]>([]);
-  const [allSupplierPayments, setAllSupplierPayments] = useState<SupplierPayment[]>([]);
-  const [allCustomers, setAllCustomers] = useState<Customer[]>([]);
-  const [allCustomerDebts, setAllCustomerDebts] = useState<CustomerDebt[]>([]);
-  const [allDebtPayments, setAllDebtPayments] = useState<DebtPayment[]>([]);
-  const [allExpenses, setAllExpenses] = useState<Expense[]>([]);
-  const [allCashTransactions, setAllCashTransactions] = useState<CashTransaction[]>([]);
-  const [allReturns, setAllReturns] = useState<ReturnRecord[]>([]);
-  const [allNotifications, setAllNotifications] = useState<NotificationRecord[]>([]);
-  const [allAuditLogs, setAllAuditLogs] = useState<AuditLog[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [businessSettings, setBusinessSettings] = useState<BusinessSettings | null>(null);
+  const [members, setMembers] = useState<BusinessMember[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [saleItems, setSaleItems] = useState<SaleItem[]>([]);
+  const [salePayments, setSalePayments] = useState<SalePayment[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerDebts, setCustomerDebts] = useState<CustomerDebt[]>([]);
+  const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
   const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>(DEFAULT_PLANS);
   const [activeSubscription, setActiveSubscription] = useState<Subscription | null>(null);
@@ -225,10 +271,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
     const savedBiz = localStorage.getItem(PREF_BIZ_KEY) ?? "";
     const savedBranch = localStorage.getItem(PREF_BRANCH_KEY) ?? "";
+    const savedOp = localStorage.getItem(PREF_OPERATOR_KEY) ?? "";
     const savedLang = (localStorage.getItem(PREF_LANG_KEY) as LangCode) || "en";
     const savedTheme = (localStorage.getItem(PREF_THEME_KEY) as ThemeMode) || "system";
     if (savedBiz) setActiveBusinessIdState(savedBiz);
     if (savedBranch) setActiveBranchIdState(savedBranch);
+    if (savedOp) setActiveOperatorIdState(savedOp);
     if (savedLang === "en" || savedLang === "ha") setLangState(savedLang);
     if (savedTheme === "system" || savedTheme === "light" || savedTheme === "dark") {
       setThemeState(savedTheme);
@@ -275,7 +323,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveBusinessId = useCallback((businessId: string) => {
     setActiveBusinessIdState(businessId);
-    if (typeof window !== "undefined") localStorage.setItem(PREF_BIZ_KEY, businessId);
+    setActiveOperatorIdState("");
+    if (typeof window !== "undefined") {
+      localStorage.setItem(PREF_BIZ_KEY, businessId);
+      localStorage.removeItem(PREF_OPERATOR_KEY);
+    }
   }, []);
 
   const setActiveBranchId = useCallback((branchId: string) => {
@@ -283,7 +335,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (typeof window !== "undefined") localStorage.setItem(PREF_BRANCH_KEY, branchId);
   }, []);
 
-  // Initialize Firebase Auth listener
+  // Initialize Firebase Auth listener (non-blocking so slow networks never stall UI)
   useEffect(() => {
     const client = getFirebaseClient();
     setConfigured(client.configured);
@@ -291,91 +343,127 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
     if (!client.configured || !client.auth || !client.db) {
       setAuthLoading(false);
+      setOwnedLoaded(true);
+      setGrantsLoaded(true);
       return;
     }
 
     const activeDb = client.db;
-    const unsub = onAuthStateChanged(client.auth, async (user) => {
+    const unsub = onAuthStateChanged(client.auth, (user) => {
       setFirebaseUser(user);
+      setAuthLoading(false);
+
       if (user) {
+        setOwnedLoaded(false);
+        setGrantsLoaded(false);
         setSyncing(true);
-        try {
-          await upsertUserAndEnsureFreeSubscription(activeDb, user);
-        } catch (err) {
-          notify(friendlyFirebaseError(err), "error");
-        } finally {
+        Promise.all([
+          upsertUserAndEnsureFreeSubscription(activeDb, user).catch((err) => {
+            notify(friendlyFirebaseError(err), "error");
+          }),
+          claimStaffInvitesForUser(activeDb, user)
+            .then((count) => {
+              if (count > 0) {
+                notify(`Joined ${count} team workspace invite(s).`, "success");
+              }
+            })
+            .catch(() => {})
+        ]).finally(() => {
           setSyncing(false);
-        }
+        });
       } else {
         setUserProfile(null);
-        setBusinesses([]);
+        setOwnedBusinesses([]);
+        setStaffGrants([]);
+        setStaffBusinesses([]);
         setActiveSubscription(null);
+        setOwnedLoaded(true);
+        setGrantsLoaded(true);
       }
-      setAuthLoading(false);
     });
 
     return () => unsub();
   }, [notify]);
 
-  // Real-time Firestore subscriptions for signed-in user
+  // Listen for user's profile, owned businesses, staff_access grants, plans, billing & support
   useEffect(() => {
     if (!db || !firebaseUser) return;
     const uid = firebaseUser.uid;
     const unsubs: Array<() => void> = [];
 
     unsubs.push(
-      onSnapshot(doc(db, "users", uid), (snap) => {
-        if (snap.exists()) {
-          setUserProfile(mapUserProfile(snap.id, snap.data()));
-        }
-      })
+      onSnapshot(
+        doc(db, "users", uid),
+        (snap) => {
+          if (snap.exists()) {
+            setUserProfile(mapUserProfile(snap.id, snap.data()));
+          }
+        },
+        () => {}
+      )
     );
 
-    const watchOwner = <T,>(
-      colName: string,
-      mapper: (snap: import("firebase/firestore").QueryDocumentSnapshot) => T,
-      setter: React.Dispatch<React.SetStateAction<T[]>>,
-      sortDescField?: keyof T
-    ) => {
-      const q = query(collection(db, colName), where("ownerUserId", "==", uid));
-      unsubs.push(
-        onSnapshot(
-          q,
-          (snap) => {
-            const list = snap.docs.map(mapper);
-            if (sortDescField) {
-              list.sort((a, b) => Number(b[sortDescField] ?? 0) - Number(a[sortDescField] ?? 0));
-            }
-            setter(list);
-          },
-          () => {}
-        )
-      );
-    };
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "businesses"), where("ownerUserId", "==", uid)),
+        (snap) => {
+          const list = snap.docs.map(mapBusiness);
+          list.sort((a, b) => b.createdAt - a.createdAt);
+          setOwnedBusinesses(list);
+          setOwnedLoaded(true);
+        },
+        () => {
+          setOwnedLoaded(true);
+        }
+      )
+    );
 
-    watchOwner("businesses", mapBusiness, setBusinesses, "createdAt");
-    watchOwner("branches", mapBranch, setAllBranches);
-    watchOwner("business_settings", mapBusinessSettings, setAllSettings);
-    watchOwner("business_members", mapBusinessMember, setAllMembers);
-    watchOwner("categories", mapCategory, setAllCategories);
-    watchOwner("expense_categories", mapExpenseCategory, setAllExpenseCategories);
-    watchOwner("products", mapProduct, setAllProducts, "updatedAt");
-    watchOwner("stock_movements", mapStockMovement, setAllMovements, "createdAt");
-    watchOwner("sales", mapSale, setAllSales, "createdAt");
-    watchOwner("sale_items", mapSaleItem, setAllSaleItems);
-    watchOwner("sale_payments", mapSalePayment, setAllSalePayments);
-    watchOwner("purchases", mapPurchase, setAllPurchases, "createdAt");
-    watchOwner("purchase_items", mapPurchaseItem, setAllPurchaseItems);
-    watchOwner("suppliers", mapSupplier, setAllSuppliers);
-    watchOwner("supplier_payments", mapSupplierPayment, setAllSupplierPayments, "createdAt");
-    watchOwner("customers", mapCustomer, setAllCustomers);
-    watchOwner("customer_debts", mapCustomerDebt, setAllCustomerDebts, "createdAt");
-    watchOwner("debt_payments", mapDebtPayment, setAllDebtPayments, "createdAt");
-    watchOwner("expenses", mapExpense, setAllExpenses, "transactionDate");
-    watchOwner("cash_transactions", mapCashTransaction, setAllCashTransactions, "createdAt");
-    watchOwner("returns", mapReturn, setAllReturns, "createdAt");
-    watchOwner("notifications", mapNotification, setAllNotifications, "createdAt");
-    watchOwner("audit_logs", mapAuditLog, setAllAuditLogs, "createdAt");
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, "staff_access"),
+          where("staffUid", "==", uid),
+          where("active", "==", true)
+        ),
+        async (snap) => {
+          const grants: StaffAccessGrant[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              businessId: String(x.businessId ?? ""),
+              ownerUserId: String(x.ownerUserId ?? ""),
+              staffUid: String(x.staffUid ?? uid),
+              staffEmail: String(x.staffEmail ?? ""),
+              staffName: String(x.staffName ?? ""),
+              memberId: String(x.memberId ?? ""),
+              roleCode: (String(x.roleCode ?? "CASHIER") as StaffRoleCode),
+              branchId: typeof x.branchId === "string" && x.branchId ? x.branchId : null,
+              active: Boolean(x.active),
+              createdAt: Date.now(),
+              updatedAt: Date.now()
+            };
+          });
+          setStaffGrants(grants);
+
+          const bizDocs = await Promise.all(
+            grants.map(async (g) => {
+              if (!g.businessId) return null;
+              try {
+                const bSnap = await getDoc(doc(db, "businesses", g.businessId));
+                return bSnap.exists() ? mapBusinessDocData(bSnap.id, bSnap.data()) : null;
+              } catch {
+                return null;
+              }
+            })
+          );
+          setStaffBusinesses(bizDocs.filter((b): b is Business => Boolean(b)));
+          setGrantsLoaded(true);
+        },
+        () => {
+          setGrantsLoaded(true);
+        }
+      )
+    );
 
     unsubs.push(
       onSnapshot(
@@ -442,7 +530,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     };
   }, [db, firebaseUser]);
 
-  // Keep activeBusiness & activeBranch valid
+  // Combine owned businesses + granted staff businesses (owned wins on overlap)
+  const businesses = useMemo(() => {
+    const byId = new Map<string, Business>();
+    for (const b of staffBusinesses) {
+      byId.set(b.id, b);
+    }
+    for (const b of ownedBusinesses) {
+      byId.set(b.id, b);
+    }
+    return Array.from(byId.values());
+  }, [ownedBusinesses, staffBusinesses]);
+
   const activeBusiness = useMemo(() => {
     if (businesses.length === 0) return null;
     return businesses.find((b) => b.id === activeBusinessId) ?? businesses[0];
@@ -450,74 +549,194 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (activeBusiness && activeBusiness.id !== activeBusinessId) {
-      setActiveBusinessId(activeBusiness.id);
+      setActiveBusinessIdState(activeBusiness.id);
+      if (typeof window !== "undefined") {
+        localStorage.setItem(PREF_BIZ_KEY, activeBusiness.id);
+      }
     }
-  }, [activeBusiness, activeBusinessId, setActiveBusinessId]);
+  }, [activeBusiness, activeBusinessId]);
 
-  const branches = useMemo(
-    () => allBranches.filter((b) => b.businessId === activeBusiness?.id),
-    [allBranches, activeBusiness?.id]
+  // Subscribe to business-scoped collections for the activeBusiness (works for BOTH owners and active staff!)
+  useEffect(() => {
+    if (!db || !firebaseUser || !activeBusiness?.id) {
+      setBranches([]);
+      setBusinessSettings(null);
+      setMembers([]);
+      setCategories([]);
+      setExpenseCategories([]);
+      setProducts([]);
+      setStockMovements([]);
+      setSales([]);
+      setSaleItems([]);
+      setSalePayments([]);
+      setPurchases([]);
+      setPurchaseItems([]);
+      setSuppliers([]);
+      setSupplierPayments([]);
+      setCustomers([]);
+      setCustomerDebts([]);
+      setDebtPayments([]);
+      setExpenses([]);
+      setCashTransactions([]);
+      setReturns([]);
+      setNotifications([]);
+      setAuditLogs([]);
+      return;
+    }
+
+    const bid = activeBusiness.id;
+    const unsubs: Array<() => void> = [];
+
+    const watchBiz = <T,>(
+      colName: string,
+      mapper: (snap: QueryDocumentSnapshot) => T,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      sortDescField?: keyof T
+    ) => {
+      const q = query(collection(db, colName), where("businessId", "==", bid));
+      unsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list = snap.docs.map(mapper);
+            if (sortDescField) {
+              list.sort((a, b) => Number(b[sortDescField] ?? 0) - Number(a[sortDescField] ?? 0));
+            }
+            setter(list);
+          },
+          () => {}
+        )
+      );
+    };
+
+    watchBiz("branches", mapBranch, setBranches);
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "business_settings"), where("businessId", "==", bid)),
+        (snap) => {
+          setBusinessSettings(snap.docs[0] ? mapBusinessSettings(snap.docs[0]) : null);
+        },
+        () => {}
+      )
+    );
+    watchBiz("business_members", mapBusinessMember, setMembers);
+    watchBiz("categories", mapCategory, setCategories);
+    watchBiz("expense_categories", mapExpenseCategory, setExpenseCategories);
+    watchBiz("products", mapProduct, setProducts, "updatedAt");
+    watchBiz("stock_movements", mapStockMovement, setStockMovements, "createdAt");
+    watchBiz("sales", mapSale, setSales, "createdAt");
+    watchBiz("sale_items", mapSaleItem, setSaleItems);
+    watchBiz("sale_payments", mapSalePayment, setSalePayments);
+    watchBiz("purchases", mapPurchase, setPurchases, "createdAt");
+    watchBiz("purchase_items", mapPurchaseItem, setPurchaseItems);
+    watchBiz("suppliers", mapSupplier, setSuppliers);
+    watchBiz("supplier_payments", mapSupplierPayment, setSupplierPayments, "createdAt");
+    watchBiz("customers", mapCustomer, setCustomers);
+    watchBiz("customer_debts", mapCustomerDebt, setCustomerDebts, "createdAt");
+    watchBiz("debt_payments", mapDebtPayment, setDebtPayments, "createdAt");
+    watchBiz("expenses", mapExpense, setExpenses, "transactionDate");
+    watchBiz("cash_transactions", mapCashTransaction, setCashTransactions, "createdAt");
+    watchBiz("returns", mapReturn, setReturns, "createdAt");
+    watchBiz("notifications", mapNotification, setNotifications, "createdAt");
+    watchBiz("audit_logs", mapAuditLog, setAuditLogs, "createdAt");
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [db, firebaseUser, activeBusiness?.id]);
+
+  // Keep activeBranch valid for the active business & staff branch assignment
+  const activeGrant = useMemo(
+    () =>
+      activeBusiness
+        ? staffGrants.find((g) => g.businessId === activeBusiness.id && g.active) ?? null
+        : null,
+    [activeBusiness, staffGrants]
   );
+
+  const isBusinessOwner = Boolean(
+    activeBusiness && firebaseUser && activeBusiness.ownerUserId === firebaseUser.uid
+  );
+
+  const activeOperator = useMemo(() => {
+    if (!isBusinessOwner || !activeOperatorId) return null;
+    return members.find((m) => m.id === activeOperatorId && m.active) ?? null;
+  }, [isBusinessOwner, activeOperatorId, members]);
+
+  const currentRoleCode: StaffRoleCode = useMemo(() => {
+    if (!activeBusiness) return "OWNER";
+    if (isBusinessOwner) {
+      return activeOperator?.roleCode ?? "OWNER";
+    }
+    return activeGrant?.roleCode ?? "CASHIER";
+  }, [activeBusiness, isBusinessOwner, activeOperator, activeGrant]);
+
+  const activeOperatorName = useMemo(() => {
+    if (isBusinessOwner && activeOperator) return activeOperator.staffName;
+    if (!isBusinessOwner && activeGrant) {
+      return (
+        activeGrant.staffName ||
+        userProfile?.fullName ||
+        firebaseUser?.displayName ||
+        "Staff"
+      );
+    }
+    return userProfile?.fullName || firebaseUser?.displayName || activeBusiness?.ownerName || "Owner";
+  }, [isBusinessOwner, activeOperator, activeGrant, userProfile, firebaseUser, activeBusiness]);
+
+  const hasPermission = useCallback(
+    (permission: AppPermission) => hasRolePermission(currentRoleCode, permission),
+    [currentRoleCode]
+  );
+
+  const switchOperator = useCallback(
+    async (member: BusinessMember | null, pin?: string): Promise<boolean> => {
+      if (!member) {
+        setActiveOperatorIdState("");
+        if (typeof window !== "undefined") localStorage.removeItem(PREF_OPERATOR_KEY);
+        notify("Returned to Business Owner mode.", "info");
+        return true;
+      }
+      if (!member.active) {
+        notify("This staff member is inactive.", "error");
+        return false;
+      }
+      if (member.operatorPinHash) {
+        const enteredHash = await hashPinSha256(pin ?? "");
+        if (!enteredHash || enteredHash !== member.operatorPinHash) {
+          notify("Invalid Operator PIN.", "error");
+          return false;
+        }
+      }
+      setActiveOperatorIdState(member.id);
+      if (typeof window !== "undefined") localStorage.setItem(PREF_OPERATOR_KEY, member.id);
+      if (member.branchId) setActiveBranchId(member.branchId);
+      notify(`Switched shift to ${member.staffName} (${member.roleCode}).`, "success");
+      return true;
+    },
+    [notify, setActiveBranchId]
+  );
+
+  const refreshStaffClaims = useCallback(async (): Promise<number> => {
+    if (!db || !firebaseUser) return 0;
+    const count = await claimStaffInvitesForUser(db, firebaseUser);
+    if (count > 0) {
+      notify(`Claimed ${count} new business invite(s).`, "success");
+    }
+    return count;
+  }, [db, firebaseUser, notify]);
 
   useEffect(() => {
     if (branches.length === 0) return;
+    if (activeGrant?.branchId && branches.some((b) => b.id === activeGrant.branchId)) {
+      if (activeBranchId !== activeGrant.branchId) setActiveBranchId(activeGrant.branchId);
+      return;
+    }
     if (!branches.some((b) => b.id === activeBranchId)) {
       const def = branches.find((b) => b.defaultBranch) ?? branches[0];
       if (def) setActiveBranchId(def.id);
     }
-  }, [branches, activeBranchId, setActiveBranchId]);
-
-  const scoped = useMemo(() => {
-    const bid = activeBusiness?.id;
-    const byBiz = <T extends { businessId: string }>(arr: T[]) =>
-      bid ? arr.filter((i) => i.businessId === bid) : [];
-    return {
-      businessSettings: byBiz(allSettings)[0] ?? null,
-      members: byBiz(allMembers),
-      categories: byBiz(allCategories),
-      expenseCategories: byBiz(allExpenseCategories),
-      products: byBiz(allProducts),
-      stockMovements: byBiz(allMovements),
-      sales: byBiz(allSales),
-      saleItems: byBiz(allSaleItems),
-      salePayments: byBiz(allSalePayments),
-      purchases: byBiz(allPurchases),
-      purchaseItems: byBiz(allPurchaseItems),
-      suppliers: byBiz(allSuppliers),
-      supplierPayments: byBiz(allSupplierPayments),
-      customers: byBiz(allCustomers),
-      customerDebts: byBiz(allCustomerDebts),
-      debtPayments: byBiz(allDebtPayments),
-      expenses: byBiz(allExpenses),
-      cashTransactions: byBiz(allCashTransactions),
-      returns: byBiz(allReturns),
-      notifications: byBiz(allNotifications),
-      auditLogs: byBiz(allAuditLogs)
-    };
-  }, [
-    activeBusiness?.id,
-    allSettings,
-    allMembers,
-    allCategories,
-    allExpenseCategories,
-    allProducts,
-    allMovements,
-    allSales,
-    allSaleItems,
-    allSalePayments,
-    allPurchases,
-    allPurchaseItems,
-    allSuppliers,
-    allSupplierPayments,
-    allCustomers,
-    allCustomerDebts,
-    allDebtPayments,
-    allExpenses,
-    allCashTransactions,
-    allReturns,
-    allNotifications,
-    allAuditLogs
-  ]);
+  }, [branches, activeBranchId, activeGrant, setActiveBranchId]);
 
   const planCode = activeSubscription?.planCode ?? "FREE";
   const monthlyExportLimit = planCode === "FREE" ? 5 : Number.MAX_SAFE_INTEGER;
@@ -543,26 +762,60 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     const client = getFirebaseClient();
+    if (typeof window !== "undefined") localStorage.removeItem(PREF_OPERATOR_KEY);
+    setActiveOperatorIdState("");
     if (client.auth) {
       await signOut(client.auth);
     }
   }, []);
 
+  const tenantOwnerId = activeBusiness?.ownerUserId || firebaseUser?.uid || "";
+
   const value: WorkspaceContextValue = {
     configured,
     db,
     authLoading,
+    businessesLoaded: ownedLoaded && grantsLoaded,
     syncing,
     isOnline,
     firebaseUser,
     userProfile,
     businesses,
+    staffGrants,
     activeBusiness,
+    tenantOwnerId,
+    isBusinessOwner,
+    currentRoleCode,
+    activeOperator,
+    activeOperatorName,
+    hasPermission,
+    switchOperator,
+    refreshStaffClaims,
     activeBranchId: activeBranchId || branches[0]?.id || "",
     setActiveBusinessId,
     setActiveBranchId,
     branches,
-    ...scoped,
+    businessSettings,
+    members,
+    categories,
+    expenseCategories,
+    products,
+    stockMovements,
+    sales,
+    saleItems,
+    salePayments,
+    purchases,
+    purchaseItems,
+    suppliers,
+    supplierPayments,
+    customers,
+    customerDebts,
+    debtPayments,
+    expenses,
+    cashTransactions,
+    returns,
+    notifications,
+    auditLogs,
     subscriptionPlans,
     activeSubscription,
     subscriptionPayments,

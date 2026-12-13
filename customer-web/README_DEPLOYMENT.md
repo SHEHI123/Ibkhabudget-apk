@@ -37,7 +37,7 @@ NEXT_PUBLIC_FIREBASE_DATABASE_ID=ai-studio-android-ibkhabud-c8233dbb-c587-4a7c-b
 NEXT_PUBLIC_PAYMENT_API_URL=https://your-admin-server-domain.com
 ```
 
-> Never add `FIREBASE_PRIVATE_KEY`, `FIREBASE_CLIENT_EMAIL`, `PAYSTACK_SECRET_KEY`, or `FLUTTERWAVE_SECRET_KEY` to `customer-web`.
+> Never add `FIREBASE_PRIVATE_KEY`, `FIREBASE_CLIENT_EMAIL`, `PAYVESSEL_API_KEY`, or `PAYVESSEL_SECRET_KEY` to `customer-web`.
 
 ---
 

@@ -26,7 +26,10 @@ export default function CustomersPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     customers,
@@ -141,7 +144,7 @@ export default function CustomersPage() {
         notify("Customer profile updated.", "success");
       } else {
         await createCustomerRecord(db, {
-          ownerUserId: firebaseUser.uid,
+          ownerUserId: tenantOwnerId,
           businessId: activeBusiness.id,
           fullName,
           phone,
@@ -171,7 +174,7 @@ export default function CustomersPage() {
         amountMinor: parseMajorToMinor(payAmount),
         paymentMethod: payMethod,
         notes: payNotes,
-        recordedBy: userProfile?.fullName || firebaseUser.displayName || "Owner",
+        recordedBy: activeOperatorName,
         currencyCode: currency,
         branchId: activeBranchId
       });
@@ -198,6 +201,17 @@ export default function CustomersPage() {
         : [],
     [statementCustomer, debtPayments]
   );
+
+  if (!hasPermission("CUSTOMERS")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Customers & Debt Ledger Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include customer directory access.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

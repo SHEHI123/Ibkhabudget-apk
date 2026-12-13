@@ -34,7 +34,10 @@ export default function PurchasesPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     purchases,
@@ -117,7 +120,7 @@ export default function PurchasesPage() {
       const paidMinor =
         paidInput.trim() === "" ? draftTotalMinor : parseMajorToMinor(paidInput);
       await createPurchaseOrder(db, {
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         businessId: activeBusiness.id,
         branchId: activeBranchId,
         supplier: sup,
@@ -126,7 +129,7 @@ export default function PurchasesPage() {
         amountPaidMinor: paidMinor,
         paymentMethod: payMethod,
         notes,
-        recordedBy: userProfile?.fullName || firebaseUser.displayName || "Owner",
+        recordedBy: activeOperatorName,
         currencyCode: currency
       });
       notify("Purchase order recorded and stock replenished.", "success");
@@ -139,6 +142,17 @@ export default function PurchasesPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (!hasPermission("PURCHASES")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Purchases & Restocking Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include purchase order access.
+        </p>
+      </div>
+    );
   }
 
   return (

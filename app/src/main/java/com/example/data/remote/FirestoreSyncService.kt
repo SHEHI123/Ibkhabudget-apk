@@ -302,10 +302,141 @@ class FirestoreSyncService(
         }
     }
 
-    suspend fun pullAllForUser(userId: String): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun claimStaffInvites(firebaseUser: FirebaseUser): Result<Int> = withContext(Dispatchers.IO) {
+        val email = firebaseUser.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: return@withContext Result.success(0)
+        if (!firebaseUser.isEmailVerified) return@withContext Result.success(0)
+        val uid = firebaseUser.uid
+        var claimed = 0
+        try {
+            val inviteDocs = firestore.collection("business_members")
+                .whereEqualTo("staffEmail", email)
+                .whereEqualTo("active", true)
+                .get()
+                .await()
+                .documents
+            for (doc in inviteDocs) {
+                val businessId = doc.getString("businessId")?.takeIf { it.isNotBlank() } ?: continue
+                val ownerUserId = doc.getString("ownerUserId")?.takeIf { it.isNotBlank() } ?: continue
+                val roleCode = doc.getString("roleCode")?.takeIf { it.isNotBlank() } ?: "CASHIER"
+                val branchId = doc.getString("branchId")?.takeIf { it.isNotBlank() }
+                val grantId = "${businessId}_$uid"
+                val grantRef = firestore.collection("staff_access").document(grantId)
+                val existingGrant = runCatching { grantRef.get().await() }.getOrNull()
+                if (existingGrant == null || !existingGrant.exists()) {
+                    val createGrant = mutableMapOf<String, Any>(
+                        "businessId" to businessId,
+                        "ownerUserId" to ownerUserId,
+                        "staffUid" to uid,
+                        "memberId" to doc.id,
+                        "roleCode" to roleCode,
+                        "active" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (branchId != null) createGrant["branchId"] = branchId
+                    grantRef.set(createGrant).await()
+                } else {
+                    val updateGrant = mutableMapOf<String, Any>(
+                        "memberId" to doc.id,
+                        "roleCode" to roleCode,
+                        "active" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (branchId != null) updateGrant["branchId"] = branchId
+                    grantRef.update(updateGrant).await()
+                }
+                if (doc.getString("userId") != uid) {
+                    runCatching {
+                        doc.reference.update(
+                            mapOf(
+                                "userId" to uid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                claimed++
+            }
+            Result.success(claimed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseErrorHandler.handleFirestoreError(e, OperationType.WRITE, "staff_access/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncStaffAccessGrant(
+        businessId: String,
+        ownerUserId: String,
+        staffUid: String?,
+        memberId: String,
+        roleCode: String,
+        branchId: String?,
+        active: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (staffUid.isNullOrBlank() || businessId.isBlank()) return@withContext
+        val grantRef = firestore.collection("staff_access").document("${businessId}_$staffUid")
+        runCatching {
+            val snap = grantRef.get().await()
+            if (!snap.exists()) {
+                val payload = mutableMapOf<String, Any>(
+                    "businessId" to businessId,
+                    "ownerUserId" to ownerUserId,
+                    "staffUid" to staffUid,
+                    "memberId" to memberId,
+                    "roleCode" to roleCode,
+                    "active" to active,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!branchId.isNullOrBlank()) payload["branchId"] = branchId
+                grantRef.set(payload).await()
+            } else {
+                val update = mutableMapOf<String, Any>(
+                    "memberId" to memberId,
+                    "roleCode" to roleCode,
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!branchId.isNullOrBlank()) update["branchId"] = branchId
+                grantRef.update(update).await()
+            }
+        }
+    }
+
+    suspend fun deleteStaffAccessGrant(businessId: String, staffUid: String?) = withContext(Dispatchers.IO) {
+        if (staffUid.isNullOrBlank() || businessId.isBlank()) return@withContext
+        runCatching {
+            firestore.collection("staff_access").document("${businessId}_$staffUid").delete().await()
+        }
+    }
+
+    private suspend fun pullForBusinesses(collection: String, businessIds: List<String>): List<DocumentSnapshot> {
+        if (businessIds.isEmpty()) return emptyList()
+        val dedup = LinkedHashMap<String, DocumentSnapshot>()
+        for (bid in businessIds) {
+            val docs = runCatching {
+                firestore.collection(collection)
+                    .whereEqualTo("businessId", bid)
+                    .get()
+                    .await()
+                    .documents
+            }.getOrDefault(emptyList())
+            docs.forEach { dedup[it.id] = it }
+        }
+        return dedup.values.toList()
+    }
+
+    suspend fun pullAllForUser(userId: String, firebaseUser: FirebaseUser? = null): Result<Int> = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext Result.success(0)
         var restored = 0
         try {
+            if (firebaseUser != null) {
+                runCatching { claimStaffInvites(firebaseUser) }
+            }
+
             val userDoc = firestore.collection("users").document(userId).get().await()
             if (userDoc.exists()) {
                 val localUser = authDao.getUserById(userId)
@@ -359,32 +490,52 @@ class FirestoreSyncService(
                 restored++
             }
 
-            val bizDocs = firestore.collection("businesses")
+            val ownedBizDocs = firestore.collection("businesses")
                 .whereEqualTo("ownerUserId", userId)
                 .get().await().documents
+            val staffGrants = runCatching {
+                firestore.collection("staff_access")
+                    .whereEqualTo("staffUid", userId)
+                    .whereEqualTo("active", true)
+                    .get().await().documents
+            }.getOrDefault(emptyList())
 
-            val branches = firestore.collection("branches").whereEqualTo("ownerUserId", userId).get().await().documents
-            val settings = firestore.collection("business_settings").whereEqualTo("ownerUserId", userId).get().await().documents
-            val members = firestore.collection("business_members").whereEqualTo("ownerUserId", userId).get().await().documents
-            val categories = firestore.collection("categories").whereEqualTo("ownerUserId", userId).get().await().documents
-            val expCats = firestore.collection("expense_categories").whereEqualTo("ownerUserId", userId).get().await().documents
-            val products = firestore.collection("products").whereEqualTo("ownerUserId", userId).get().await().documents
-            val customers = firestore.collection("customers").whereEqualTo("ownerUserId", userId).get().await().documents
-            val suppliers = firestore.collection("suppliers").whereEqualTo("ownerUserId", userId).get().await().documents
-            val sales = firestore.collection("sales").whereEqualTo("ownerUserId", userId).get().await().documents
-            val saleItems = firestore.collection("sale_items").whereEqualTo("ownerUserId", userId).get().await().documents
-            val salePayments = firestore.collection("sale_payments").whereEqualTo("ownerUserId", userId).get().await().documents
-            val purchases = firestore.collection("purchases").whereEqualTo("ownerUserId", userId).get().await().documents
-            val purchaseItems = firestore.collection("purchase_items").whereEqualTo("ownerUserId", userId).get().await().documents
-            val supPayments = firestore.collection("supplier_payments").whereEqualTo("ownerUserId", userId).get().await().documents
-            val debts = firestore.collection("customer_debts").whereEqualTo("ownerUserId", userId).get().await().documents
-            val debtPayments = firestore.collection("debt_payments").whereEqualTo("ownerUserId", userId).get().await().documents
-            val movements = firestore.collection("stock_movements").whereEqualTo("ownerUserId", userId).get().await().documents
-            val expenses = firestore.collection("expenses").whereEqualTo("ownerUserId", userId).get().await().documents
-            val cashTx = firestore.collection("cash_transactions").whereEqualTo("ownerUserId", userId).get().await().documents
-            val returns = firestore.collection("returns").whereEqualTo("ownerUserId", userId).get().await().documents
-            val notifications = firestore.collection("notifications").whereEqualTo("ownerUserId", userId).get().await().documents
-            val audits = firestore.collection("audit_logs").whereEqualTo("ownerUserId", userId).get().await().documents
+            val bizMap = LinkedHashMap<String, DocumentSnapshot>()
+            ownedBizDocs.forEach { bizMap[it.id] = it }
+            staffGrants.mapNotNull { it.getString("businessId")?.takeIf { id -> id.isNotBlank() } }
+                .filter { it !in bizMap }
+                .forEach { grantedBid ->
+                    val doc = runCatching { firestore.collection("businesses").document(grantedBid).get().await() }.getOrNull()
+                    if (doc != null && doc.exists()) {
+                        bizMap[doc.id] = doc
+                    }
+                }
+
+            val bizDocs = bizMap.values.toList()
+            val accessibleBusinessIds = bizDocs.map { it.id }
+
+            val branches = pullForBusinesses("branches", accessibleBusinessIds)
+            val settings = pullForBusinesses("business_settings", accessibleBusinessIds)
+            val members = pullForBusinesses("business_members", accessibleBusinessIds)
+            val categories = pullForBusinesses("categories", accessibleBusinessIds)
+            val expCats = pullForBusinesses("expense_categories", accessibleBusinessIds)
+            val products = pullForBusinesses("products", accessibleBusinessIds)
+            val customers = pullForBusinesses("customers", accessibleBusinessIds)
+            val suppliers = pullForBusinesses("suppliers", accessibleBusinessIds)
+            val sales = pullForBusinesses("sales", accessibleBusinessIds)
+            val saleItems = pullForBusinesses("sale_items", accessibleBusinessIds)
+            val salePayments = pullForBusinesses("sale_payments", accessibleBusinessIds)
+            val purchases = pullForBusinesses("purchases", accessibleBusinessIds)
+            val purchaseItems = pullForBusinesses("purchase_items", accessibleBusinessIds)
+            val supPayments = pullForBusinesses("supplier_payments", accessibleBusinessIds)
+            val debts = pullForBusinesses("customer_debts", accessibleBusinessIds)
+            val debtPayments = pullForBusinesses("debt_payments", accessibleBusinessIds)
+            val movements = pullForBusinesses("stock_movements", accessibleBusinessIds)
+            val expenses = pullForBusinesses("expenses", accessibleBusinessIds)
+            val cashTx = pullForBusinesses("cash_transactions", accessibleBusinessIds)
+            val returns = pullForBusinesses("returns", accessibleBusinessIds)
+            val notifications = pullForBusinesses("notifications", accessibleBusinessIds)
+            val audits = pullForBusinesses("audit_logs", accessibleBusinessIds)
 
             val pendingBiz = govDao.getPendingRecordIdsForTable("businesses").toSet()
             val pendingBranches = govDao.getPendingRecordIdsForTable("branches").toSet()
@@ -670,10 +821,11 @@ class FirestoreSyncService(
                 "businessId" to bid,
                 "userId" to json.strOrNull("userId")?.take(128),
                 "staffName" to json.strNonBlank("staffName", "Staff").take(120),
-                "staffEmail" to json.str("staffEmail").take(200),
+                "staffEmail" to json.str("staffEmail").trim().lowercase().take(200),
                 "staffPhone" to json.str("staffPhone").take(40),
                 "roleCode" to json.strNonBlank("roleCode", "CASHIER").take(40),
                 "branchId" to json.strOrNull("branchId")?.take(128),
+                "operatorPinHash" to json.strOrNull("operatorPinHash")?.take(128),
                 "active" to json.boolVal("active", true),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -942,8 +1094,13 @@ class FirestoreSyncService(
                 "planCode" to json.strNonBlank("planCode", "STARTER"),
                 "billingCycle" to json.strNonBlank("billingCycle", "MONTHLY"),
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
-                "provider" to json.strNonBlank("provider", "PAYSTACK"),
+                "provider" to json.strNonBlank("provider", "PAYVESSEL"),
                 "reference" to json.strNonBlank("reference", "SUB").take(120),
+                "trackingReference" to json.strOrNull("trackingReference")?.take(128),
+                "virtualAccountNumber" to json.strOrNull("virtualAccountNumber")?.take(40),
+                "virtualBankName" to json.strOrNull("virtualBankName")?.take(120),
+                "virtualAccountName" to json.strOrNull("virtualAccountName")?.take(160),
+                "accountExpiresAt" to json.strOrNull("accountExpiresAt")?.take(80),
                 "verificationStatus" to "PENDING_WEBHOOK",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -994,10 +1151,11 @@ class FirestoreSyncService(
             "business_members" -> mapOf(
                 "userId" to json.strOrNull("userId")?.take(128),
                 "staffName" to json.strNonBlank("staffName", "Staff").take(120),
-                "staffEmail" to json.str("staffEmail").take(200),
+                "staffEmail" to json.str("staffEmail").trim().lowercase().take(200),
                 "staffPhone" to json.str("staffPhone").take(40),
                 "roleCode" to json.strNonBlank("roleCode", "CASHIER").take(40),
                 "branchId" to json.strOrNull("branchId")?.take(128),
+                "operatorPinHash" to if ("operatorPinHash" in json) json.str("operatorPinHash").take(128) else null,
                 "active" to json.boolVal("active", true),
                 "updatedAt" to FieldValue.serverTimestamp()
             )

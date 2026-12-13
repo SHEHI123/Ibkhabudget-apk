@@ -19,6 +19,7 @@ import {
   Plus,
   Receipt,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
   Sun,
@@ -32,12 +33,14 @@ import {
 import { BrandLogoMark, BusinessAvatar, StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { t } from "@/lib/i18n";
+import { AppPermission, getRoleLabel } from "@/lib/rbac";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const {
     authLoading,
+    businessesLoaded,
     configured,
     firebaseUser,
     userProfile,
@@ -47,6 +50,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     branches,
     activeBranchId,
     setActiveBranchId,
+    currentRoleCode,
+    activeOperator,
+    activeOperatorName,
+    hasPermission,
+    switchOperator,
     notifications,
     activeSubscription,
     announcements,
@@ -63,20 +71,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (authLoading) return;
-    if (!configured) {
+    if (!configured || !firebaseUser) {
       router.replace("/login");
       return;
     }
-    if (!firebaseUser) {
-      router.replace("/login");
-      return;
-    }
+    if (!businessesLoaded) return;
     if (businesses.length === 0) {
       router.replace("/onboarding");
     }
-  }, [authLoading, configured, firebaseUser, businesses.length, router]);
+  }, [authLoading, businessesLoaded, configured, firebaseUser, businesses.length, router]);
 
-  if (authLoading || !firebaseUser || !activeBusiness) {
+  if (authLoading || !firebaseUser || !businessesLoaded || !activeBusiness) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-brand-bg dark:bg-brand-darkBg">
         <div className="flex flex-col items-center gap-3">
@@ -114,27 +119,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const planCode = activeSubscription?.planCode ?? "FREE";
   const latestAnnouncement = announcements[0];
 
-  const navItems = [
+  const allNavItems: Array<{
+    href: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    permission?: AppPermission;
+    badge?: number;
+  }> = [
     { href: "/app", label: t(lang, "nav_dashboard"), icon: LayoutDashboard },
-    { href: "/app/pos", label: t(lang, "nav_pos"), icon: ShoppingCart },
-    { href: "/app/inventory", label: t(lang, "nav_inventory"), icon: Package },
+    { href: "/app/pos", label: t(lang, "nav_pos"), icon: ShoppingCart, permission: "POS" },
+    { href: "/app/inventory", label: t(lang, "nav_inventory"), icon: Package, permission: "INVENTORY" },
     { href: "/app/sales", label: t(lang, "nav_sales"), icon: History },
-    { href: "/app/purchases", label: t(lang, "nav_purchases"), icon: ShoppingBag },
-    { href: "/app/customers", label: t(lang, "nav_customers"), icon: Users },
-    { href: "/app/suppliers", label: t(lang, "nav_suppliers"), icon: Truck },
-    { href: "/app/expenses", label: t(lang, "nav_expenses"), icon: Receipt },
-    { href: "/app/reports", label: t(lang, "nav_reports"), icon: BarChart3 },
-    { href: "/app/staff", label: t(lang, "nav_staff"), icon: Building2 },
+    { href: "/app/purchases", label: t(lang, "nav_purchases"), icon: ShoppingBag, permission: "PURCHASES" },
+    { href: "/app/customers", label: t(lang, "nav_customers"), icon: Users, permission: "CUSTOMERS" },
+    { href: "/app/suppliers", label: t(lang, "nav_suppliers"), icon: Truck, permission: "SUPPLIERS" },
+    { href: "/app/expenses", label: t(lang, "nav_expenses"), icon: Receipt, permission: "EXPENSES" },
+    { href: "/app/reports", label: t(lang, "nav_reports"), icon: BarChart3, permission: "REPORTS" },
+    { href: "/app/staff", label: t(lang, "nav_staff"), icon: Building2, permission: "STAFF" },
     {
       href: "/app/notifications",
       label: t(lang, "nav_notifications"),
       icon: Bell,
       badge: unreadCount
     },
-    { href: "/app/billing", label: t(lang, "nav_billing"), icon: CreditCard },
-    { href: "/app/settings", label: t(lang, "nav_settings"), icon: Settings },
+    { href: "/app/billing", label: t(lang, "nav_billing"), icon: CreditCard, permission: "BILLING" },
+    { href: "/app/settings", label: t(lang, "nav_settings"), icon: Settings, permission: "SETTINGS" },
     { href: "/app/profile", label: t(lang, "nav_profile"), icon: User },
     { href: "/app/support", label: t(lang, "nav_support"), icon: HelpCircle }
+  ];
+
+  const navItems = allNavItems.filter(
+    (item) => !item.permission || hasPermission(item.permission)
+  );
+
+  const mobileBottomItems = [
+    { href: "/app", label: "Home", icon: LayoutDashboard },
+    ...(hasPermission("INVENTORY")
+      ? [{ href: "/app/inventory", label: "Stock", icon: Package }]
+      : []),
+    ...(hasPermission("POS")
+      ? [{ href: "/app/pos", label: "POS", icon: ShoppingCart }]
+      : []),
+    ...(hasPermission("REPORTS")
+      ? [{ href: "/app/reports", label: "Reports", icon: FileSpreadsheet }]
+      : []),
+    { href: "/app/profile", label: "Profile", icon: User }
   ];
 
   const renderNavLinks = (onNavigate?: () => void) => (
@@ -179,11 +208,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <p className="truncate font-display text-sm font-bold tracking-tight text-brand-deep dark:text-white">
               IBKHABUDGET
             </p>
-            <StatusPill label={`${planCode} PLAN`} tone="success" />
+            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+              <StatusPill label={`${planCode} PLAN`} tone="success" />
+              <StatusPill label={currentRoleCode} tone="neutral" />
+            </div>
           </div>
         </div>
         {renderNavLinks()}
         <div className="border-t border-brand-border p-3 dark:border-brand-darkBorder">
+          {activeOperator && (
+            <button
+              type="button"
+              onClick={() => void switchOperator(null)}
+              className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-200 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" /> End {activeOperator.staffName} Shift
+            </button>
+          )}
           <button
             type="button"
             onClick={() => logout()}
@@ -206,7 +247,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="flex items-center justify-between border-b border-brand-border px-4 py-4 dark:border-brand-darkBorder">
               <div className="flex items-center gap-2.5">
                 <BrandLogoMark size={34} />
-                <span className="font-display text-sm font-bold">IBKHABUDGET</span>
+                <div>
+                  <span className="block font-display text-sm font-bold">IBKHABUDGET</span>
+                  <span className="block text-[10px] font-semibold text-brand-muted">
+                    {getRoleLabel(currentRoleCode)}
+                  </span>
+                </div>
               </div>
               <button
                 type="button"
@@ -219,6 +265,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             {renderNavLinks(() => setMobileOpen(false))}
             <div className="border-t border-brand-border p-3 dark:border-brand-darkBorder">
+              {activeOperator && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void switchOperator(null);
+                    setMobileOpen(false);
+                  }}
+                  className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900"
+                >
+                  End {activeOperator.staffName} Shift
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => logout()}
@@ -280,6 +338,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ))}
                   </select>
                 )}
+                <span className="hidden items-center gap-1 rounded-xl border border-brand-border bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep dark:border-brand-darkBorder dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight sm:inline-flex">
+                  <ShieldCheck className="h-3 w-3" />
+                  {activeOperatorName} ({currentRoleCode})
+                </span>
               </div>
             </div>
 
@@ -325,12 +387,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               </Link>
 
-              <Link
-                href="/app/pos"
-                className="hidden items-center gap-1.5 rounded-xl bg-brand-emerald px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 sm:inline-flex"
-              >
-                <Plus className="h-3.5 w-3.5" /> New Sale
-              </Link>
+              {hasPermission("POS") && (
+                <Link
+                  href="/app/pos"
+                  className="hidden items-center gap-1.5 rounded-xl bg-brand-emerald px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 sm:inline-flex"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New Sale
+                </Link>
+              )}
             </div>
           </div>
         </header>
@@ -354,13 +418,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Mobile Bottom Bar */}
         <nav className="no-print fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-brand-border bg-white/95 py-2 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95 lg:hidden">
-          {[
-            { href: "/app", label: "Home", icon: LayoutDashboard },
-            { href: "/app/inventory", label: "Stock", icon: Package },
-            { href: "/app/pos", label: "POS", icon: ShoppingCart },
-            { href: "/app/reports", label: "Reports", icon: FileSpreadsheet },
-            { href: "/app/profile", label: "Profile", icon: User }
-          ].map((b) => {
+          {mobileBottomItems.map((b) => {
             const active = b.href === "/app" ? pathname === "/app" : pathname.startsWith(b.href);
             const Icon = b.icon;
             return (

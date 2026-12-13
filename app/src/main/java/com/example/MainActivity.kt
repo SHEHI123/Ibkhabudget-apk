@@ -35,6 +35,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.auth.GoogleAuthHelper
+import com.example.core.security.AppPermission
+import com.example.core.security.RolePermissionHelper
 import com.example.data.local.AppPreferences
 import com.example.ui.components.IbkhaBottomNavBar
 import com.example.ui.components.IbkhaNavigationRail
@@ -249,6 +251,9 @@ private fun IbKhaBudgetRoot(
     val sales by viewModel.sales.collectAsStateWithLifecycle()
     val expenses by viewModel.expenses.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
+    val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
+    val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
 
     LaunchedEffect(businesses, prefs.activeBusinessId) {
         if (prefs.activeBusinessId == null && businesses.isNotEmpty()) {
@@ -288,11 +293,33 @@ private fun IbKhaBudgetRoot(
         else -> null
     }
 
+    val visibleNavRoutes = remember(currentRoleCode) {
+        buildSet {
+            add(AppRoute.Dashboard)
+            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)) {
+                add(AppRoute.ProductList)
+            }
+            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.POS)) {
+                add(AppRoute.Pos)
+            }
+            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.REPORTS)) {
+                add(AppRoute.Reports)
+            }
+            add(AppRoute.Profile)
+        }
+    }
+
     val navigateTab: (AppRoute) -> Unit = { route ->
         navController.navigate(route) {
             popUpTo<AppRoute.Dashboard> { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(currentRoleCode, activeBottomTab) {
+        if (activeBottomTab != null && activeBottomTab !in visibleNavRoutes) {
+            navigateTab(AppRoute.Dashboard)
         }
     }
 
@@ -304,13 +331,21 @@ private fun IbKhaBudgetRoot(
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (activeBottomTab != null && !useRail) {
-                    IbkhaBottomNavBar(currentRoute = activeBottomTab, onNavigate = navigateTab)
+                    IbkhaBottomNavBar(
+                        currentRoute = activeBottomTab,
+                        onNavigate = navigateTab,
+                        visibleRoutes = visibleNavRoutes
+                    )
                 }
             }
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (activeBottomTab != null && useRail) {
-                    IbkhaNavigationRail(currentRoute = activeBottomTab, onNavigate = navigateTab)
+                    IbkhaNavigationRail(
+                        currentRoute = activeBottomTab,
+                        onNavigate = navigateTab,
+                        visibleRoutes = visibleNavRoutes
+                    )
                 }
 
                 NavHost(
@@ -356,6 +391,7 @@ private fun IbKhaBudgetRoot(
                         BusinessSelectScreen(
                             businesses = businesses,
                             activeBusinessId = prefs.activeBusinessId,
+                            currentUserId = viewModel.userId,
                             onSelect = { bizId ->
                                 scope.launch {
                                     viewModel.authRepo.switchBusiness(bizId)
@@ -379,6 +415,9 @@ private fun IbKhaBudgetRoot(
                             pendingSyncCount = pendingSyncCount,
                             recentSales = sales,
                             recentExpenses = expenses,
+                            currentRoleCode = currentRoleCode,
+                            activeOperatorName = if (activeOperator != null) activeOperatorName else null,
+                            onEndOperatorShift = { viewModel.switchOperator(null, "") },
                             onSelectFilter = viewModel::setDateFilter,
                             onSelectCustomRange = viewModel::setCustomDateRange,
                             onSyncNow = viewModel::triggerManualSync,

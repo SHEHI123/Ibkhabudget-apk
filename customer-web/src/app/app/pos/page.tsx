@@ -39,7 +39,10 @@ export default function PosPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     businessSettings,
@@ -166,7 +169,7 @@ export default function PosPage() {
     try {
       const snapshotLines = [...cart];
       const sale = await completePosSale(db, {
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         business: activeBusiness,
         branchId: activeBranchId,
         lines: snapshotLines.map((l) => ({
@@ -180,13 +183,13 @@ export default function PosPage() {
         paymentMethod,
         amountPaidMinor: paidMinor,
         notes,
-        cashierName: userProfile?.fullName || firebaseUser.displayName || "Owner",
+        cashierName: activeOperatorName,
         allowNegativeStock: allowNegative
       });
 
       const receiptItems: SaleItem[] = snapshotLines.map((l, idx) => ({
         id: `${sale.id}_${idx}`,
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         businessId: activeBusiness.id,
         saleId: sale.id,
         productId: l.product.id,
@@ -210,6 +213,17 @@ export default function PosPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!hasPermission("POS")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Point of Sale Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include POS checkout permission.
+        </p>
+      </div>
+    );
   }
 
   return (

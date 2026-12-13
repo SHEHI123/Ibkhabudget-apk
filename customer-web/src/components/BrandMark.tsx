@@ -6,30 +6,15 @@ import { useWorkspace } from "@/context/WorkspaceContext";
 
 export function BrandLogoMark({ size = 40 }: { size?: number }) {
   return (
-    <div
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/ibkha-logo.jpg"
+      alt="IBKHABUDGET logo"
+      width={size}
+      height={size}
       style={{ width: size, height: size }}
-      className="flex shrink-0 items-center justify-center rounded-xl bg-brand-deep text-white shadow-sm ring-1 ring-emerald-400/20"
-    >
-      <svg
-        width={Math.round(size * 0.6)}
-        height={Math.round(size * 0.6)}
-        viewBox="0 0 24 24"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M4 7.5C4 5.84 5.34 4.5 7 4.5H17C18.66 4.5 20 5.84 20 7.5V16.5C20 18.16 18.66 19.5 17 19.5H7C5.34 19.5 4 18.16 4 16.5V7.5Z"
-          stroke="currentColor"
-          strokeWidth="1.9"
-        />
-        <path
-          d="M8 14V11M12 14V8.5M16 14V10"
-          stroke="#34D399"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-        />
-      </svg>
-    </div>
+      className="shrink-0 rounded-xl border border-emerald-400/25 bg-white object-cover shadow-sm"
+    />
   );
 }
 

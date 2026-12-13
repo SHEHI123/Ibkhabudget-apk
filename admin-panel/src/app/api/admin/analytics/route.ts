@@ -21,7 +21,7 @@ export async function GET(req: Request) {
         plan_code: String(p.planCode ?? p.plan_code ?? "FREE"),
         billing_cycle: String(p.billingCycle ?? p.billing_cycle ?? "MONTHLY"),
         amount_minor: Number(p.amountMinor ?? p.amount_minor ?? 0),
-        provider: String(p.provider ?? "PAYSTACK"),
+        provider: String(p.provider ?? "PAYVESSEL"),
         verification_status: String(
           p.verificationStatus ?? p.verification_status ?? "PENDING_WEBHOOK"
         ),

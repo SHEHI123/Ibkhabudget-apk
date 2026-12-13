@@ -86,6 +86,22 @@ export interface BusinessMember {
   staffPhone: string;
   roleCode: StaffRoleCode;
   branchId?: string | null;
+  operatorPinHash?: string | null;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StaffAccessGrant {
+  id: string;
+  businessId: string;
+  ownerUserId: string;
+  staffUid: string;
+  staffEmail: string;
+  staffName: string;
+  memberId: string;
+  roleCode: StaffRoleCode;
+  branchId?: string | null;
   active: boolean;
   createdAt: number;
   updatedAt: number;
@@ -408,6 +424,11 @@ export interface SubscriptionPayment {
   amountMinor: number;
   provider: string;
   reference: string;
+  trackingReference?: string | null;
+  virtualAccountNumber?: string | null;
+  virtualBankName?: string | null;
+  virtualAccountName?: string | null;
+  accountExpiresAt?: string | null;
   verificationStatus: string;
   createdAt: number;
 }

@@ -12,6 +12,9 @@ export default function BusinessSettingsPage() {
   const {
     db,
     firebaseUser,
+    tenantOwnerId,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     businessSettings,
     branches,
@@ -84,7 +87,7 @@ export default function BusinessSettingsPage() {
     setAddingBranch(true);
     try {
       await createBranchRecord(db, {
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         businessId: activeBusiness.id,
         name: branchName,
         address: branchAddress,
@@ -99,6 +102,17 @@ export default function BusinessSettingsPage() {
     } finally {
       setAddingBranch(false);
     }
+  }
+
+  if (!hasPermission("SETTINGS")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Business Settings Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include workspace settings access.
+        </p>
+      </div>
+    );
   }
 
   return (

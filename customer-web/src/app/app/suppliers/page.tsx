@@ -17,7 +17,10 @@ export default function SuppliersPage() {
   const {
     db,
     firebaseUser,
-    userProfile,
+    tenantOwnerId,
+    activeOperatorName,
+    currentRoleCode,
+    hasPermission,
     activeBusiness,
     activeBranchId,
     suppliers,
@@ -113,7 +116,7 @@ export default function SuppliersPage() {
         notify("Supplier updated.", "success");
       } else {
         await createSupplierRecord(db, {
-          ownerUserId: firebaseUser.uid,
+          ownerUserId: tenantOwnerId,
           businessId: activeBusiness.id,
           name,
           contactPerson,
@@ -138,14 +141,14 @@ export default function SuppliersPage() {
     setSavingPay(true);
     try {
       await recordSupplierPaymentEntry(db, {
-        ownerUserId: firebaseUser.uid,
+        ownerUserId: tenantOwnerId,
         businessId: activeBusiness.id,
         branchId: activeBranchId,
         supplier: payingSupplier,
         amountMinor: parseMajorToMinor(payAmount),
         paymentMethod: payMethod,
         notes: payNotes,
-        recordedBy: userProfile?.fullName || firebaseUser.displayName || "Owner",
+        recordedBy: activeOperatorName,
         currencyCode: currency
       });
       notify("Supplier payment recorded.", "success");
@@ -157,6 +160,17 @@ export default function SuppliersPage() {
     } finally {
       setSavingPay(false);
     }
+  }
+
+  if (!hasPermission("SUPPLIERS")) {
+    return (
+      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+        <p className="font-display text-base font-bold">Suppliers & Payables Restricted</p>
+        <p className="mt-1 text-xs">
+          Your current role ({currentRoleCode}) does not include supplier payables access.
+        </p>
+      </div>
+    );
   }
 
   return (
