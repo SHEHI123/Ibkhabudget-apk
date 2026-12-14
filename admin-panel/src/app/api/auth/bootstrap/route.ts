@@ -6,7 +6,7 @@ import {
   buildOtpAuthUri,
   generateTotpSecret,
   hashPassword,
-  signSessionToken,
+  signSessionTokenAsync,
   writeAdminAuditLog
 } from "@/lib/security";
 import { ROLE_PERMISSIONS } from "@/lib/types";
@@ -95,7 +95,8 @@ export async function POST(req: Request) {
     req
   });
 
-  const pendingToken = signSessionToken(
+  const pendingToken = await signSessionTokenAsync(
+    conn.db,
     {
       sub: adminRef.id,
       email,

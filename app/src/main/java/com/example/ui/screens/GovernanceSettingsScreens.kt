@@ -1107,11 +1107,12 @@ fun SubscriptionCheckoutScreen(
             Button(
                 onClick = {
                     val uid = user?.id ?: return@Button
-                    val cleanBase = paymentApiUrl.trim().trimEnd('/')
-                    if (!cleanBase.startsWith("http://", ignoreCase = true) && !cleanBase.startsWith("https://", ignoreCase = true)) {
-                        serverMessage = "Enter a valid Admin Payment Server URL (https://...) to generate your PayVessel transfer account."
+                    val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
+                    if (cleanBase == null) {
+                        serverMessage = "Enter a valid Admin Payment Server URL (e.g. https://your-admin-domain.vercel.app) to generate your PayVessel transfer account."
                         return@Button
                     }
+                    paymentApiUrl = cleanBase
                     isInitializing = true
                     serverMessage = null
                     scope.launch {
@@ -1248,11 +1249,12 @@ fun SubscriptionCheckoutScreen(
                 StatusPill("Awaiting Bank Transfer ($activeRef)", WarningAmberContainer, WarningAmber)
                 Button(
                     onClick = {
-                        val cleanBase = paymentApiUrl.trim().trimEnd('/')
-                        if (!cleanBase.startsWith("http://", ignoreCase = true) && !cleanBase.startsWith("https://", ignoreCase = true)) {
+                        val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
+                        if (cleanBase == null) {
                             viewModel.refreshCloudBillingStatus()
                             return@Button
                         }
+                        paymentApiUrl = cleanBase
                         isVerifying = true
                         scope.launch {
                             try {
@@ -1299,6 +1301,16 @@ fun SubscriptionCheckoutScreen(
             }
         }
     }
+}
+
+private fun normalizePaymentServerUrl(raw: String): String? {
+    var clean = raw.trim().trimEnd('/')
+    if (clean.isBlank()) return null
+    if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+        val isLocal = clean.startsWith("localhost", ignoreCase = true) || clean.startsWith("127.0.0.1")
+        clean = "${if (isLocal) "http" else "https"}://$clean"
+    }
+    return clean.takeIf { it.contains('.') || it.contains("localhost", ignoreCase = true) }
 }
 
 private data class PayVesselInitResponse(

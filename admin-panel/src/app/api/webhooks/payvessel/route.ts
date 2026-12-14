@@ -5,6 +5,7 @@ import { activateSubscriptionFromGateway } from "@/lib/payment-activation";
 import {
   confirmPayVesselTransaction,
   getPayVesselConfig,
+  parsePayVesselWebhookPayload,
   verifyPayVesselWebhookSignature
 } from "@/lib/payvessel";
 
@@ -70,70 +71,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON webhook body." }, { status: 400 });
   }
 
-  const eventName = String(payload.event ?? payload.type ?? "").toLowerCase();
-  const txObj = (
-    typeof payload.transaction === "object" && payload.transaction !== null
-      ? payload.transaction
-      : typeof payload.data === "object" && payload.data !== null
-        ? payload.data
-        : payload
-  ) as Record<string, unknown>;
-  const orderObj = (
-    typeof payload.order === "object" && payload.order !== null ? payload.order : {}
-  ) as Record<string, unknown>;
-  const vaObj = (
-    typeof payload.virtualAccount === "object" && payload.virtualAccount !== null
-      ? payload.virtualAccount
-      : typeof payload.customer === "object" && payload.customer !== null
-        ? payload.customer
-        : {}
-  ) as Record<string, unknown>;
-
-  const isSuccessEvent =
-    eventName === "transaction.success" ||
-    eventName === "reserved_account.credit" ||
-    String(txObj.status ?? "").toUpperCase() === "SUCCESS" ||
-    String(payload.message ?? "").toLowerCase() === "success";
-
-  if (!isSuccessEvent) {
-    return NextResponse.json({ ok: true, ignored: true, event: eventName });
+  const parsed = parsePayVesselWebhookPayload(payload);
+  if (!parsed.isSuccessEvent) {
+    return NextResponse.json({ ok: true, ignored: true, event: parsed.eventName });
   }
 
-  const reference = String(
-    txObj.reference ??
-      orderObj.reference ??
-      payload.reference ??
-      ""
-  ).trim();
-  const trackingReference = String(
-    orderObj.trackingReference ??
-      txObj.trackingReference ??
-      vaObj.trackingReference ??
-      payload.trackingReference ??
-      ""
-  ).trim();
-  const virtualAccountNumber = String(
-    vaObj.virtualAccountNumber ??
-      vaObj.accountNumber ??
-      txObj.virtualAccountNumber ??
-      payload.virtualAccountNumber ??
-      ""
-  ).trim();
-  const providerTxId = String(
-    txObj.reference ?? txObj.sessionid ?? txObj.id ?? payload.id ?? reference
-  ).trim();
-
-  const rawAmountNaira = Number(
-    orderObj.amount ?? txObj.amount ?? payload.amount ?? 0
-  );
-  let paidAmountMinor =
-    Number.isFinite(rawAmountNaira) && rawAmountNaira > 0
-      ? Math.round(rawAmountNaira * 100)
-      : 0;
+  let paidAmountMinor = parsed.paidAmountMinor;
 
   // Double-check against PayVessel Confirm endpoint when reference exists
-  if (reference && pvConfig.apiKey) {
-    const confirm = await confirmPayVesselTransaction(pvConfig, reference);
+  if (parsed.reference && pvConfig.apiKey) {
+    const confirm = await confirmPayVesselTransaction(pvConfig, parsed.reference);
     if (confirm.ok && !confirm.paid) {
       return NextResponse.json(
         { error: "PayVessel confirm check did not report completed payment." },
@@ -145,27 +92,19 @@ export async function POST(req: Request) {
     }
   }
 
-  const meta = (
-    typeof payload.metadata === "object" && payload.metadata !== null
-      ? payload.metadata
-      : typeof txObj.metadata === "object" && txObj.metadata !== null
-        ? txObj.metadata
-        : {}
-  ) as Record<string, unknown>;
-
   const result = await activateSubscriptionFromGateway({
     db: conn.db,
     provider: "PAYVESSEL",
-    reference,
-    trackingReference,
-    virtualAccountNumber,
-    providerTransactionId: providerTxId,
+    reference: parsed.reference,
+    trackingReference: parsed.trackingReference,
+    virtualAccountNumber: parsed.virtualAccountNumber,
+    providerTransactionId: parsed.providerTransactionId,
     paidAmountMinor,
-    metadataUserId: String(meta.userId ?? ""),
-    metadataPlanCode: String(meta.planCode ?? ""),
-    metadataBillingCycle: String(meta.billingCycle ?? ""),
-    metadataBusinessId: String(meta.businessId ?? ""),
-    rawGatewayMessage: String(payload.message ?? eventName)
+    metadataUserId: parsed.metadataUserId,
+    metadataPlanCode: parsed.metadataPlanCode,
+    metadataBillingCycle: parsed.metadataBillingCycle,
+    metadataBusinessId: parsed.metadataBusinessId,
+    rawGatewayMessage: parsed.rawGatewayMessage
   });
 
   if (!result.ok) {

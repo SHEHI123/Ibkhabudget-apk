@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import {
   requireAdminSession,
-  signSessionToken,
+  signSessionTokenAsync,
   verifyTotpCode,
   writeAdminAuditLog
 } from "@/lib/security";
@@ -60,7 +60,7 @@ export async function POST(req: Request) {
     req
   });
 
-  const fullToken = signSessionToken({
+  const fullToken = await signSessionTokenAsync(guard.db, {
     sub: guard.admin.id,
     email: guard.admin.email,
     roleCode: guard.admin.roleCode,

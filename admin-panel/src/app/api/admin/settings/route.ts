@@ -5,15 +5,28 @@ import { getPayVesselConfig, maskSecret } from "@/lib/payvessel";
 import { requireAdminSession, writeAdminAuditLog } from "@/lib/security";
 
 function sanitizeHttpBaseUrl(raw: unknown): string {
-  const val = String(raw ?? "").trim().replace(/\/+$/, "");
+  let val = String(raw ?? "").trim().replace(/\/+$/, "");
   if (!val) return "";
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(val)) {
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(val);
+    val = `${isLocal ? "http" : "https"}://${val}`;
+  }
   try {
     const parsed = new URL(val);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    if (!parsed.hostname || !parsed.hostname.includes(".") && parsed.hostname !== "localhost") {
+      return "";
+    }
     return `${parsed.protocol}//${parsed.host}`;
   } catch {
     return "";
   }
+}
+
+function clampFiniteInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
 }
 
 function mapSettingsDoc(s: Record<string, unknown>, pv: Awaited<ReturnType<typeof getPayVesselConfig>>) {
@@ -32,8 +45,8 @@ function mapSettingsDoc(s: Record<string, unknown>, pv: Awaited<ReturnType<typeo
     payvessel_business_id: pv.businessId,
     webhook_base_url: String(s.webhookBaseUrl ?? s.webhook_base_url ?? ""),
     auto_webhook_enabled: Boolean(s.autoWebhookEnabled ?? s.auto_webhook_enabled ?? true),
-    grace_period_days: Number(s.gracePeriodDays ?? s.grace_period_days ?? 5),
-    backup_retention_days: Number(s.backupRetentionDays ?? s.backup_retention_days ?? 30),
+    grace_period_days: clampFiniteInt(s.gracePeriodDays ?? s.grace_period_days, 5, 0, 30),
+    backup_retention_days: clampFiniteInt(s.backupRetentionDays ?? s.backup_retention_days, 30, 7, 365),
     fcm_notifications_enabled: Boolean(
       s.fcmNotificationsEnabled ?? s.fcm_notifications_enabled ?? true
     )
@@ -87,37 +100,86 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
 
-  const rawWebhookBase = String(body.webhook_base_url ?? "").trim();
+  const [existingSnap, existingPv] = await Promise.all([
+    guard.db.collection("platform_settings").doc("global").get(),
+    getPayVesselConfig(guard.db)
+  ]);
+  const existingData = (existingSnap.data() ?? {}) as Record<string, unknown>;
+
+  const hasWebhookBase = "webhook_base_url" in body;
+  const rawWebhookBase = hasWebhookBase
+    ? String(body.webhook_base_url ?? "").trim()
+    : String(existingData.webhookBaseUrl ?? existingData.webhook_base_url ?? "").trim();
   const webhookBaseUrl = sanitizeHttpBaseUrl(rawWebhookBase);
   if (rawWebhookBase && !webhookBaseUrl) {
     return NextResponse.json(
-      { error: "Webhook Base URL must be a valid http:// or https:// origin." },
+      { error: "Webhook Base URL must be a valid domain or https:// URL (e.g. https://admin.ibkhabudget.com)." },
       { status: 400 }
     );
   }
 
-  const rawMode = String(body.payvessel_mode ?? "LIVE").trim().toUpperCase();
+  const rawMode = String(body.payvessel_mode ?? existingPv.mode ?? "LIVE").trim().toUpperCase();
   const payvesselMode = rawMode === "SANDBOX" ? "SANDBOX" : "LIVE";
-  const payvesselPublicKey = String(body.payvessel_public_key ?? "").trim().slice(0, 200);
-  const payvesselBusinessId = String(body.payvessel_business_id ?? "").trim().slice(0, 120);
+  const payvesselPublicKey =
+    "payvessel_public_key" in body
+      ? String(body.payvessel_public_key ?? "").trim().slice(0, 200)
+      : existingPv.publicKey;
+  const payvesselBusinessId =
+    "payvessel_business_id" in body
+      ? String(body.payvessel_business_id ?? "").trim().slice(0, 120)
+      : existingPv.businessId;
 
   const updates = {
     key: "global",
-    platformName: String(body.platform_name ?? "IBKHABUDGET").trim(),
-    tagline: String(body.tagline ?? "SMART BUSINESS. BETTER CONTROL.").trim(),
-    supportEmail: String(body.support_email ?? "support@ibkhabudget.com").trim(),
-    defaultCurrency: String(body.default_currency ?? "NGN").trim().toUpperCase(),
-    maintenanceMode: Boolean(body.maintenance_mode),
-    allowNewRegistrations: Boolean(body.allow_new_registrations),
-    payvesselEnabled: Boolean(body.payvessel_enabled ?? true),
+    platformName:
+      String(body.platform_name ?? existingData.platformName ?? "IBKHABUDGET").trim() ||
+      "IBKHABUDGET",
+    tagline:
+      String(body.tagline ?? existingData.tagline ?? "SMART BUSINESS. BETTER CONTROL.").trim() ||
+      "SMART BUSINESS. BETTER CONTROL.",
+    supportEmail:
+      String(body.support_email ?? existingData.supportEmail ?? "support@ibkhabudget.com").trim() ||
+      "support@ibkhabudget.com",
+    defaultCurrency:
+      String(body.default_currency ?? existingData.defaultCurrency ?? "NGN")
+        .trim()
+        .toUpperCase() || "NGN",
+    maintenanceMode:
+      "maintenance_mode" in body
+        ? Boolean(body.maintenance_mode)
+        : Boolean(existingData.maintenanceMode ?? false),
+    allowNewRegistrations:
+      "allow_new_registrations" in body
+        ? Boolean(body.allow_new_registrations)
+        : Boolean(existingData.allowNewRegistrations ?? true),
+    payvesselEnabled:
+      "payvessel_enabled" in body
+        ? Boolean(body.payvessel_enabled)
+        : Boolean(existingData.payvesselEnabled ?? true),
     payvesselMode,
     payvesselPublicKey,
     payvesselBusinessId,
     webhookBaseUrl,
-    autoWebhookEnabled: Boolean(body.auto_webhook_enabled ?? true),
-    gracePeriodDays: Math.max(0, Math.min(30, Number(body.grace_period_days ?? 5))),
-    backupRetentionDays: Math.max(7, Math.min(365, Number(body.backup_retention_days ?? 30))),
-    fcmNotificationsEnabled: Boolean(body.fcm_notifications_enabled),
+    autoWebhookEnabled:
+      "auto_webhook_enabled" in body
+        ? Boolean(body.auto_webhook_enabled)
+        : Boolean(existingData.autoWebhookEnabled ?? true),
+    gracePeriodDays: clampFiniteInt(
+      body.grace_period_days ?? existingData.gracePeriodDays,
+      5,
+      0,
+      30
+    ),
+    backupRetentionDays: clampFiniteInt(
+      body.backup_retention_days ?? existingData.backupRetentionDays,
+      30,
+      7,
+      365
+    ),
+    fcmNotificationsEnabled:
+      "fcm_notifications_enabled" in body
+        ? Boolean(body.fcm_notifications_enabled)
+        : Boolean(existingData.fcmNotificationsEnabled ?? true),
     updatedBy: guard.admin.id,
     updatedAt: FieldValue.serverTimestamp()
   };

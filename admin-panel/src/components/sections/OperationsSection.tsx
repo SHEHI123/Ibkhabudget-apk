@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, Check, Copy, Database, FileLock2, HardDrive, KeyRound, RefreshCw, Settings2, ShieldAlert, Webhook } from "lucide-react";
+import { Activity, Check, Copy, Database, Eye, EyeOff, FileLock2, HardDrive, KeyRound, RefreshCw, Settings2, ShieldAlert, Webhook } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { AdminProfile, hasPermission } from "@/lib/types";
 import {
@@ -475,7 +475,12 @@ interface SecretStatus {
   payvessel_business_id_configured: boolean;
   payvessel_api_key_masked: string;
   payvessel_secret_key_masked: string;
-  source?: string;
+  source?: {
+    apiKey?: string;
+    apiSecret?: string;
+    publicKey?: string;
+    businessId?: string;
+  };
 }
 
 interface GatewayTestDiagnostic {
@@ -488,6 +493,8 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
   const [form, setForm] = useState<PlatformSettings | null>(null);
   const [payvesselApiKeyInput, setPayvesselApiKeyInput] = useState("");
   const [payvesselSecretKeyInput, setPayvesselSecretKeyInput] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [showSecretKey, setShowSecretKey] = useState(false);
   const [secretStatus, setSecretStatus] = useState<SecretStatus>({
     payvessel_api_key_configured: false,
     payvessel_secret_key_configured: false,
@@ -526,17 +533,21 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
     load();
   }, [load]);
 
-  async function saveSettings() {
+  async function saveSettings(options: { testAfterSave?: boolean } = {}) {
     if (!form) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
+      const cleanApiKey = payvesselApiKeyInput.trim();
+      const cleanSecretKey = payvesselSecretKeyInput.trim();
       const payload = {
         ...form,
-        ...(payvesselApiKeyInput.trim() ? { payvessel_api_key: payvesselApiKeyInput.trim() } : {}),
-        ...(payvesselSecretKeyInput.trim()
-          ? { payvessel_secret_key: payvesselSecretKeyInput.trim() }
-          : {})
+        payvessel_business_id: form.payvessel_business_id.trim(),
+        payvessel_public_key: form.payvessel_public_key.trim(),
+        webhook_base_url: form.webhook_base_url.trim(),
+        ...(cleanApiKey ? { payvessel_api_key: cleanApiKey } : {}),
+        ...(cleanSecretKey ? { payvessel_secret_key: cleanSecretKey } : {})
       };
       const res = await apiFetch<{ settings: PlatformSettings; secret_status?: SecretStatus }>(
         "/api/admin/settings",
@@ -550,11 +561,28 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
       if (res.secret_status) setSecretStatus(res.secret_status);
       setPayvesselApiKeyInput("");
       setPayvesselSecretKeyInput("");
-      setConfirmSave(false);
+      setShowApiKey(false);
+      setShowSecretKey(false);
       setNotice("Global platform & PayVessel configuration saved securely and audited.");
+
+      if (options.testAfterSave) {
+        setTestingPayment(true);
+        try {
+          const diag = await apiFetch<GatewayTestDiagnostic>("/api/admin/settings/test-payment", {
+            method: "POST",
+            token
+          });
+          setTestResult(diag);
+        } catch (diagErr) {
+          setError(diagErr instanceof Error ? diagErr.message : "PayVessel test check failed");
+        } finally {
+          setTestingPayment(false);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update settings");
     } finally {
+      setConfirmSave(false);
       setBusy(false);
     }
   }
@@ -794,37 +822,57 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
               PayVessel API Key (Server-Only)
             </label>
-            <input
-              type="password"
-              autoComplete="new-password"
-              disabled={!isSuperAdmin}
-              placeholder={
-                secretStatus.payvessel_api_key_configured
-                  ? `Saved (${secretStatus.payvessel_api_key_masked}) — leave blank to keep`
-                  : "Enter PayVessel API Key (PVAPIK-...)"
-              }
-              value={payvesselApiKeyInput}
-              onChange={(e) => setPayvesselApiKeyInput(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
-            />
+            <div className="relative mt-1">
+              <input
+                type={showApiKey ? "text" : "password"}
+                autoComplete="new-password"
+                disabled={!isSuperAdmin}
+                placeholder={
+                  secretStatus.payvessel_api_key_configured
+                    ? `Saved (${secretStatus.payvessel_api_key_masked}) — leave blank to keep`
+                    : "Enter PayVessel API Key (PVKEY-...)"
+                }
+                value={payvesselApiKeyInput}
+                onChange={(e) => setPayvesselApiKeyInput(e.target.value)}
+                className="w-full rounded-xl border border-[#CBD8D1] py-2 pl-3.5 pr-10 font-mono text-xs disabled:bg-[#F4F7F5]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowApiKey((v) => !v)}
+                aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5A6B62] hover:text-[#123C2D]"
+              >
+                {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
               PayVessel Secret Key (Server-Only &amp; Webhook HMAC)
             </label>
-            <input
-              type="password"
-              autoComplete="new-password"
-              disabled={!isSuperAdmin}
-              placeholder={
-                secretStatus.payvessel_secret_key_configured
-                  ? `Saved (${secretStatus.payvessel_secret_key_masked}) — leave blank to keep`
-                  : "Enter PayVessel Secret Key (PVSECK-...)"
-              }
-              value={payvesselSecretKeyInput}
-              onChange={(e) => setPayvesselSecretKeyInput(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 font-mono text-xs disabled:bg-[#F4F7F5]"
-            />
+            <div className="relative mt-1">
+              <input
+                type={showSecretKey ? "text" : "password"}
+                autoComplete="new-password"
+                disabled={!isSuperAdmin}
+                placeholder={
+                  secretStatus.payvessel_secret_key_configured
+                    ? `Saved (${secretStatus.payvessel_secret_key_masked}) — leave blank to keep`
+                    : "Enter PayVessel Secret Key (PVSECRET-...)"
+                }
+                value={payvesselSecretKeyInput}
+                onChange={(e) => setPayvesselSecretKeyInput(e.target.value)}
+                className="w-full rounded-xl border border-[#CBD8D1] py-2 pl-3.5 pr-10 font-mono text-xs disabled:bg-[#F4F7F5]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSecretKey((v) => !v)}
+                aria-label={showSecretKey ? "Hide secret key" : "Show secret key"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5A6B62] hover:text-[#123C2D]"
+              >
+                {showSecretKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">
@@ -917,13 +965,18 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
         )}
 
         {isSuperAdmin && (
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-3">
             <button
               type="button"
-              onClick={() => setConfirmSave(true)}
-              className="rounded-xl bg-[#123C2D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23]"
+              disabled={busy || testingPayment}
+              onClick={() => void saveSettings({ testAfterSave: true })}
+              className="rounded-xl bg-[#123C2D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23] disabled:opacity-50"
             >
-              Save PayVessel &amp; Webhook Settings
+              {busy
+                ? "Saving PayVessel Keys..."
+                : testingPayment
+                  ? "Verifying Connection..."
+                  : "Save PayVessel Keys & Test Connection"}
             </button>
           </div>
         )}
@@ -936,7 +989,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
         confirmLabel="Apply Changes"
         busy={busy}
         onCancel={() => setConfirmSave(false)}
-        onConfirm={saveSettings}
+        onConfirm={() => void saveSettings()}
       />
     </div>
   );

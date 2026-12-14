@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import {
   confirmPayVesselTransaction,
   getPayVesselConfig,
+  stripBearerPrefix,
   verifyPayVesselWebhookSignature
 } from "@/lib/payvessel";
 import { requireAdminSession } from "@/lib/security";
@@ -31,8 +32,9 @@ export async function POST(req: Request) {
     };
   } else {
     const sampleBody = JSON.stringify({ event: "transaction.success", ping: true });
+    const cleanSecret = stripBearerPrefix(pv.apiSecret);
     const sig = crypto
-      .createHmac("sha512", pv.apiSecret)
+      .createHmac("sha512", cleanSecret)
       .update(sampleBody)
       .digest("hex");
     const hmacOk = verifyPayVesselWebhookSignature(sampleBody, sig, pv.apiSecret);
@@ -51,7 +53,7 @@ export async function POST(req: Request) {
       mode: pv.mode,
       message:
         hmacOk && reachable
-          ? `Connected to PayVessel (${pv.mode}) & HMAC-SHA512 webhook verification ready.`
+          ? `Connected to PayVessel (${pv.mode}, source: ${pv.source.apiKey}) & HMAC-SHA512 webhook verification ready.`
           : authRejected
             ? `PayVessel rejected API credentials (HTTP ${probe.httpStatus}): ${probe.message}`
             : `PayVessel check failed: ${probe.message}`

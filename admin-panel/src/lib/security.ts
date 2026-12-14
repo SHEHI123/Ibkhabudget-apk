@@ -15,8 +15,64 @@ import {
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-function getSessionSecret(): string {
-  return (process.env.ADMIN_SESSION_SECRET ?? "").trim() || EPHEMERAL_FALLBACK_SECRET;
+const globalForSession = globalThis as unknown as {
+  __ibkhaSessionSecret?: string;
+  __ibkhaSessionSecretPromise?: Promise<string>;
+};
+
+function getEnvSessionSecret(): string {
+  return (process.env.ADMIN_SESSION_SECRET ?? "").trim();
+}
+
+function getSessionSecret(override?: string): string {
+  if (override && override.trim()) return override.trim();
+  return getEnvSessionSecret() || globalForSession.__ibkhaSessionSecret || EPHEMERAL_FALLBACK_SECRET;
+}
+
+export async function getOrCreateSessionSecret(db: Firestore): Promise<string> {
+  const envSecret = getEnvSessionSecret();
+  if (envSecret) return envSecret;
+
+  if (globalForSession.__ibkhaSessionSecret) {
+    return globalForSession.__ibkhaSessionSecret;
+  }
+
+  if (!globalForSession.__ibkhaSessionSecretPromise) {
+    globalForSession.__ibkhaSessionSecretPromise = (async () => {
+      const ref = db.collection("admin_secrets").doc("session_hmac");
+      try {
+        const snap = await ref.get();
+        const existing = String(snap.data()?.secret ?? "").trim();
+        if (existing.length >= 32) {
+          globalForSession.__ibkhaSessionSecret = existing;
+          return existing;
+        }
+        const generated = crypto.randomBytes(32).toString("hex");
+        try {
+          await ref.create({
+            secret: generated,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          globalForSession.__ibkhaSessionSecret = generated;
+          return generated;
+        } catch {
+          const retrySnap = await ref.get();
+          const retryExisting = String(retrySnap.data()?.secret ?? "").trim();
+          const finalSecret = retryExisting.length >= 32 ? retryExisting : generated;
+          globalForSession.__ibkhaSessionSecret = finalSecret;
+          return finalSecret;
+        }
+      } catch {
+        globalForSession.__ibkhaSessionSecret = EPHEMERAL_FALLBACK_SECRET;
+        return EPHEMERAL_FALLBACK_SECRET;
+      } finally {
+        globalForSession.__ibkhaSessionSecretPromise = undefined;
+      }
+    })();
+  }
+
+  return globalForSession.__ibkhaSessionSecretPromise;
 }
 
 export function hashPassword(password: string): string {
@@ -122,7 +178,8 @@ export interface SignedSessionPayload {
 
 export function signSessionToken(
   payload: Omit<SignedSessionPayload, "iat" | "exp">,
-  ttlSeconds = 8 * 60 * 60
+  ttlSeconds = 8 * 60 * 60,
+  secretOverride?: string
 ): string {
   const nowSec = Math.floor(Date.now() / 1000);
   const full: SignedSessionPayload = {
@@ -131,15 +188,33 @@ export function signSessionToken(
     exp: nowSec + ttlSeconds
   };
   const body = Buffer.from(JSON.stringify(full)).toString("base64url");
-  const sig = crypto.createHmac("sha256", getSessionSecret()).update(body).digest("base64url");
+  const sig = crypto
+    .createHmac("sha256", getSessionSecret(secretOverride))
+    .update(body)
+    .digest("base64url");
   return `${body}.${sig}`;
 }
 
-export function verifySessionToken(token: string): SignedSessionPayload | null {
+export async function signSessionTokenAsync(
+  db: Firestore,
+  payload: Omit<SignedSessionPayload, "iat" | "exp">,
+  ttlSeconds = 8 * 60 * 60
+): Promise<string> {
+  const secret = await getOrCreateSessionSecret(db);
+  return signSessionToken(payload, ttlSeconds, secret);
+}
+
+export function verifySessionToken(
+  token: string,
+  secretOverride?: string
+): SignedSessionPayload | null {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(body).digest("base64url");
+  const expectedSig = crypto
+    .createHmac("sha256", getSessionSecret(secretOverride))
+    .update(body)
+    .digest("base64url");
   const a = Buffer.from(sig, "utf8");
   const b = Buffer.from(expectedSig, "utf8");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -192,7 +267,8 @@ export async function requireAdminSession(
     };
   }
 
-  const parsed = verifySessionToken(token);
+  const sessionSecret = await getOrCreateSessionSecret(conn.db);
+  const parsed = verifySessionToken(token, sessionSecret);
   if (!parsed) {
     return {
       ok: false,

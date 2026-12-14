@@ -69,10 +69,11 @@ export default function BillingPage() {
   });
   const [processing, setProcessing] = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [payvesselAccount, setPayvesselAccount] = useState<PayVesselBankAccount | null>(null);
+  const [payvesselAccounts, setPayvesselAccounts] = useState<PayVesselBankAccount[]>([]);
   const [pendingRef, setPendingRef] = useState<string | null>(null);
   const [pendingMode, setPendingMode] = useState<string>("LIVE");
 
+  const payvesselAccount = payvesselAccounts[0] ?? null;
   const currentPlanCode = activeSubscription?.planCode ?? "FREE";
   const currentStatus = activeSubscription?.status ?? "ACTIVE";
   const canManageBilling = isBusinessOwner && hasPermission("BILLING");
@@ -81,6 +82,22 @@ export default function BillingPage() {
     if (!pendingRef) return null;
     return subscriptionPayments.find((p) => p.reference === pendingRef) ?? null;
   }, [pendingRef, subscriptionPayments]);
+
+  function normalizePaymentOrigin(raw: string): string {
+    let clean = raw.trim().replace(/\/+$/, "");
+    if (!clean) return "";
+    if (!/^https?:\/\//i.test(clean)) {
+      const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(clean);
+      clean = `${isLocal ? "http" : "https"}://${clean}`;
+    }
+    try {
+      const u = new URL(clean);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+      return `${u.protocol}//${u.host}`;
+    } catch {
+      return "";
+    }
+  }
 
   async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 15000) {
     const controller = new AbortController();
@@ -95,13 +112,16 @@ export default function BillingPage() {
   async function handleGeneratePayVesselAccount(e: React.FormEvent) {
     e.preventDefault();
     if (!db || !firebaseUser || !selectedPlan || !canManageBilling) return;
-    const cleanBase = apiBaseUrl.trim().replace(/\/+$/, "");
+    const cleanBase = normalizePaymentOrigin(apiBaseUrl);
     if (!cleanBase) {
       notify(
-        "Enter your IBKHABUDGET payment backend URL (your Admin Vercel URL) or configure NEXT_PUBLIC_PAYMENT_API_URL.",
+        "Enter your valid IBKHABUDGET Admin backend URL (e.g. https://admin.ibkhabudget.com) or configure NEXT_PUBLIC_PAYMENT_API_URL.",
         "error"
       );
       return;
+    }
+    if (cleanBase !== apiBaseUrl) {
+      setApiBaseUrl(cleanBase);
     }
 
     const amountMinor =
@@ -109,7 +129,7 @@ export default function BillingPage() {
     const reference = generateInvoiceNumber("SUB");
 
     setProcessing(true);
-    setPayvesselAccount(null);
+    setPayvesselAccounts([]);
     try {
       if (typeof window !== "undefined") {
         localStorage.setItem("ibkha_payment_api_url", cleanBase);
@@ -127,12 +147,20 @@ export default function BillingPage() {
           billingCycle: cycle,
           provider: "PAYVESSEL",
           businessId: activeBusiness?.id ?? "",
+          phoneNumber: activeBusiness?.phone?.trim() || undefined,
           reference
         })
       });
 
       const payload = (await resp.json().catch(() => ({}))) as PayVesselInitResponse;
-      if (!resp.ok || !payload.primaryBank?.accountNumber) {
+      const resolvedBanks =
+        Array.isArray(payload.banks) && payload.banks.length > 0
+          ? payload.banks.filter((b) => Boolean(b.accountNumber))
+          : payload.primaryBank?.accountNumber
+            ? [payload.primaryBank]
+            : [];
+      const primaryBank = resolvedBanks[0];
+      if (!resp.ok || !primaryBank?.accountNumber) {
         throw new Error(
           payload.error || `PayVessel checkout initialization failed (HTTP ${resp.status})`
         );
@@ -146,15 +174,15 @@ export default function BillingPage() {
         provider: "PAYVESSEL",
         reference,
         trackingReference: payload.trackingReference ?? reference,
-        virtualAccountNumber: payload.primaryBank.accountNumber,
-        virtualBankName: payload.primaryBank.bankName,
-        virtualAccountName: payload.primaryBank.accountName,
-        accountExpiresAt: payload.primaryBank.expireDate
+        virtualAccountNumber: primaryBank.accountNumber,
+        virtualBankName: primaryBank.bankName,
+        virtualAccountName: primaryBank.accountName,
+        accountExpiresAt: primaryBank.expireDate
       });
 
       setPendingRef(reference);
       setPendingMode(payload.mode ?? "LIVE");
-      setPayvesselAccount(payload.primaryBank);
+      setPayvesselAccounts(resolvedBanks);
       notify(
         "PayVessel bank account generated. Transfer the exact amount to activate your plan.",
         "success"
@@ -172,7 +200,7 @@ export default function BillingPage() {
 
   async function handleVerifyReference(refCode: string) {
     if (!firebaseUser) return;
-    const cleanBase = apiBaseUrl.trim().replace(/\/+$/, "");
+    const cleanBase = normalizePaymentOrigin(apiBaseUrl);
     if (!cleanBase) {
       notify("Enter your Payment Server URL first to verify payment.", "error");
       return;
@@ -340,7 +368,7 @@ export default function BillingPage() {
                 disabled={!canManageBilling || isCurrent || priceMinor === 0}
                 onClick={() => {
                   setSelectedPlan(plan);
-                  setPayvesselAccount(null);
+                  setPayvesselAccounts([]);
                   setPendingRef(null);
                 }}
                 className={`mt-5 flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold transition ${
@@ -483,7 +511,7 @@ export default function BillingPage() {
               <div>
                 <label className="mb-1 block text-xs font-semibold">Payment Server URL</label>
                 <input
-                  type="url"
+                  type="text"
                   required
                   value={apiBaseUrl}
                   onChange={(e) => setApiBaseUrl(e.target.value)}
@@ -550,6 +578,29 @@ export default function BillingPage() {
                       <div className="flex items-center justify-between">
                         <span className="text-brand-muted">Expires</span>
                         <span className="text-[11px]">{payvesselAccount.expireDate}</span>
+                      </div>
+                    )}
+                    {payvesselAccounts.length > 1 && (
+                      <div className="mt-2 border-t border-brand-border pt-2 dark:border-brand-darkBorder">
+                        <p className="mb-1 text-[10px] font-bold uppercase text-brand-muted">
+                          Alternative PayVessel Bank Option
+                        </p>
+                        {payvesselAccounts.slice(1).map((alt) => (
+                          <div
+                            key={`${alt.bankCode}-${alt.accountNumber}`}
+                            className="flex items-center justify-between gap-2 py-0.5 text-[11px]"
+                          >
+                            <span className="text-brand-muted">{alt.bankName}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyText(alt.bankName, alt.accountNumber)}
+                              className="inline-flex items-center gap-1 font-mono font-bold text-brand-deep dark:text-brand-emeraldLight"
+                            >
+                              {alt.accountNumber}
+                              <Copy className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

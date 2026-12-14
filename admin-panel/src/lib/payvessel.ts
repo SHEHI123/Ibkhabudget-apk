@@ -21,6 +21,7 @@ export interface PayVesselConfig {
 }
 
 export interface PayVesselVirtualAccountBank {
+  bankCode: string;
   bankName: string;
   accountNumber: string;
   accountName: string;
@@ -29,11 +30,79 @@ export interface PayVesselVirtualAccountBank {
   expireDate: string;
 }
 
+export interface ParsedPayVesselWebhook {
+  eventName: string;
+  isSuccessEvent: boolean;
+  reference: string;
+  trackingReference: string;
+  virtualAccountNumber: string;
+  providerTransactionId: string;
+  paidAmountMinor: number;
+  metadataUserId: string;
+  metadataPlanCode: string;
+  metadataBillingCycle: string;
+  metadataBusinessId: string;
+  rawGatewayMessage: string;
+}
+
 export function maskSecret(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
   if (trimmed.length <= 8) return "••••••••";
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+export function normalizeNigerianPhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/[^\d]/g, "");
+  if (!digits) return "08000000000";
+  if (digits.startsWith("234") && digits.length >= 13) {
+    return `0${digits.slice(3, 13)}`;
+  }
+  if (digits.length === 10 && !digits.startsWith("0")) {
+    return `0${digits}`;
+  }
+  return digits.slice(0, 15);
+}
+
+export function stripBearerPrefix(secret: string): string {
+  return secret.trim().replace(/^Bearer\s+/i, "").trim();
+}
+
+async function fetchPayVesselWithAuthFallback(
+  url: string,
+  config: PayVesselConfig,
+  options: { method: "GET" | "POST"; body?: string; timeoutMs?: number }
+): Promise<Response> {
+  const cleanKey = config.apiKey.trim();
+  const cleanSecret = stripBearerPrefix(config.apiSecret);
+  const candidates = config.apiSecret.trim().toLowerCase().startsWith("bearer ")
+    ? [config.apiSecret.trim(), cleanSecret]
+    : [cleanSecret, `Bearer ${cleanSecret}`];
+
+  let lastResponse: Response | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
+    try {
+      const res = await fetch(url, {
+        method: options.method,
+        headers: {
+          "Content-Type": "application/json",
+          "api-key": cleanKey,
+          "api-secret": candidates[i]
+        },
+        ...(options.body !== undefined ? { body: options.body } : {}),
+        signal: controller.signal
+      });
+      lastResponse = res;
+      if (res.status !== 401 && res.status !== 403) {
+        return res;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return lastResponse as Response;
 }
 
 export async function getPayVesselConfig(db: Firestore): Promise<PayVesselConfig> {
@@ -114,56 +183,69 @@ export async function createPayVesselDynamicAccount(params: {
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    const cleanPhone = phoneNumber.replace(/[^\d+]/g, "").trim() || "08000000000";
-    const res = await fetch(
+    const cleanPhone = normalizeNigerianPhone(phoneNumber);
+    const res = await fetchPayVesselWithAuthFallback(
       `${config.baseUrl}/pms/api/external/request/customerReservedAccount/`,
+      config,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "api-key": config.apiKey,
-          "api-secret": config.apiSecret
-        },
+        timeoutMs: 15000,
         body: JSON.stringify({
           email,
           name: name.slice(0, 120) || "IBKHABUDGET Merchant",
           phoneNumber: cleanPhone,
           bankcode: params.bankCodes ?? ["999991", "120001"],
           account_type: "DYNAMIC",
-          businessid: config.businessId
-        }),
-        signal: controller.signal
+          businessid: config.businessId.trim()
+        })
       }
     );
 
-    const json = (await res.json().catch(() => ({}))) as {
-      status?: boolean;
-      message?: string;
-      banks?: Array<Record<string, unknown>>;
-    };
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const nestedData =
+      typeof json.data === "object" && json.data !== null
+        ? (json.data as Record<string, unknown>)
+        : {};
+    const rawBanks = Array.isArray(json.banks)
+      ? (json.banks as Array<Record<string, unknown>>)
+      : Array.isArray(nestedData.banks)
+        ? (nestedData.banks as Array<Record<string, unknown>>)
+        : [];
 
-    const rawBanks = Array.isArray(json.banks) ? json.banks : [];
     const banks: PayVesselVirtualAccountBank[] = rawBanks
       .map((b) => ({
+        bankCode: String(b.bankCode ?? b.bank_code ?? "").trim(),
         bankName: String(b.bankName ?? b.bank_name ?? "PayVessel Bank").trim(),
         accountNumber: String(b.accountNumber ?? b.account_number ?? "").trim(),
         accountName: String(b.accountName ?? b.account_name ?? name).trim(),
         accountType: String(b.account_type ?? b.accountType ?? "DYNAMIC").trim(),
         trackingReference: String(
-          b.trackingReference ?? b.tracking_reference ?? ""
+          b.trackingReference ??
+            b.tracking_reference ??
+            json.trackingReference ??
+            nestedData.trackingReference ??
+            ""
         ).trim(),
         expireDate: String(b.expire_date ?? b.expireDate ?? "").trim()
       }))
       .filter((b) => Boolean(b.accountNumber));
 
-    if (!res.ok || !json.status || banks.length === 0) {
+    const statusFlag = json.status;
+    const statusOk =
+      statusFlag === true ||
+      String(statusFlag ?? "").toLowerCase() === "true" ||
+      String(statusFlag ?? "").toLowerCase() === "success" ||
+      (res.ok && banks.length > 0);
+    const gatewayMsg = String(
+      json.message ?? nestedData.message ?? json.error ?? json.detail ?? ""
+    ).trim();
+
+    if (!res.ok || !statusOk || banks.length === 0) {
       return {
         ok: false,
         banks: [],
-        message: json.message ?? `PayVessel returned HTTP ${res.status}.`,
+        message: gatewayMsg || `PayVessel returned HTTP ${res.status}.`,
         raw: json
       };
     }
@@ -171,7 +253,7 @@ export async function createPayVesselDynamicAccount(params: {
     return {
       ok: true,
       banks,
-      message: json.message ?? "PayVessel dynamic virtual account generated.",
+      message: gatewayMsg || "PayVessel dynamic virtual account generated.",
       raw: json
     };
   } catch (err) {
@@ -185,8 +267,6 @@ export async function createPayVesselDynamicAccount(params: {
             ? err.message
             : "Unable to reach PayVessel API."
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -211,33 +291,43 @@ export async function confirmPayVesselTransaction(
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch(
+    const res = await fetchPayVesselWithAuthFallback(
       `${config.baseUrl}/pms/transactions/${encodeURIComponent(reference)}/confirm/`,
-      {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "api-key": config.apiKey,
-          "api-secret": config.apiSecret
-        },
-        signal: controller.signal
-      }
+      config,
+      { method: "GET", timeoutMs: 12000 }
     );
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const data = (
       typeof json.data === "object" && json.data !== null ? json.data : json
     ) as Record<string, unknown>;
+    const txObj = (
+      typeof data.transaction === "object" && data.transaction !== null
+        ? data.transaction
+        : typeof json.transaction === "object" && json.transaction !== null
+          ? json.transaction
+          : {}
+    ) as Record<string, unknown>;
+    const orderObj = (
+      typeof data.order === "object" && data.order !== null
+        ? data.order
+        : typeof json.order === "object" && json.order !== null
+          ? json.order
+          : {}
+    ) as Record<string, unknown>;
 
     const statusStr = String(
-      data.status ?? json.status ?? data.transaction_status ?? ""
+      txObj.status ??
+        orderObj.status ??
+        data.status ??
+        data.transaction_status ??
+        json.status ??
+        ""
     )
       .trim()
       .toUpperCase();
-    const message = String(json.message ?? data.message ?? "");
+    const message = String(json.message ?? data.message ?? json.detail ?? "").trim();
 
     const isPaid =
       res.ok &&
@@ -245,16 +335,26 @@ export async function confirmPayVesselTransaction(
         statusStr === "SUCCESS" ||
         statusStr === "SUCCESSFUL" ||
         statusStr === "COMPLETED" ||
-        statusStr === "PAID");
+        statusStr === "PAID" ||
+        statusStr === "SETTLED");
 
     const rawAmount = Number(
-      data.amount ?? data.order_amount ?? data.settlement_amount ?? 0
+      orderObj.amount ??
+        data.order_amount ??
+        data.amount ??
+        txObj.amount ??
+        data.settlement_amount ??
+        0
     );
-    const amountMinor = Number.isFinite(rawAmount) && rawAmount > 0
-      ? Math.round(rawAmount * 100)
-      : 0;
+    const amountMinor =
+      Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) : 0;
     const transactionId = String(
-      data.reference ?? data.transaction_id ?? data.id ?? reference
+      txObj.reference ??
+        data.reference ??
+        txObj.id ??
+        data.transaction_id ??
+        data.id ??
+        reference
     ).trim();
 
     return {
@@ -278,8 +378,6 @@ export async function confirmPayVesselTransaction(
             ? err.message
             : "PayVessel verification request failed."
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -289,13 +387,114 @@ export function verifyPayVesselWebhookSignature(
   apiSecret: string
 ): boolean {
   const sig = signatureHeader.trim().toLowerCase();
-  if (!sig || !apiSecret) return false;
+  const cleanSecret = stripBearerPrefix(apiSecret);
+  if (!sig || !cleanSecret) return false;
   const expected = crypto
-    .createHmac("sha512", apiSecret)
+    .createHmac("sha512", cleanSecret)
     .update(rawBody)
     .digest("hex")
     .toLowerCase();
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expected);
   return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+export function parsePayVesselWebhookPayload(
+  payload: Record<string, unknown>
+): ParsedPayVesselWebhook {
+  const eventName = String(payload.event ?? payload.type ?? "").trim().toLowerCase();
+  const txObj = (
+    typeof payload.transaction === "object" && payload.transaction !== null
+      ? payload.transaction
+      : typeof payload.data === "object" && payload.data !== null
+        ? payload.data
+        : payload
+  ) as Record<string, unknown>;
+  const orderObj = (
+    typeof payload.order === "object" && payload.order !== null ? payload.order : {}
+  ) as Record<string, unknown>;
+  const vaObj = (
+    typeof payload.virtualAccount === "object" && payload.virtualAccount !== null
+      ? payload.virtualAccount
+      : typeof payload.virtual_account === "object" && payload.virtual_account !== null
+        ? payload.virtual_account
+        : typeof payload.customer === "object" && payload.customer !== null
+          ? payload.customer
+          : {}
+  ) as Record<string, unknown>;
+
+  const txStatus = String(txObj.status ?? "").trim().toUpperCase();
+  const orderStatus = String(orderObj.status ?? "").trim().toUpperCase();
+  const payloadMsg = String(payload.message ?? "").trim().toLowerCase();
+
+  const isSuccessEvent =
+    eventName === "transaction.success" ||
+    eventName === "reserved_account.credit" ||
+    txStatus === "SUCCESS" ||
+    txStatus === "SUCCESSFUL" ||
+    txStatus === "COMPLETED" ||
+    txStatus === "PAID" ||
+    orderStatus === "COMPLETED" ||
+    orderStatus === "SUCCESS" ||
+    orderStatus === "SUCCESSFUL" ||
+    payloadMsg === "success";
+
+  const reference = String(
+    txObj.reference ?? orderObj.reference ?? payload.reference ?? ""
+  ).trim();
+  const trackingReference = String(
+    orderObj.trackingReference ??
+      orderObj.tracking_reference ??
+      txObj.trackingReference ??
+      txObj.tracking_reference ??
+      vaObj.trackingReference ??
+      vaObj.tracking_reference ??
+      payload.trackingReference ??
+      ""
+  ).trim();
+  const virtualAccountNumber = String(
+    vaObj.virtualAccountNumber ??
+      vaObj.virtual_account_number ??
+      vaObj.accountNumber ??
+      vaObj.account_number ??
+      txObj.virtualAccountNumber ??
+      txObj.account_number ??
+      payload.virtualAccountNumber ??
+      payload.account_number ??
+      ""
+  ).trim();
+  const providerTransactionId = String(
+    txObj.reference ?? txObj.sessionid ?? txObj.id ?? payload.id ?? reference
+  ).trim();
+
+  const rawAmountNaira = Number(
+    orderObj.amount ?? txObj.amount ?? payload.amount ?? orderObj.settlement_amount ?? 0
+  );
+  const paidAmountMinor =
+    Number.isFinite(rawAmountNaira) && rawAmountNaira > 0
+      ? Math.round(rawAmountNaira * 100)
+      : 0;
+
+  const meta = (
+    typeof payload.metadata === "object" && payload.metadata !== null
+      ? payload.metadata
+      : typeof txObj.metadata === "object" && txObj.metadata !== null
+        ? txObj.metadata
+        : {}
+  ) as Record<string, unknown>;
+
+  return {
+    eventName,
+    isSuccessEvent,
+    reference,
+    trackingReference,
+    virtualAccountNumber,
+    providerTransactionId,
+    paidAmountMinor,
+    metadataUserId: String(meta.userId ?? ""),
+    metadataPlanCode: String(meta.planCode ?? ""),
+    metadataBillingCycle: String(meta.billingCycle ?? ""),
+    metadataBusinessId: String(meta.businessId ?? ""),
+    rawGatewayMessage: String(payload.message ?? eventName)
+  };
 }

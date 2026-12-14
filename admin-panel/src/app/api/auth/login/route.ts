@@ -4,7 +4,7 @@ import { getFirebaseAdmin, toIsoOrNull } from "@/lib/firebase-admin";
 import {
   buildOtpAuthUri,
   generateTotpSecret,
-  signSessionToken,
+  signSessionTokenAsync,
   verifyPassword,
   writeAdminAuditLog
 } from "@/lib/security";
@@ -83,7 +83,8 @@ export async function POST(req: Request) {
       needsEnrollment = true;
     }
 
-    const pendingToken = signSessionToken(
+    const pendingToken = await signSessionTokenAsync(
+      conn.db,
       {
         sub: adminDoc.id,
         email,
@@ -132,7 +133,7 @@ export async function POST(req: Request) {
     req
   });
 
-  const token = signSessionToken({
+  const token = await signSessionTokenAsync(conn.db, {
     sub: adminDoc.id,
     email,
     roleCode,
