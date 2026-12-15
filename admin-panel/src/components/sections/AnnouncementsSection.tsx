@@ -29,6 +29,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
   const canWrite = hasPermission(admin, "announcements:write");
   const [items, setItems] = useState<Announcement[]>([]);
   const [fcmConfigured, setFcmConfigured] = useState(false);
+  const [registeredDevicesCount, setRegisteredDevicesCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,19 +39,21 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [targetAudience, setTargetAudience] = useState("ALL_USERS");
-  const [channel, setChannel] = useState("IN_APP");
+  const [channel, setChannel] = useState("ALL");
   const [severity, setSeverity] = useState("INFO");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{ items: Announcement[]; fcmConfigured: boolean }>(
-        "/api/admin/announcements",
-        { token }
-      );
+      const res = await apiFetch<{
+        items: Announcement[];
+        fcmConfigured: boolean;
+        registeredDevicesCount?: number;
+      }>("/api/admin/announcements", { token });
       setItems(res.items);
       setFcmConfigured(res.fcmConfigured);
+      setRegisteredDevicesCount(Number(res.registeredDevicesCount ?? 0));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load announcements");
     } finally {
@@ -67,7 +70,11 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
     setBusy(true);
     setError(null);
     try {
-      const res = await apiFetch<{ fcmDispatched: boolean }>("/api/admin/announcements", {
+      const res = await apiFetch<{
+        fcmDispatched: boolean;
+        deliveredCount?: number;
+        targetedTokens?: number;
+      }>("/api/admin/announcements", {
         method: "POST",
         token,
         body: { title, message, targetAudience, channel, severity }
@@ -76,7 +83,9 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
       setMessage("");
       setNotice(
         res.fcmDispatched
-          ? "Announcement published and pushed via Firebase Cloud Messaging."
+          ? res.deliveredCount && res.deliveredCount > 0
+            ? `Broadcast pushed directly to ${res.deliveredCount} Android device(s) and topic subscribers.`
+            : "Broadcast pushed via Firebase Cloud Messaging & In-App feed."
           : "Announcement published to the IBKHABUDGET app feed."
       );
       await load();
@@ -134,15 +143,21 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
             onSubmit={publish}
             className="space-y-4 rounded-2xl border border-[#E2EAE5] bg-white p-6 shadow-sm lg:col-span-5"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Megaphone className="h-5 w-5 text-[#16A36A]" />
-                <h3 className="text-base font-bold text-[#18231D]">Publish Broadcast</h3>
+                <h3 className="text-base font-bold text-[#18231D]">Push to Android &amp; App</h3>
               </div>
-              <StatusBadge
-                label={fcmConfigured ? "FCM Push Ready" : "In-App Only"}
-                tone={fcmConfigured ? "success" : "neutral"}
-              />
+              <div className="flex items-center gap-1.5">
+                <StatusBadge
+                  label={`${registeredDevicesCount} Device${registeredDevicesCount === 1 ? "" : "s"}`}
+                  tone={registeredDevicesCount > 0 ? "info" : "neutral"}
+                />
+                <StatusBadge
+                  label={fcmConfigured ? "FCM Push Ready" : "In-App Only"}
+                  tone={fcmConfigured ? "success" : "neutral"}
+                />
+              </div>
             </div>
 
             <div>
@@ -151,7 +166,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Scheduled Maintenance / New Feature"
+                placeholder="New Feature / Important Business Update"
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 text-sm focus:border-[#16A36A] focus:outline-none"
               />
             </div>
@@ -163,7 +178,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
                 required
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder="Write announcement content for business owners..."
+                placeholder="Write push notification content for Android phone users..."
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 text-sm focus:border-[#16A36A] focus:outline-none"
               />
             </div>
@@ -176,7 +191,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
                   onChange={(e) => setTargetAudience(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-2.5 py-2 text-xs font-semibold"
                 >
-                  <option value="ALL_USERS">All Users</option>
+                  <option value="ALL_USERS">All Android Users</option>
                   <option value="FREE_PLAN">Free Plan</option>
                   <option value="PAID_PLANS">Paid Plans</option>
                   <option value="EXPIRING_SOON">Expiring Soon</option>
@@ -189,9 +204,9 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
                   onChange={(e) => setChannel(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-2.5 py-2 text-xs font-semibold"
                 >
-                  <option value="IN_APP">In-App Banner</option>
-                  <option value="PUSH_FCM">FCM Push</option>
-                  <option value="ALL">In-App + FCM</option>
+                  <option value="ALL">Android Push + In-App</option>
+                  <option value="PUSH_FCM">Android Push Only</option>
+                  <option value="IN_APP">In-App Banner Only</option>
                 </select>
               </div>
               <div>
@@ -214,7 +229,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
               disabled={busy}
               className="w-full rounded-xl bg-[#123C2D] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0E2F23] disabled:opacity-50"
             >
-              {busy ? "Publishing..." : "Publish Notification"}
+              {busy ? "Sending Push..." : "Send Push Notification"}
             </button>
           </form>
         )}
@@ -225,7 +240,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
           ) : items.length === 0 ? (
             <EmptyState
               title="No Announcements Published"
-              description="Broadcast system alerts, plan promotions, or policy updates to IBKHABUDGET mobile users."
+              description="Broadcast system alerts, plan promotions, or updates directly to Android phones."
             />
           ) : (
             <div className="space-y-3">
@@ -260,6 +275,7 @@ export function AnnouncementsSection({ token, admin }: { token: string; admin: A
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#F0F4F1] pt-3 text-xs text-[#5A6B62]">
                     <span>
                       Audience: {item.target_audience} • Channel: {item.channel} •{" "}
+                      {item.sent_count > 0 ? `${item.sent_count} pushed • ` : ""}
                       {new Date(item.created_at).toLocaleString()}
                     </span>
                     {canWrite && (

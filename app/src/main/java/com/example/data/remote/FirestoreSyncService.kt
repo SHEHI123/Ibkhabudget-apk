@@ -70,8 +70,10 @@ class FirestoreSyncService(
         withContext(Dispatchers.IO) {
             val uid = firebaseUser.uid
             val email = firebaseUser.email?.trim()?.lowercase()
-                ?: return@withContext Result.failure(IllegalStateException("Google account has no email address"))
+                ?: return@withContext Result.failure(IllegalStateException("Account has no email address"))
+            val pendingName = com.example.core.auth.GoogleAuthHelper.peekPendingFullName(email)
             val displayName = (firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: pendingName
                 ?: email.substringBefore("@")).take(120)
             val phone = firebaseUser.phoneNumber?.trim().orEmpty().take(40)
             val photoUrl = sanitizeSyncedImageUri(firebaseUser.photoUrl?.toString(), allowEmpty = false)

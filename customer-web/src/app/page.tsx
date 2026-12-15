@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { doc, onSnapshot } from "firebase/firestore";
 import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
   CreditCard,
+  Download,
   FileSpreadsheet,
   Layers,
   PackageCheck,
@@ -22,47 +24,110 @@ import { BrandLogoMark } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { DEFAULT_PLANS } from "@/lib/firestore-mappers";
 import { formatMoney } from "@/lib/finance";
+import { getFirebaseClient } from "@/lib/firebase";
+import {
+  DEFAULT_HOMEPAGE_CONFIG,
+  HomepageConfig,
+  isValidHttpUrl,
+  normalizeHomepageConfig
+} from "@/lib/homepage-config";
+
+const FEATURE_ICONS = [
+  ShoppingCart,
+  PackageCheck,
+  CreditCard,
+  BarChart3,
+  FileSpreadsheet,
+  Users
+];
 
 export default function HomePage() {
   const { firebaseUser, businesses, subscriptionPlans, authLoading } = useWorkspace();
   const visitSent = useRef(false);
+  const [site, setSite] = useState<HomepageConfig>(DEFAULT_HOMEPAGE_CONFIG);
 
   useEffect(() => {
     const paymentServer = process.env.NEXT_PUBLIC_PAYMENT_API_URL?.trim().replace(/\/+$/, "");
-    if (!paymentServer || visitSent.current) return;
-    visitSent.current = true;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
-    fetch(`${paymentServer}/api/track-visit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        path: window.location.pathname,
-        referrer: document.referrer || ""
+    if (paymentServer && !visitSent.current) {
+      visitSent.current = true;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      fetch(`${paymentServer}/api/track-visit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          path: window.location.pathname,
+          referrer: document.referrer || ""
+        })
       })
-    })
-      .catch(() => {})
-      .finally(() => clearTimeout(timer));
-    return () => clearTimeout(timer);
+        .catch(() => {})
+        .finally(() => clearTimeout(timer));
+    }
+  }, []);
+
+  useEffect(() => {
+    const client = getFirebaseClient();
+    let unsub: (() => void) | undefined;
+
+    if (client.configured && client.db) {
+      unsub = onSnapshot(
+        doc(client.db, "public_site_config", "homepage"),
+        (snap) => {
+          if (snap.exists()) {
+            setSite(normalizeHomepageConfig(snap.data() as Record<string, unknown>));
+          }
+        },
+        () => {}
+      );
+    }
+
+    const paymentServer = process.env.NEXT_PUBLIC_PAYMENT_API_URL?.trim().replace(/\/+$/, "");
+    if (paymentServer && (!client.configured || !client.db)) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      fetch(`${paymentServer}/api/public/homepage`, { signal: ctrl.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { config?: Record<string, unknown> } | null) => {
+          if (data?.config) {
+            setSite(normalizeHomepageConfig(data.config));
+          }
+        })
+        .catch(() => {})
+        .finally(() => clearTimeout(timer));
+    }
+
+    return () => {
+      if (unsub) unsub();
+    };
   }, []);
 
   const plans = subscriptionPlans.length > 0 ? subscriptionPlans : DEFAULT_PLANS;
   const workspaceHref = businesses.length > 0 ? "/app" : "/onboarding";
+  const showAndroidDownload = site.appDownloadEnabled && isValidHttpUrl(site.appDownloadUrl);
 
   return (
-    <div className="min-h-screen bg-brand-bg text-brand-text dark:bg-brand-darkBg dark:text-brand-darkText">
+    <div
+      className="min-h-screen text-brand-text dark:!bg-brand-darkBg dark:text-brand-darkText"
+      style={{ backgroundColor: site.pageBackgroundColor }}
+    >
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 border-b border-brand-border/80 bg-white/95 backdrop-blur dark:border-brand-darkBorder dark:bg-brand-darkSurface/95">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <Link href="/" className="flex min-w-0 items-center gap-3">
             <BrandLogoMark size={42} />
             <div className="min-w-0">
-              <p className="truncate font-display text-base font-extrabold tracking-tight text-brand-deep dark:text-white">
+              <p
+                className="truncate font-display text-base font-extrabold tracking-tight dark:!text-white"
+                style={{ color: site.primaryColor }}
+              >
                 IBKHABUDGET
               </p>
-              <p className="hidden text-[10px] font-bold uppercase tracking-widest text-brand-emerald sm:block">
-                BUSINESS MANAGEMENT, MADE SIMPLE
+              <p
+                className="hidden text-[10px] font-bold uppercase tracking-widest sm:block"
+                style={{ color: site.accentColor }}
+              >
+                {site.heroBadge}
               </p>
             </div>
           </Link>
@@ -80,10 +145,27 @@ export default function HomePage() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
+            {showAndroidDownload && (
+              <a
+                href={site.appDownloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-90 sm:inline-flex"
+                style={{
+                  borderColor: site.accentColor,
+                  color: site.primaryColor,
+                  backgroundColor: `${site.accentColor}14`
+                }}
+              >
+                <Download className="h-3.5 w-3.5" style={{ color: site.accentColor }} />
+                Android App
+              </a>
+            )}
             {!authLoading && firebaseUser ? (
               <Link
                 href={workspaceHref}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-deep px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-brand-deepHover"
+                className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:opacity-90"
+                style={{ backgroundColor: site.primaryColor }}
               >
                 Open Workspace <ArrowRight className="h-4 w-4" />
               </Link>
@@ -97,7 +179,8 @@ export default function HomePage() {
                 </Link>
                 <Link
                   href="/register"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand-emerald px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 sm:px-4"
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:opacity-90 sm:px-4"
+                  style={{ backgroundColor: site.accentColor }}
                 >
                   Get Started <ArrowRight className="h-4 w-4" />
                 </Link>
@@ -109,10 +192,16 @@ export default function HomePage() {
 
       <main>
         {/* Hero Section */}
-        <section className="relative overflow-hidden bg-gradient-to-br from-[#0A281D] via-[#123C2D] to-[#0E3124] text-white">
+        <section
+          className="relative overflow-hidden text-white"
+          style={{
+            backgroundImage: `linear-gradient(135deg, ${site.heroFromColor}, ${site.primaryColor}, ${site.heroToColor})`
+          }}
+        >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-emerald-400/15 blur-3xl"
+            className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full blur-3xl opacity-20"
+            style={{ backgroundColor: site.accentColor }}
           />
           <div
             aria-hidden="true"
@@ -121,26 +210,26 @@ export default function HomePage() {
 
           <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-12 lg:py-24">
             <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2.5 rounded-full border border-emerald-300/25 bg-white/10 px-4 py-1.5 text-xs font-bold uppercase tracking-widest text-emerald-200">
-                <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
-                BUSINESS MANAGEMENT, MADE SIMPLE
+              <div className="inline-flex items-center gap-2.5 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-bold uppercase tracking-widest text-emerald-100">
+                <Sparkles className="h-3.5 w-3.5" style={{ color: site.accentColor }} />
+                {site.heroBadge}
               </div>
 
               <h1 className="mt-6 font-display text-4xl font-extrabold leading-[1.1] tracking-tight sm:text-5xl lg:text-6xl">
-                Run your business.
-                <span className="mt-1 block text-emerald-300">Own your growth.</span>
+                {site.heroTitlePrefix}
+                <span className="mt-1 block text-emerald-200">{site.heroTitleHighlight}</span>
               </h1>
 
-              <p className="mt-5 max-w-2xl text-base leading-relaxed text-emerald-50/90 sm:text-lg">
-                IBKHABUDGET brings sales, inventory, expenses and business insights together in one
-                simple platform — so you can make confident decisions every day.
+              <p className="mt-5 max-w-2xl text-base leading-relaxed text-white/90 sm:text-lg">
+                {site.heroSubtitle}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 {!authLoading && firebaseUser ? (
                   <Link
                     href={workspaceHref}
-                    className="inline-flex items-center gap-2 rounded-xl bg-brand-emerald px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:bg-emerald-500"
+                    className="inline-flex items-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90"
+                    style={{ backgroundColor: site.accentColor }}
                   >
                     Continue to Dashboard <ArrowRight className="h-4 w-4" />
                   </Link>
@@ -148,21 +237,42 @@ export default function HomePage() {
                   <>
                     <Link
                       href="/register"
-                      className="inline-flex items-center gap-2 rounded-xl bg-brand-emerald px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:bg-emerald-500"
+                      className="inline-flex items-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90"
+                      style={{ backgroundColor: site.accentColor }}
                     >
-                      Start Free Account <ArrowRight className="h-4 w-4" />
+                      {site.primaryCtaLabel} <ArrowRight className="h-4 w-4" />
                     </Link>
                     <Link
                       href="/login"
                       className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20"
                     >
-                      Sign In With Google or Email
+                      {site.secondaryCtaLabel}
                     </Link>
                   </>
                 )}
+
+                {showAndroidDownload && (
+                  <a
+                    href={site.appDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2.5 rounded-xl bg-white px-5 py-3.5 text-sm font-bold text-[#10241B] shadow-lg transition hover:bg-emerald-50"
+                  >
+                    <Download className="h-4 w-4" style={{ color: site.accentColor }} />
+                    <span>{site.appDownloadLabel}</span>
+                    {site.appVersionLabel && (
+                      <span
+                        className="rounded-md px-2 py-0.5 text-[10px] font-bold text-white"
+                        style={{ backgroundColor: site.primaryColor }}
+                      >
+                        {site.appVersionLabel}
+                      </span>
+                    )}
+                  </a>
+                )}
               </div>
 
-              <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2.5 text-xs font-medium text-emerald-100/90">
+              <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2.5 text-xs font-medium text-white/90">
                 <span className="flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Real-time Web &amp; Android sync
                 </span>
@@ -181,10 +291,10 @@ export default function HomePage() {
                   <div className="flex items-center gap-3">
                     <BrandLogoMark size={46} />
                     <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
                         IBKHABUDGET Platform
                       </p>
-                      <p className="font-display text-lg font-bold">Unified Control Center</p>
+                      <p className="font-display text-lg font-bold">{site.heroCardTitle}</p>
                     </div>
                   </div>
                   <span className="rounded-full bg-emerald-400/20 px-3 py-1 text-xs font-bold text-emerald-200 ring-1 ring-emerald-300/30">
@@ -206,7 +316,7 @@ export default function HomePage() {
                         className="rounded-2xl border border-white/10 bg-black/25 p-3.5"
                       >
                         <Icon className="h-4 w-4 text-emerald-300" />
-                        <p className="mt-2 text-[11px] text-emerald-200/80">{card.label}</p>
+                        <p className="mt-2 text-[11px] text-white/75">{card.label}</p>
                         <p className="mt-0.5 font-display text-sm font-bold text-white">
                           {card.val}
                         </p>
@@ -215,9 +325,8 @@ export default function HomePage() {
                   })}
                 </div>
 
-                <div className="mt-4 rounded-2xl border border-emerald-400/25 bg-emerald-500/15 p-3.5 text-xs leading-relaxed text-emerald-50">
-                  One account across phone and laptop — sell on the Android POS in-store and track
-                  stock, expenses, and profits live from any browser.
+                <div className="mt-4 rounded-2xl border border-white/15 bg-white/10 p-3.5 text-xs leading-relaxed text-white/90">
+                  {site.heroCardSubtitle}
                 </div>
               </div>
             </div>
@@ -227,7 +336,10 @@ export default function HomePage() {
         {/* Feature Grid */}
         <section id="features" className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
           <div className="max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-widest text-brand-emerald">
+            <p
+              className="text-xs font-bold uppercase tracking-widest"
+              style={{ color: site.accentColor }}
+            >
               ONE SIMPLE PLATFORM
             </p>
             <h2 className="mt-2 font-display text-3xl font-bold tracking-tight">
@@ -236,46 +348,21 @@ export default function HomePage() {
           </div>
 
           <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {[
-              {
-                icon: ShoppingCart,
-                title: "Fast POS & Branded Receipts",
-                desc: "Ring up Cash, Transfer, Card, Split, or Credit sales in seconds. Print or share clean WhatsApp and PDF receipts with your business logo."
-              },
-              {
-                icon: PackageCheck,
-                title: "Live Inventory & Expiry Alerts",
-                desc: "Track purchase cost, retail and wholesale prices, low-stock alerts, branch transfers, and full stock movement history."
-              },
-              {
-                icon: CreditCard,
-                title: "Customer Debts & Suppliers",
-                desc: "Record credit invoices, partial debt repayments, vendor bills, and itemized customer account statements without losing a naira."
-              },
-              {
-                icon: BarChart3,
-                title: "Confident Financial Decisions",
-                desc: "Compare gross profit, operating expenses, net profit, and actual cash flow side by side for any date range."
-              },
-              {
-                icon: FileSpreadsheet,
-                title: "PDF & Excel (.xlsx) Ready",
-                desc: "Export clean formatted PDF reports and native Excel workbooks for partners, banks, and tax records."
-              },
-              {
-                icon: Users,
-                title: "Staff Invites & Role Permissions",
-                desc: "Invite Cashiers, Inventory Managers, Accountants, Managers, or Admins by email or switch shifts with 4-digit Operator PINs."
-              }
-            ].map((feat) => {
-              const Icon = feat.icon;
+            {site.features.map((feat, idx) => {
+              const Icon = FEATURE_ICONS[idx % FEATURE_ICONS.length];
               return (
                 <div
-                  key={feat.title}
-                  className="rounded-2xl border border-brand-border bg-white p-6 shadow-sm transition hover:border-brand-emerald/50 dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+                  key={`${feat.title}-${idx}`}
+                  className="rounded-2xl border border-brand-border bg-white p-6 shadow-sm transition hover:shadow-md dark:border-brand-darkBorder dark:bg-brand-darkSurface"
                 >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-emeraldContainer text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight">
-                    <Icon className="h-5 w-5" />
+                  <div
+                    className="flex h-11 w-11 items-center justify-center rounded-xl dark:!bg-brand-darkSurfaceVariant"
+                    style={{
+                      backgroundColor: `${site.accentColor}1A`,
+                      color: site.primaryColor
+                    }}
+                  >
+                    <Icon className="h-5 w-5" style={{ color: site.accentColor }} />
                   </div>
                   <h3 className="mt-4 font-display text-lg font-bold">{feat.title}</h3>
                   <p className="mt-2 text-sm leading-relaxed text-brand-muted dark:text-brand-darkMuted">
@@ -287,15 +374,21 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* Cross-Platform Sync Banner */}
+        {/* Cross-Platform Sync & Android App Download Banner */}
         <section
           id="sync"
           className="border-y border-brand-border bg-white py-14 dark:border-brand-darkBorder dark:bg-brand-darkSurface"
         >
           <div className="mx-auto grid max-w-7xl items-center gap-8 px-4 sm:px-6 lg:grid-cols-2">
             <div>
-              <div className="inline-flex items-center gap-2 rounded-full bg-brand-emeraldContainer px-3 py-1 text-xs font-semibold text-brand-deep">
-                <Smartphone className="h-3.5 w-3.5" /> WEB + ANDROID IN REAL TIME
+              <div
+                className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold"
+                style={{
+                  backgroundColor: `${site.accentColor}1A`,
+                  color: site.primaryColor
+                }}
+              >
+                <Smartphone className="h-3.5 w-3.5" style={{ color: site.accentColor }} /> WEB + ANDROID IN REAL TIME
               </div>
               <h2 className="mt-3 font-display text-2xl font-bold sm:text-3xl">
                 Sell on Your Phone. Reconcile From Any Browser.
@@ -305,6 +398,41 @@ export default function HomePage() {
                 automatically across Android, Chrome, Safari, and desktop browsers with zero
                 manual exports required.
               </p>
+
+              {showAndroidDownload && (
+                <div
+                  className="mt-6 flex flex-col justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  style={{
+                    borderColor: `${site.accentColor}55`,
+                    backgroundColor: `${site.accentColor}0D`
+                  }}
+                >
+                  <div className="min-w-0">
+                    <span
+                      className="inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white"
+                      style={{ backgroundColor: site.primaryColor }}
+                    >
+                      {site.appVersionLabel || "Android App"}
+                    </span>
+                    <p className="mt-2 font-display text-base font-bold text-brand-text dark:text-white">
+                      Get IBKHABUDGET on Android
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-brand-muted dark:text-brand-darkMuted">
+                      {site.appReleaseNotes}
+                    </p>
+                  </div>
+                  <a
+                    href={site.appDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:opacity-90"
+                    style={{ backgroundColor: site.accentColor }}
+                  >
+                    <Download className="h-4 w-4" />
+                    {site.appDownloadLabel}
+                  </a>
+                </div>
+              )}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               {[
@@ -325,7 +453,7 @@ export default function HomePage() {
                     key={b.title}
                     className="rounded-xl border border-brand-border bg-brand-bg p-4 dark:border-brand-darkBorder dark:bg-brand-darkBg"
                   >
-                    <Icon className="h-5 w-5 text-brand-emerald" />
+                    <Icon className="h-5 w-5" style={{ color: site.accentColor }} />
                     <p className="mt-2 font-display text-sm font-bold">{b.title}</p>
                     <p className="text-xs text-brand-muted dark:text-brand-darkMuted">{b.sub}</p>
                   </div>
@@ -338,7 +466,10 @@ export default function HomePage() {
         {/* Pricing Plans */}
         <section id="pricing" className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
           <div className="text-center">
-            <p className="text-xs font-bold uppercase tracking-widest text-brand-emerald">
+            <p
+              className="text-xs font-bold uppercase tracking-widest"
+              style={{ color: site.accentColor }}
+            >
               TRANSPARENT PRICING
             </p>
             <h2 className="mt-2 font-display text-3xl font-bold">
@@ -352,12 +483,20 @@ export default function HomePage() {
                 key={p.code}
                 className={`flex flex-col rounded-2xl border p-6 shadow-sm ${
                   p.code === "PROFESSIONAL"
-                    ? "border-brand-emerald bg-white ring-2 ring-brand-emerald/20 dark:bg-brand-darkSurface"
+                    ? "bg-white ring-2 dark:bg-brand-darkSurface"
                     : "border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface"
                 }`}
+                style={
+                  p.code === "PROFESSIONAL"
+                    ? { borderColor: site.accentColor, boxShadow: `0 0 0 2px ${site.accentColor}26` }
+                    : undefined
+                }
               >
                 <p className="font-display text-lg font-bold">{p.name}</p>
-                <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-brand-emerald">
+                <p
+                  className="mt-2 font-mono text-2xl font-bold tabular-nums"
+                  style={{ color: site.accentColor }}
+                >
                   {p.monthlyPriceMinor === 0 ? "FREE" : formatMoney(p.monthlyPriceMinor, "NGN")}
                   {p.monthlyPriceMinor > 0 && (
                     <span className="text-xs font-normal text-brand-muted"> / month</span>
@@ -372,7 +511,8 @@ export default function HomePage() {
                 </div>
                 <Link
                   href={!authLoading && firebaseUser ? "/app/billing" : "/register"}
-                  className="mt-4 inline-flex items-center justify-center rounded-xl bg-brand-deep px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-deepHover"
+                  className="mt-4 inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
+                  style={{ backgroundColor: site.primaryColor }}
                 >
                   {p.monthlyPriceMinor === 0 ? "Start Free" : "Choose Plan"}
                 </Link>
@@ -385,8 +525,11 @@ export default function HomePage() {
       <footer className="border-t border-brand-border bg-white py-8 text-center text-xs text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkMuted">
         <div className="flex items-center justify-center gap-2.5">
           <BrandLogoMark size={28} />
-          <p className="font-display font-bold text-brand-deep dark:text-emerald-300">
-            IBKHABUDGET — BUSINESS MANAGEMENT, MADE SIMPLE
+          <p
+            className="font-display font-bold dark:!text-emerald-300"
+            style={{ color: site.primaryColor }}
+          >
+            IBKHABUDGET — {site.heroBadge}
           </p>
         </div>
         <p className="mt-2">

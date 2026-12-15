@@ -38,8 +38,15 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -50,6 +57,126 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 object GoogleAuthHelper {
     private const val TAG = "GoogleAuthHelper"
+
+    @Volatile
+    private var pendingRegEmail: String? = null
+    @Volatile
+    private var pendingRegName: String? = null
+
+    fun peekPendingFullName(email: String?): String? {
+        val norm = email?.trim()?.lowercase().orEmpty()
+        val storedEmail = pendingRegEmail
+        val storedName = pendingRegName
+        return if (norm.isNotBlank() && storedEmail == norm && !storedName.isNullOrBlank()) {
+            storedName
+        } else {
+            null
+        }
+    }
+
+    fun clearPendingFullName() {
+        pendingRegEmail = null
+        pendingRegName = null
+    }
+
+    fun friendlyAuthError(err: Throwable): String {
+        return when (err) {
+            is FirebaseAuthUserCollisionException ->
+                "An account with this email already exists. Sign in or tap Continue with Google."
+            is FirebaseAuthWeakPasswordException ->
+                "Password must be at least 6 characters long."
+            is FirebaseAuthInvalidUserException ->
+                "No account found for this email. Create an account or tap Continue with Google."
+            is FirebaseAuthInvalidCredentialsException ->
+                "Invalid email or password. If you signed up with Google, tap Continue with Google."
+            is FirebaseNetworkException ->
+                "Network error. Check your internet connection and try again."
+            is FirebaseAuthException -> when (err.errorCode) {
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    "Email/Password sign-in is not enabled in Firebase Authentication Console. Enable Email/Password or use Continue with Google."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many attempts. Please wait a moment and try again."
+                "ERROR_INVALID_EMAIL" ->
+                    "Please enter a valid email address."
+                else -> err.localizedMessage ?: "Authentication failed. Please try again."
+            }
+            else -> err.localizedMessage ?: "Authentication failed. Please try again."
+        }
+    }
+
+    suspend fun signInWithEmail(email: String, password: String): Result<FirebaseUser> {
+        val cleanEmail = email.trim().lowercase()
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            return Result.failure(IllegalArgumentException("Enter a valid email address."))
+        }
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your password."))
+        }
+        return try {
+            clearPendingFullName()
+            val authResult = Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            val user = authResult.user ?: error("Sign-in succeeded but no user was returned.")
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(friendlyAuthError(e), e))
+        }
+    }
+
+    suspend fun registerWithEmail(
+        fullName: String,
+        email: String,
+        password: String
+    ): Result<FirebaseUser> {
+        val cleanName = fullName.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter your full name (at least 2 characters)."))
+        }
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            return Result.failure(IllegalArgumentException("Enter a valid email address."))
+        }
+        if (password.length < 6) {
+            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+        }
+        return try {
+            pendingRegEmail = cleanEmail
+            pendingRegName = cleanName.take(120)
+            val authResult = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val user = authResult.user ?: error("Account creation succeeded but no user was returned.")
+            runCatching {
+                user.updateProfile(
+                    UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName.take(120))
+                        .build()
+                ).await()
+            }
+            runCatching { user.sendEmailVerification().await() }
+            Result.success(user)
+        } catch (e: CancellationException) {
+            clearPendingFullName()
+            throw e
+        } catch (e: Exception) {
+            clearPendingFullName()
+            Result.failure(IllegalStateException(friendlyAuthError(e), e))
+        }
+    }
+
+    suspend fun sendPasswordReset(email: String): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            return Result.failure(IllegalArgumentException("Enter a valid email address."))
+        }
+        return try {
+            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(friendlyAuthError(e), e))
+        }
+    }
 
     suspend fun attemptAutoSignIn(context: Context): Result<FirebaseUser?> {
         val existing = runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -99,6 +226,7 @@ object GoogleAuthHelper {
         context: Context,
         onTeardownBeforeSignOut: suspend () -> Unit = {}
     ) {
+        clearPendingFullName()
         withContext(NonCancellable) {
             runCatching { onTeardownBeforeSignOut() }
             runCatching {

@@ -30,6 +30,8 @@ export type AdminPermission =
   | "audit:read"
   | "settings:read"
   | "settings:write"
+  | "website:read"
+  | "website:write"
   | "support_access:request"
   | "support_access:inspect";
 
@@ -101,6 +103,8 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermission[]> = {
     "audit:read",
     "settings:read",
     "settings:write",
+    "website:read",
+    "website:write",
     "support_access:request",
     "support_access:inspect"
   ],
@@ -120,6 +124,8 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermission[]> = {
     "admins:read",
     "audit:read",
     "settings:read",
+    "website:read",
+    "website:write",
     "support_access:request"
   ],
   FINANCE_ADMIN: [

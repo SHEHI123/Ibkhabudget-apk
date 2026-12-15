@@ -12,6 +12,7 @@ import com.example.core.finance.FinanceEngine
 import com.example.core.finance.FinancialSummary
 import com.example.core.firebase.FirebaseErrorHandler
 import com.example.core.firebase.OperationType
+import com.example.core.notifications.PushNotificationManager
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
 import com.example.core.security.SecurityUtils
@@ -197,6 +198,13 @@ class MainViewModel(
                         }.onFailure { err ->
                             cloudWarning = err.message ?: "Firebase sync failed"
                         }
+                        runCatching {
+                            PushNotificationManager.registerCurrentDevice(
+                                app.container.firestore,
+                                userId,
+                                authRepo.observeSubscription(userId).first()?.planCode
+                            )
+                        }
                         when (val syncOutcome = SyncWorker.runSyncPass(app)) {
                             is com.example.data.remote.SyncOutcome.Failure -> {
                                 if (cloudWarning == null) cloudWarning = syncOutcome.reason
@@ -220,6 +228,13 @@ class MainViewModel(
                         }.onFailure { err ->
                             cloudWarning = err.message ?: "Firebase sync failed"
                         }
+                        runCatching {
+                            PushNotificationManager.registerCurrentDevice(
+                                app.container.firestore,
+                                userId,
+                                authRepo.observeSubscription(userId).first()?.planCode
+                            )
+                        }
                         SyncWorker.runSyncPass(app)
                     } ?: run {
                         SyncWorker.enqueueImmediateSync(app)
@@ -241,6 +256,23 @@ class MainViewModel(
                     hasBusiness = hasBizAfterSync
                 )
             }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            authRepo.observeSubscription(userId)
+                .map { it?.planCode }
+                .distinctUntilChanged()
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                }
+                .collect { planCode ->
+                    runCatching {
+                        PushNotificationManager.registerCurrentDevice(
+                            firestore = app.container.firestore,
+                            userId = userId,
+                            planCode = planCode
+                        )
+                    }
+                }
         }
         viewModelScope.launch {
             authRepo.observeCloudAccountState(
@@ -828,8 +860,20 @@ class MainViewModel(
                     _uiMessage.value = "Cloud sync pending: ${outcome.reason}"
                 }
                 com.example.data.remote.SyncOutcome.NotAuthenticatedOfflineMode -> {
-                    _uiMessage.value = "Sign in with Google to sync to Firebase"
+                    _uiMessage.value = "Sign in to sync to Firebase"
                 }
+            }
+        }
+    }
+
+    fun syncPushRegistration() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                PushNotificationManager.registerCurrentDevice(
+                    firestore = app.container.firestore,
+                    userId = userId,
+                    planCode = activeSubscription.value?.planCode
+                )
             }
         }
     }

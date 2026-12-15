@@ -10,6 +10,10 @@
         "email": { "type": "string" },
         "phone": { "type": "string" },
         "avatarUri": { "type": "string" },
+        "fcmToken": { "type": "string" },
+        "fcmTokens": { "type": "array", "items": { "type": "string" } },
+        "fcmPlatform": { "type": "string" },
+        "fcmUpdatedAt": { "type": "string", "format": "date-time" },
         "emailVerified": { "type": "boolean" },
         "suspended": { "type": "boolean" },
         "lastLoginAt": { "type": "string", "format": "date-time" },
@@ -596,6 +600,31 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["path", "dateKey", "createdAt"]
+    },
+    "PublicSiteConfig": {
+      "title": "PublicSiteConfig",
+      "description": "Publicly readable customer website homepage content, theme colors, and Android app download link managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "heroBadge": { "type": "string" },
+        "heroTitlePrefix": { "type": "string" },
+        "heroTitleHighlight": { "type": "string" },
+        "heroSubtitle": { "type": "string" },
+        "primaryCtaLabel": { "type": "string" },
+        "secondaryCtaLabel": { "type": "string" },
+        "primaryColor": { "type": "string" },
+        "accentColor": { "type": "string" },
+        "heroFromColor": { "type": "string" },
+        "heroToColor": { "type": "string" },
+        "pageBackgroundColor": { "type": "string" },
+        "appDownloadEnabled": { "type": "boolean" },
+        "appDownloadUrl": { "type": "string" },
+        "appDownloadLabel": { "type": "string" },
+        "appVersionLabel": { "type": "string" },
+        "appReleaseNotes": { "type": "string" },
+        "features": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -629,6 +658,7 @@
     "/subscription_payments/{paymentId}": { "schema": { "$ref": "#/entities/SubscriptionPayment" }, "description": "Subscription payment records" },
     "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer support tickets" },
     "/admin_announcements/{announcementId}": { "schema": { "$ref": "#/entities/AdminAnnouncement" }, "description": "Platform-wide announcements" },
-    "/website_visits/{visitId}": { "schema": { "$ref": "#/entities/WebsiteVisit" }, "description": "Server-only public website visits" }
+    "/website_visits/{visitId}": { "schema": { "$ref": "#/entities/WebsiteVisit" }, "description": "Server-only public website visits" },
+    "/public_site_config/{docId}": { "schema": { "$ref": "#/entities/PublicSiteConfig" }, "description": "Public homepage appearance & Android download config" }
   }
 }

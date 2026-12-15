@@ -107,6 +107,10 @@ service cloud.firestore {
     match /database_backups/{docId} { allow read, write: if false; }
     match /website_visits/{visitId} { allow read: if isAdmin(); allow write: if false; }
     match /platform_settings/{docId} { allow read, write: if isAdmin(); }
+    match /public_site_config/{docId} {
+      allow get: if docId == 'homepage';
+      allow list, write: if false;
+    }
 
     // --- Validation Helpers ---
     function isValidUserProfile(d) {
@@ -115,6 +119,10 @@ service cloud.firestore {
         d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
         d.phone is string && d.phone.size() <= 40 &&
         (!('avatarUri' in d) || isValidImageUri(d.avatarUri)) &&
+        (!('fcmToken' in d) || (d.fcmToken is string && d.fcmToken.size() <= 4096)) &&
+        (!('fcmTokens' in d) || (d.fcmTokens is list && d.fcmTokens.size() <= 20)) &&
+        (!('fcmPlatform' in d) || (d.fcmPlatform is string && d.fcmPlatform.size() <= 30)) &&
+        (!('fcmUpdatedAt' in d) || isValidTs(d.fcmUpdatedAt)) &&
         (!('lastLoginAt' in d) || isValidTs(d.lastLoginAt)) &&
         (!('lastSeenAt' in d) || isValidTs(d.lastSeenAt)) &&
         d.emailVerified is bool &&
@@ -488,7 +496,7 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().suspended == false &&
         incoming().keys().hasAll(['userId', 'fullName', 'email', 'phone', 'emailVerified', 'suspended', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'avatarUri', 'emailVerified', 'suspended', 'lastLoginAt', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'avatarUri', 'fcmToken', 'fcmTokens', 'fcmPlatform', 'fcmUpdatedAt', 'emailVerified', 'suspended', 'lastLoginAt', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -500,7 +508,7 @@ service cloud.firestore {
             incoming().userId == existing().userId &&
             incoming().suspended == existing().suspended &&
             incoming().createdAt == existing().createdAt &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatarUri', 'emailVerified', 'lastLoginAt', 'lastSeenAt', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatarUri', 'fcmToken', 'fcmTokens', 'fcmPlatform', 'fcmUpdatedAt', 'emailVerified', 'lastLoginAt', 'lastSeenAt', 'updatedAt'])
           )
         );
 

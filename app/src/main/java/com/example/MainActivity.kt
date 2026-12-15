@@ -1,8 +1,12 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +26,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +40,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.auth.GoogleAuthHelper
+import com.example.core.notifications.LocalNotificationHelper
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
 import com.example.data.local.AppPreferences
@@ -254,6 +260,25 @@ private fun IbKhaBudgetRoot(
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
     val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.syncPushRegistration()
+        }
+    }
+    var promptedNotifPermission by rememberSaveable(viewModel.userId) { mutableStateOf(false) }
+
+    LaunchedEffect(viewModel.userId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !promptedNotifPermission &&
+            !LocalNotificationHelper.hasNotificationPermission(context)
+        ) {
+            promptedNotifPermission = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(businesses, prefs.activeBusinessId) {
         if (prefs.activeBusinessId == null && businesses.isNotEmpty()) {

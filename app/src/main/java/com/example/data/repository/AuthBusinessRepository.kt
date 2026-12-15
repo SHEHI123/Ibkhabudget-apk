@@ -203,8 +203,10 @@ class AuthBusinessRepository(
         onCloudError: (String) -> Unit = {}
     ): Result<UserEntity> {
         val email = firebaseUser.email?.trim()?.lowercase()
-            ?: return Result.failure(IllegalStateException("Google account has no email address"))
+            ?: return Result.failure(IllegalStateException("Account has no email address"))
+        val pendingName = com.example.core.auth.GoogleAuthHelper.peekPendingFullName(email)
         val displayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: pendingName
             ?: email.substringBefore("@")
 
         val localRes = upsertLocalUserAccount(
@@ -218,7 +220,10 @@ class AuthBusinessRepository(
         if (localRes.isFailure) return localRes
 
         firestoreSync?.syncUserProfileAndEnsureFreeSub(firebaseUser)
-            ?.onSuccess { suspended -> prefs.setAccountSuspended(suspended) }
+            ?.onSuccess { suspended ->
+                prefs.setAccountSuspended(suspended)
+                com.example.core.auth.GoogleAuthHelper.clearPendingFullName()
+            }
             ?.onFailure { err -> onCloudError(err.message ?: "Could not sync account to Firebase") }
         firestoreSync?.pullAllForUser(firebaseUser.uid, firebaseUser)
             ?.onFailure { err -> onCloudError(err.message ?: "Could not restore cloud data from Firebase") }

@@ -827,3 +827,63 @@ test("Synced base64 product images and business logos validate safely and reject
     })
   );
 });
+
+test("Public homepage config allows read of homepage doc only and blocks client writes, while users can register their own FCM push tokens", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@shop.ng", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@shop.ng", email_verified: true }).firestore();
+  const ts = pastDate(5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("public_site_config").doc("homepage").set({
+      heroTitlePrefix: "Run your business.",
+      heroTitleHighlight: "Own your growth.",
+      primaryColor: "#123C2D",
+      accentColor: "#16A36A",
+      appDownloadEnabled: true,
+      appDownloadUrl: "https://ibkhabudget.vercel.app/ibkhabudget.apk",
+    });
+  });
+
+  await assertSucceeds(unauthDb.collection("public_site_config").doc("homepage").get());
+  await assertFails(unauthDb.collection("public_site_config").get());
+  await assertFails(unauthDb.collection("public_site_config").doc("other").get());
+  await assertFails(
+    aliceDb.collection("public_site_config").doc("homepage").set({ heroTitlePrefix: "Hacked" })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Alice Kano",
+      email: "alice@shop.ng",
+      phone: "08012345678",
+      emailVerified: false,
+      suspended: false,
+      fcmToken: "token_android_001",
+      fcmTokens: ["token_android_001"],
+      fcmPlatform: "ANDROID",
+      fcmUpdatedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fcmToken: "token_android_002",
+      fcmTokens: ["token_android_001", "token_android_002"],
+      fcmPlatform: "ANDROID",
+      fcmUpdatedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      fcmToken: "hijacked_token",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+

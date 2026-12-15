@@ -849,7 +849,10 @@ fun NotificationsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     var hasSysPermission by remember { mutableStateOf(LocalNotificationHelper.hasNotificationPermission(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasSysPermission = granted
-        if (granted) viewModel.showMessage("Transaction alerts enabled on this device")
+        if (granted) {
+            viewModel.syncPushRegistration()
+            viewModel.showMessage("Push & transaction alerts enabled on this device")
+        }
     }
 
     Scaffold(
@@ -877,7 +880,7 @@ fun NotificationsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Enable Device Alerts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Allow Android notifications for instant transaction alerts.", style = MaterialTheme.typography.bodySmall)
+                                Text("Allow Android notifications for transaction alerts and IBKHABUDGET broadcasts.", style = MaterialTheme.typography.bodySmall)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Button(

@@ -8,6 +8,7 @@ import {
   CreditCard,
   Database,
   FileLock2,
+  Globe,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -35,6 +36,7 @@ import { RevenueAnalyticsSection } from "./sections/RevenueAnalyticsSection";
 import { SubscriptionsSection } from "./sections/SubscriptionsSection";
 import { SupportTicketsSection } from "./sections/SupportTicketsSection";
 import { UsersSection } from "./sections/UsersSection";
+import { WebsiteHomepageSection } from "./sections/WebsiteHomepageSection";
 import { StatusBadge } from "./ui/Primitives";
 
 export type NavSectionId =
@@ -50,6 +52,7 @@ export type NavSectionId =
   | "monitoring"
   | "backups"
   | "audit"
+  | "website"
   | "settings";
 
 interface NavItem {
@@ -72,6 +75,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "monitoring", label: "System Monitoring", permission: "monitoring:read", icon: Activity },
   { id: "backups", label: "Database Backups", permission: "backups:read", icon: Database },
   { id: "audit", label: "Audit & Security", permission: "audit:read", icon: FileLock2 },
+  { id: "website", label: "Website & App", permission: "website:read", icon: Globe },
   { id: "settings", label: "Platform Config", permission: "settings:read", icon: Settings }
 ];
 
@@ -120,6 +124,8 @@ export function AdminShell({
         return <BackupsSection token={token} admin={admin} />;
       case "audit":
         return <AuditSecuritySection token={token} />;
+      case "website":
+        return <WebsiteHomepageSection token={token} admin={admin} />;
       case "settings":
         return <SettingsSection token={token} admin={admin} />;
       default:

@@ -15,19 +15,32 @@ import com.example.R
 
 object LocalNotificationHelper {
     const val CHANNEL_ID = "ibkha_transactions"
+    const val ADMIN_CHANNEL_ID = "ibkha_admin_broadcasts"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Transaction & Stock Alerts",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Alerts for completed sales, reversals, purchases, debt payments, expenses, and low stock."
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Transaction & Stock Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Alerts for completed sales, reversals, purchases, debt payments, expenses, and low stock."
+                }
+                manager.createNotificationChannel(channel)
             }
-            manager.createNotificationChannel(channel)
+            if (manager.getNotificationChannel(ADMIN_CHANNEL_ID) == null) {
+                val adminChannel = NotificationChannel(
+                    ADMIN_CHANNEL_ID,
+                    "Platform Updates & Broadcasts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Important announcements, feature releases, and alerts from IBKHABUDGET."
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(adminChannel)
+            }
         }
     }
 
@@ -48,6 +61,40 @@ object LocalNotificationHelper {
         message: String,
         notificationId: Int = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
     ) {
+        showNotification(
+            context = context,
+            channelId = CHANNEL_ID,
+            title = title,
+            message = message,
+            priority = NotificationCompat.PRIORITY_DEFAULT,
+            notificationId = notificationId
+        )
+    }
+
+    fun showAdminBroadcast(
+        context: Context,
+        title: String,
+        message: String,
+        notificationId: Int = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+    ) {
+        showNotification(
+            context = context,
+            channelId = ADMIN_CHANNEL_ID,
+            title = title,
+            message = message,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            notificationId = notificationId
+        )
+    }
+
+    private fun showNotification(
+        context: Context,
+        channelId: String,
+        title: String,
+        message: String,
+        priority: Int,
+        notificationId: Int
+    ) {
         if (!hasNotificationPermission(context)) return
         ensureChannel(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -62,11 +109,12 @@ object LocalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(priority)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

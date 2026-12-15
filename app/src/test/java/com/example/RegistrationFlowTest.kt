@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,7 +22,7 @@ class RegistrationFlowTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `onboarding transitions to unified Continue with Google gate`() {
+    fun `onboarding transitions to dual Google and Email auth gate`() {
         composeRule.waitUntil(timeoutMillis = 8000) {
             composeRule.onAllNodesWithTag("onboarding_skip_button").fetchSemanticsNodes().isNotEmpty()
         }
@@ -33,9 +34,24 @@ class RegistrationFlowTest {
                 composeRule.onAllNodesWithText("Continue with Google").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
-        composeRule.onNodeWithText("Continue with Google").assertIsDisplayed()
-        assert(composeRule.onAllNodesWithTag("auth_tab_sign_in").fetchSemanticsNodes().isEmpty())
-        assert(composeRule.onAllNodesWithTag("auth_tab_create_account").fetchSemanticsNodes().isEmpty())
+        // Google Sign-In remains optional at top
+        composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Continue with Google").performScrollTo().assertIsDisplayed()
+
+        // Email/Password Sign In & Create Account tabs match website auth
+        composeRule.onNodeWithTag("auth_tab_sign_in").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_tab_register").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_email_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_password_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_submit_sign_in").performScrollTo().assertIsDisplayed()
+
+        // Switching to Create Account reveals Full Name and Confirm Password
+        composeRule.onNodeWithTag("auth_tab_register").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 3000) {
+            composeRule.onAllNodesWithTag("auth_fullname_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("auth_fullname_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_confirm_password_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_submit_register").performScrollTo().assertIsDisplayed()
     }
 }

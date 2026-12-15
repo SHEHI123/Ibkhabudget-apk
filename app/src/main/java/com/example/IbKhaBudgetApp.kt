@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import com.example.core.notifications.LocalNotificationHelper
 import com.example.di.AppContainer
 import com.example.worker.SyncWorker
 import com.google.firebase.FirebaseApp
@@ -16,6 +17,7 @@ class IbKhaBudgetApp : Application() {
                 FirebaseApp.initializeApp(this)
             }
         }
+        runCatching { LocalNotificationHelper.ensureChannel(this) }
         container = AppContainer(this)
         runCatching { SyncWorker.schedulePeriodicSync(this) }
     }
