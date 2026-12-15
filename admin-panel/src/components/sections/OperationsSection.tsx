@@ -489,7 +489,7 @@ interface GatewayTestDiagnostic {
 }
 
 export function SettingsSection({ token, admin }: { token: string; admin: AdminProfile }) {
-  const isSuperAdmin = admin.roleCode === "SUPER_ADMIN";
+  const canEditSettings = hasPermission(admin, "settings:write");
   const [form, setForm] = useState<PlatformSettings | null>(null);
   const [payvesselApiKeyInput, setPayvesselApiKeyInput] = useState("");
   const [payvesselSecretKeyInput, setPayvesselSecretKeyInput] = useState("");
@@ -520,7 +520,11 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
         "/api/admin/settings",
         { token }
       );
-      setForm(res.settings);
+      const currentOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      setForm({
+        ...res.settings,
+        webhook_base_url: res.settings.webhook_base_url || currentOrigin
+      });
       if (res.secret_status) setSecretStatus(res.secret_status);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load platform configuration");
@@ -615,9 +619,9 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
 
   return (
     <div className="space-y-5">
-      {!isSuperAdmin && (
+      {!canEditSettings && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          Read-only view: Only the <strong>Super Admin</strong> is authorized to modify critical platform configuration.
+          Read-only view: Only authorized Admin, Finance Admin, Technical Admin, or Super Admin accounts can modify platform and PayVessel configuration.
         </div>
       )}
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
@@ -633,7 +637,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">Platform Name</label>
             <input
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.platform_name}
               onChange={(e) => setForm({ ...form, platform_name: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -642,7 +646,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">Tagline</label>
             <input
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.tagline}
               onChange={(e) => setForm({ ...form, tagline: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -652,7 +656,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">Support Email</label>
             <input
               type="email"
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.support_email}
               onChange={(e) => setForm({ ...form, support_email: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -661,7 +665,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           <div>
             <label className="block text-xs font-semibold uppercase text-[#5A6B62]">Default Currency</label>
             <select
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.default_currency}
               onChange={(e) => setForm({ ...form, default_currency: e.target.value })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -680,7 +684,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               type="number"
               min={0}
               max={30}
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.grace_period_days}
               onChange={(e) => setForm({ ...form, grace_period_days: Number(e.target.value) })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -694,7 +698,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               type="number"
               min={7}
               max={365}
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.backup_retention_days}
               onChange={(e) => setForm({ ...form, backup_retention_days: Number(e.target.value) })}
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3.5 py-2 disabled:bg-[#F4F7F5]"
@@ -717,7 +721,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
             >
               <input
                 type="checkbox"
-                disabled={!isSuperAdmin}
+                disabled={!canEditSettings}
                 checked={form[key]}
                 onChange={(e) => setForm({ ...form, [key]: e.target.checked })}
               />
@@ -726,7 +730,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           ))}
         </div>
 
-        {isSuperAdmin && (
+        {canEditSettings && (
           <div className="flex justify-end">
             <button
               type="button"
@@ -792,7 +796,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               PayVessel Environment Mode
             </label>
             <select
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               value={form.payvessel_mode}
               onChange={(e) =>
                 setForm({
@@ -811,7 +815,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               PayVessel Business ID
             </label>
             <input
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               placeholder="Enter PayVessel Business ID"
               value={form.payvessel_business_id}
               onChange={(e) => setForm({ ...form, payvessel_business_id: e.target.value })}
@@ -826,7 +830,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               <input
                 type={showApiKey ? "text" : "password"}
                 autoComplete="new-password"
-                disabled={!isSuperAdmin}
+                disabled={!canEditSettings}
                 placeholder={
                   secretStatus.payvessel_api_key_configured
                     ? `Saved (${secretStatus.payvessel_api_key_masked}) — leave blank to keep`
@@ -854,7 +858,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               <input
                 type={showSecretKey ? "text" : "password"}
                 autoComplete="new-password"
-                disabled={!isSuperAdmin}
+                disabled={!canEditSettings}
                 placeholder={
                   secretStatus.payvessel_secret_key_configured
                     ? `Saved (${secretStatus.payvessel_secret_key_masked}) — leave blank to keep`
@@ -879,7 +883,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               PayVessel Public Key (Optional Checkout)
             </label>
             <input
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               placeholder="PVPUBK-..."
               value={form.payvessel_public_key}
               onChange={(e) => setForm({ ...form, payvessel_public_key: e.target.value })}
@@ -891,7 +895,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
               Public Payment &amp; Webhook Base URL (HTTPS)
             </label>
             <input
-              disabled={!isSuperAdmin}
+              disabled={!canEditSettings}
               placeholder="https://admin.ibkhabudget.com"
               value={form.webhook_base_url}
               onChange={(e) => setForm({ ...form, webhook_base_url: e.target.value })}
@@ -937,7 +941,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
         <label className="flex items-center gap-2.5 rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] px-3.5 py-2.5 text-xs font-semibold text-[#18231D]">
           <input
             type="checkbox"
-            disabled={!isSuperAdmin}
+            disabled={!canEditSettings}
             checked={form.auto_webhook_enabled}
             onChange={(e) => setForm({ ...form, auto_webhook_enabled: e.target.checked })}
           />
@@ -964,7 +968,7 @@ export function SettingsSection({ token, admin }: { token: string; admin: AdminP
           </div>
         )}
 
-        {isSuperAdmin && (
+        {canEditSettings && (
           <div className="flex flex-wrap justify-end gap-3">
             <button
               type="button"

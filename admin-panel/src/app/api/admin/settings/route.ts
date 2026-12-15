@@ -14,13 +14,22 @@ function sanitizeHttpBaseUrl(raw: unknown): string {
   try {
     const parsed = new URL(val);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
-    if (!parsed.hostname || !parsed.hostname.includes(".") && parsed.hostname !== "localhost") {
+    if (!parsed.hostname || (!parsed.hostname.includes(".") && parsed.hostname !== "localhost")) {
       return "";
     }
     return `${parsed.protocol}//${parsed.host}`;
   } catch {
     return "";
   }
+}
+
+function resolveRequestOrigin(req: Request): string {
+  const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  if (fwdHost) {
+    return sanitizeHttpBaseUrl(`${fwdProto}://${fwdHost}`);
+  }
+  return sanitizeHttpBaseUrl(req.url);
 }
 
 function clampFiniteInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -86,13 +95,6 @@ export async function PATCH(req: Request) {
   const guard = await requireAdminSession(req, "settings:write");
   if (!guard.ok) return guard.response;
 
-  if (guard.admin.roleCode !== "SUPER_ADMIN") {
-    return NextResponse.json(
-      { error: "Only the Super Admin can modify critical platform configuration." },
-      { status: 403 }
-    );
-  }
-
   let body: Record<string, unknown>;
   try {
     body = await req.json();
@@ -110,13 +112,17 @@ export async function PATCH(req: Request) {
   const rawWebhookBase = hasWebhookBase
     ? String(body.webhook_base_url ?? "").trim()
     : String(existingData.webhookBaseUrl ?? existingData.webhook_base_url ?? "").trim();
-  const webhookBaseUrl = sanitizeHttpBaseUrl(rawWebhookBase);
-  if (rawWebhookBase && !webhookBaseUrl) {
+  const parsedWebhookBase = rawWebhookBase ? sanitizeHttpBaseUrl(rawWebhookBase) : "";
+  if (rawWebhookBase && !parsedWebhookBase) {
     return NextResponse.json(
-      { error: "Webhook Base URL must be a valid domain or https:// URL (e.g. https://admin.ibkhabudget.com)." },
+      {
+        error:
+          "Webhook Base URL must be a valid domain or https:// URL (e.g. https://admin.ibkhabudget.com)."
+      },
       { status: 400 }
     );
   }
+  const webhookBaseUrl = parsedWebhookBase || resolveRequestOrigin(req);
 
   const rawMode = String(body.payvessel_mode ?? existingPv.mode ?? "LIVE").trim().toUpperCase();
   const payvesselMode = rawMode === "SANDBOX" ? "SANDBOX" : "LIVE";
@@ -203,6 +209,20 @@ export async function PATCH(req: Request) {
     .collection("admin_secrets")
     .doc("payvessel")
     .set(secretUpdates, { merge: true });
+
+  if (webhookBaseUrl) {
+    await guard.db
+      .collection("public_site_config")
+      .doc("homepage")
+      .set(
+        {
+          publicPaymentBaseUrl: webhookBaseUrl,
+          payvesselEnabled: updates.payvesselEnabled,
+          updatedAt: FieldValue.serverTimestamp()
+        },
+        { merge: true }
+      );
+  }
 
   const pv = await getPayVesselConfig(guard.db);
 

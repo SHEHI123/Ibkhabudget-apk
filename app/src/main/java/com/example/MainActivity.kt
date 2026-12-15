@@ -1,8 +1,11 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -108,9 +111,29 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
+    private val callbackUriFlow = MutableStateFlow<Uri?>(null)
+
+    private fun extractPayVesselCallbackUri(intent: Intent?): Uri? {
+        val data = intent?.data ?: return null
+        return if (data.scheme.equals("ibkhabudget", ignoreCase = true) &&
+            data.host.equals("payment-callback", ignoreCase = true)
+        ) {
+            data
+        } else {
+            null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractPayVesselCallbackUri(intent)?.let { callbackUriFlow.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        extractPayVesselCallbackUri(intent)?.let { callbackUriFlow.value = it }
         runCatching { com.example.worker.SyncWorker.schedulePeriodicSync(applicationContext) }
         val app = application as IbKhaBudgetApp
         setContent {
@@ -222,6 +245,12 @@ class MainActivity : AppCompatActivity() {
                                         !ready.hasBusiness -> AppRoute.BusinessRegister
                                         else -> AppRoute.Dashboard
                                     }
+                                    val latestCallbackUri by callbackUriFlow.collectAsStateWithLifecycle()
+                                    LaunchedEffect(latestCallbackUri) {
+                                        val uri = latestCallbackUri ?: return@LaunchedEffect
+                                        viewModel.handlePayVesselCallbackUri(uri)
+                                        callbackUriFlow.value = null
+                                    }
                                     IbKhaBudgetRoot(
                                         viewModel = viewModel,
                                         startDestination = startDest
@@ -296,6 +325,19 @@ private fun IbKhaBudgetRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+    val pendingPayVesselReturn by viewModel.pendingPayVesselReturn.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingPayVesselReturn, currentDest) {
+        val ret = pendingPayVesselReturn ?: return@LaunchedEffect
+        if (currentDest?.hasRoute<AppRoute.SubscriptionCheckout>() != true) {
+            navController.navigate(
+                AppRoute.SubscriptionCheckout(
+                    planCode = ret.planCode ?: "STARTER",
+                    billingCycle = "MONTHLY"
+                )
+            )
+        }
+    }
 
     LaunchedEffect(businesses, startDestination, currentDest) {
         if (startDestination == AppRoute.BusinessRegister &&

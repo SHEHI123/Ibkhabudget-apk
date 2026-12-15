@@ -75,7 +75,10 @@ export async function POST(req: Request) {
 
   const pvConfig = await getPayVesselConfig(conn.db);
   const trackingRef = String(payData.trackingReference ?? "").trim();
-  const candidates = Array.from(new Set([reference, trackingRef].filter(Boolean)));
+  const providerRef = String(payData.providerReference ?? "").trim();
+  const candidates = Array.from(
+    new Set([reference, trackingRef, providerRef].filter(Boolean))
+  );
 
   let confirmed = {
     ok: false,
@@ -100,7 +103,7 @@ export async function POST(req: Request) {
       verified: false,
       message:
         confirmed.message ||
-        "Transfer not yet settled by PayVessel. If you just transferred, wait 10–20 seconds and tap Verify again."
+        "Transfer not yet settled by PayVessel. If you just paid, wait 10–20 seconds and tap Verify again."
     });
   }
 

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Firestore } from "firebase-admin/firestore";
+import type { Firestore } from "firebase-admin/firestore";
 
 export type PayVesselMode = "LIVE" | "SANDBOX";
 
@@ -28,6 +28,14 @@ export interface PayVesselVirtualAccountBank {
   accountType: string;
   trackingReference: string;
   expireDate: string;
+}
+
+export interface PayVesselHostedInitResult {
+  ok: boolean;
+  checkoutUrl: string;
+  accessCode: string;
+  providerReference: string;
+  message: string;
 }
 
 export interface ParsedPayVesselWebhook {
@@ -68,6 +76,109 @@ export function stripBearerPrefix(secret: string): string {
   return secret.trim().replace(/^Bearer\s+/i, "").trim();
 }
 
+export function isValidPaymentReturnUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return Boolean(parsed.hostname);
+    }
+    if (parsed.protocol === "ibkhabudget:") {
+      return parsed.hostname === "payment-callback";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function appendPaymentCallbackParams(
+  returnUrl: string,
+  params: { reference: string; status: "paid" | "pending" | "cancelled"; planCode?: string }
+): string {
+  const u = new URL(returnUrl);
+  u.searchParams.set("payvessel_ref", params.reference);
+  u.searchParams.set("reference", params.reference);
+  u.searchParams.set("payvessel_status", params.status);
+  if (params.planCode) {
+    u.searchParams.set("planCode", params.planCode);
+  }
+  return u.toString();
+}
+
+export interface PayVesselCheckoutTokenPayload {
+  ref: string;
+  uid: string;
+  exp: number;
+}
+
+const EPHEMERAL_CHECKOUT_SECRET = crypto.randomBytes(32).toString("hex");
+const globalForCheckoutHmac = globalThis as unknown as { __ibkhaCheckoutHmac?: string };
+
+async function getCheckoutHmacSecret(db: Firestore): Promise<string> {
+  const envSecret = (process.env.ADMIN_SESSION_SECRET ?? "").trim();
+  if (envSecret) return envSecret;
+  if (globalForCheckoutHmac.__ibkhaCheckoutHmac) {
+    return globalForCheckoutHmac.__ibkhaCheckoutHmac;
+  }
+  try {
+    const snap = await db.collection("admin_secrets").doc("session_hmac").get();
+    const stored = String(snap.data()?.secret ?? "").trim();
+    if (stored.length >= 32) {
+      globalForCheckoutHmac.__ibkhaCheckoutHmac = stored;
+      return stored;
+    }
+  } catch {
+    // ignore and use ephemeral fallback
+  }
+  return EPHEMERAL_CHECKOUT_SECRET;
+}
+
+export async function signPayVesselCheckoutToken(
+  db: Firestore,
+  reference: string,
+  userId: string,
+  ttlSeconds = 60 * 60 * 4
+): Promise<string> {
+  const secret = await getCheckoutHmacSecret(db);
+  const payload: PayVesselCheckoutTokenPayload = {
+    ref: reference,
+    uid: userId,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds
+  };
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export async function verifyPayVesselCheckoutToken(
+  db: Firestore,
+  token: string,
+  expectedReference?: string
+): Promise<PayVesselCheckoutTokenPayload | null> {
+  const parts = token.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const secret = await getCheckoutHmacSecret(db);
+  const expectedSig = crypto.createHmac("sha256", secret).update(body).digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8")
+    ) as PayVesselCheckoutTokenPayload;
+    if (!decoded.ref || !decoded.uid || !decoded.exp) return null;
+    if (decoded.exp < Math.floor(Date.now() / 1000)) return null;
+    if (expectedReference && decoded.ref !== expectedReference) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchPayVesselWithAuthFallback(
   url: string,
   config: PayVesselConfig,
@@ -75,12 +186,12 @@ async function fetchPayVesselWithAuthFallback(
 ): Promise<Response> {
   const cleanKey = config.apiKey.trim();
   const cleanSecret = stripBearerPrefix(config.apiSecret);
-  const candidates = config.apiSecret.trim().toLowerCase().startsWith("bearer ")
+  const secretCandidates = config.apiSecret.trim().toLowerCase().startsWith("bearer ")
     ? [config.apiSecret.trim(), cleanSecret]
-    : [cleanSecret, `Bearer ${cleanSecret}`];
+    : [`Bearer ${cleanSecret}`, cleanSecret];
 
   let lastResponse: Response | null = null;
-  for (let i = 0; i < candidates.length; i++) {
+  for (let i = 0; i < secretCandidates.length; i++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
     try {
@@ -89,7 +200,7 @@ async function fetchPayVesselWithAuthFallback(
         headers: {
           "Content-Type": "application/json",
           "api-key": cleanKey,
-          "api-secret": candidates[i]
+          "api-secret": secretCandidates[i]
         },
         ...(options.body !== undefined ? { body: options.body } : {}),
         signal: controller.signal
@@ -158,6 +269,110 @@ export async function getPayVesselConfig(db: Firestore): Promise<PayVesselConfig
       publicKey: fsPublicKey ? "FIRESTORE" : envPublicKey ? "ENV" : "NONE",
       businessId: fsBusinessId ? "FIRESTORE" : envBusinessId ? "ENV" : "NONE"
     }
+  };
+}
+
+export async function initializePayVesselHostedCheckout(params: {
+  config: PayVesselConfig;
+  email: string;
+  name: string;
+  phoneNumber: string;
+  amountNaira: number;
+  currency: string;
+  reference: string;
+  redirectUrl: string;
+  metadata?: Record<string, string>;
+}): Promise<PayVesselHostedInitResult> {
+  const { config, email, name, phoneNumber, amountNaira, currency, reference, redirectUrl, metadata } =
+    params;
+
+  if (!config.apiKey || !config.apiSecret || !config.businessId) {
+    return {
+      ok: false,
+      checkoutUrl: "",
+      accessCode: "",
+      providerReference: "",
+      message: "PayVessel credentials incomplete"
+    };
+  }
+
+  const endpoints = [
+    `${config.baseUrl}/pms/transactions/initialize/`,
+    `${config.baseUrl}/pms/transactions/initialize`
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetchPayVesselWithAuthFallback(endpoint, config, {
+        method: "POST",
+        timeoutMs: 12000,
+        body: JSON.stringify({
+          email,
+          name: name.slice(0, 120) || "IBKHABUDGET Merchant",
+          phoneNumber: normalizeNigerianPhone(phoneNumber),
+          amount: amountNaira,
+          currency: currency || "NGN",
+          reference,
+          businessid: config.businessId.trim(),
+          redirect_url: redirectUrl,
+          callback_url: redirectUrl,
+          channels: ["BANK_TRANSFER", "CARD"],
+          ...(metadata ? { metadata } : {})
+        })
+      });
+
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const data = (
+        typeof json.data === "object" && json.data !== null ? json.data : json
+      ) as Record<string, unknown>;
+      const orderObj = (
+        typeof data.order === "object" && data.order !== null ? data.order : {}
+      ) as Record<string, unknown>;
+
+      const checkoutUrl = String(
+        data.checkout_url ??
+          data.checkoutUrl ??
+          data.payment_url ??
+          data.paymentUrl ??
+          data.authorization_url ??
+          data.authorizationUrl ??
+          data.link ??
+          json.checkout_url ??
+          json.payment_url ??
+          orderObj.checkout_url ??
+          ""
+      ).trim();
+
+      const accessCode = String(
+        data.access_code ?? data.accessCode ?? json.access_code ?? json.accessCode ?? ""
+      ).trim();
+      const providerReference = String(
+        data.reference ?? json.reference ?? reference
+      ).trim();
+
+      const validUrl =
+        checkoutUrl.startsWith("https://") || checkoutUrl.startsWith("http://");
+
+      if (res.ok && validUrl) {
+        return {
+          ok: true,
+          checkoutUrl,
+          accessCode,
+          providerReference,
+          message: String(json.message ?? data.message ?? "Hosted checkout initialized.")
+        };
+      }
+    } catch {
+      // try next endpoint or fall back to dynamic virtual account bridge
+    }
+  }
+
+  return {
+    ok: false,
+    checkoutUrl: "",
+    accessCode: "",
+    providerReference: "",
+    message: "Using direct PayVessel checkout & bank transfer session."
   };
 }
 
@@ -336,7 +551,8 @@ export async function confirmPayVesselTransaction(
         statusStr === "SUCCESSFUL" ||
         statusStr === "COMPLETED" ||
         statusStr === "PAID" ||
-        statusStr === "SETTLED");
+        statusStr === "SETTLED" ||
+        statusStr === "00");
 
     const rawAmount = Number(
       orderObj.amount ??

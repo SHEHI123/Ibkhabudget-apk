@@ -1,7 +1,32 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { corsJson, corsPreflight } from "@/lib/cors";
 import { ensureCoreSeedData, getFirebaseAdmin } from "@/lib/firebase-admin";
-import { createPayVesselDynamicAccount, getPayVesselConfig } from "@/lib/payvessel";
+import {
+  appendPaymentCallbackParams,
+  createPayVesselDynamicAccount,
+  getPayVesselConfig,
+  initializePayVesselHostedCheckout,
+  isValidPaymentReturnUrl,
+  signPayVesselCheckoutToken
+} from "@/lib/payvessel";
+
+function resolvePublicServerOrigin(req: Request, settingsWebhookBaseUrl: string): string {
+  const configured = settingsWebhookBaseUrl.trim().replace(/\/+$/, "");
+  if (configured.startsWith("https://") || configured.startsWith("http://")) {
+    return configured;
+  }
+  const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  if (fwdHost) {
+    return `${fwdProto}://${fwdHost}`;
+  }
+  try {
+    const parsed = new URL(req.url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return "";
+  }
+}
 
 export async function OPTIONS() {
   return corsPreflight();
@@ -51,6 +76,11 @@ export async function POST(req: Request) {
   const reference =
     rawReference ||
     `PV-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+  const rawReturnUrl = body.returnUrl;
+  const validatedReturnUrl = isValidPaymentReturnUrl(rawReturnUrl)
+    ? rawReturnUrl.trim()
+    : "";
 
   if (!["STARTER", "PROFESSIONAL", "BUSINESS_PLUS"].includes(planCode)) {
     return corsJson(
@@ -114,6 +144,7 @@ export async function POST(req: Request) {
     body.phoneNumber ?? userData.phone ?? "08000000000"
   ).trim();
   const currency = String(settings.defaultCurrency ?? "NGN").trim().toUpperCase();
+  const amountNaira = Number((amountMinor / 100).toFixed(2));
 
   if (!email) {
     return corsJson(
@@ -122,24 +153,59 @@ export async function POST(req: Request) {
     );
   }
 
-  const vaResult = await createPayVesselDynamicAccount({
-    config: pvConfig,
-    email,
-    name: fullName,
-    phoneNumber
-  });
+  const adminOrigin = resolvePublicServerOrigin(
+    req,
+    String(settings.webhookBaseUrl ?? settings.webhook_base_url ?? "")
+  );
 
-  if (!vaResult.ok || vaResult.banks.length === 0) {
+  const checkoutReturnCallback = validatedReturnUrl
+    ? appendPaymentCallbackParams(validatedReturnUrl, {
+        reference,
+        status: "paid",
+        planCode
+      })
+    : `${adminOrigin}/pay/${encodeURIComponent(reference)}`;
+
+  const [hostedResult, vaResult] = await Promise.all([
+    initializePayVesselHostedCheckout({
+      config: pvConfig,
+      email,
+      name: fullName,
+      phoneNumber,
+      amountNaira,
+      currency,
+      reference,
+      redirectUrl: checkoutReturnCallback,
+      metadata: {
+        userId: uid,
+        planCode,
+        billingCycle,
+        businessId
+      }
+    }),
+    createPayVesselDynamicAccount({
+      config: pvConfig,
+      email,
+      name: fullName,
+      phoneNumber
+    })
+  ]);
+
+  if (!hostedResult.ok && (!vaResult.ok || vaResult.banks.length === 0)) {
     return corsJson(
       {
-        error: vaResult.message || "Failed to generate PayVessel bank account."
+        error:
+          vaResult.message ||
+          hostedResult.message ||
+          "Failed to initialize PayVessel checkout."
       },
       { status: 502 }
     );
   }
 
-  const primaryBank = vaResult.banks[0];
-  const trackingReference = primaryBank.trackingReference || reference;
+  const primaryBank = vaResult.banks[0] ?? null;
+  const trackingReference =
+    primaryBank?.trackingReference || hostedResult.providerReference || reference;
 
   const paymentQuery = await conn.db
     .collection("subscription_payments")
@@ -157,21 +223,44 @@ export async function POST(req: Request) {
       userId: uid,
       subscriptionId: uid,
       planCode,
+      planName: String(planData.name ?? planCode),
       billingCycle,
       amountMinor: Math.round(amountMinor),
+      currency,
       provider: "PAYVESSEL",
       reference,
       trackingReference,
-      virtualAccountNumber: primaryBank.accountNumber,
-      virtualBankName: primaryBank.bankName,
-      virtualAccountName: primaryBank.accountName,
-      accountExpiresAt: primaryBank.expireDate,
+      providerReference: hostedResult.providerReference || trackingReference,
+      customerEmail: email,
+      customerName: fullName,
+      virtualAccountNumber: primaryBank?.accountNumber ?? "",
+      virtualBankName: primaryBank?.bankName ?? "",
+      virtualAccountName: primaryBank?.accountName ?? "",
+      accountExpiresAt: primaryBank?.expireDate ?? "",
+      banks: vaResult.banks,
+      returnUrl: validatedReturnUrl || "",
+      hostedCheckoutUrl: hostedResult.checkoutUrl || "",
       verificationStatus: "PENDING_WEBHOOK",
       updatedAt: FieldValue.serverTimestamp(),
       ...(paymentQuery.empty ? { createdAt: FieldValue.serverTimestamp() } : {})
     },
     { merge: true }
   );
+
+  if (adminOrigin && !String(settings.webhookBaseUrl ?? "").trim()) {
+    await conn.db
+      .collection("public_site_config")
+      .doc("homepage")
+      .set(
+        { publicPaymentBaseUrl: adminOrigin, updatedAt: FieldValue.serverTimestamp() },
+        { merge: true }
+      )
+      .catch(() => {});
+  }
+
+  const checkoutToken = await signPayVesselCheckoutToken(conn.db, reference, uid);
+  const bridgeCheckoutUrl = `${adminOrigin}/pay/${encodeURIComponent(reference)}?token=${encodeURIComponent(checkoutToken)}`;
+  const checkoutUrl = hostedResult.checkoutUrl || bridgeCheckoutUrl;
 
   return corsJson({
     ok: true,
@@ -180,8 +269,12 @@ export async function POST(req: Request) {
     reference,
     trackingReference,
     amountMinor: Math.round(amountMinor),
-    amountNaira: Number((amountMinor / 100).toFixed(2)),
+    amountNaira,
     currency,
+    checkoutUrl,
+    bridgeCheckoutUrl,
+    hostedCheckoutUrl: hostedResult.checkoutUrl || null,
+    returnUrl: validatedReturnUrl || null,
     publicKey: pvConfig.publicKey,
     businessId: pvConfig.businessId,
     customer: {

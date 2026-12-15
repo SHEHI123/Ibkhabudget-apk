@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
+  appendPaymentCallbackParams,
+  isValidPaymentReturnUrl,
   normalizeNigerianPhone,
   parsePayVesselWebhookPayload,
   stripBearerPrefix,
@@ -51,4 +53,31 @@ test("normalizeNigerianPhone handles +234, 10-digit, and empty values cleanly", 
   assert.equal(normalizeNigerianPhone("+234 801 234 5678"), "08012345678");
   assert.equal(normalizeNigerianPhone("8012345678"), "08012345678");
   assert.equal(normalizeNigerianPhone(""), "08000000000");
+});
+
+test("isValidPaymentReturnUrl and appendPaymentCallbackParams allow safe web and Android deep links", () => {
+  assert.equal(isValidPaymentReturnUrl("https://ibkhabudget.vercel.app/app/billing"), true);
+  assert.equal(isValidPaymentReturnUrl("ibkhabudget://payment-callback"), true);
+  assert.equal(isValidPaymentReturnUrl("javascript:alert(1)"), false);
+  assert.equal(isValidPaymentReturnUrl("ibkhabudget://other-host"), false);
+
+  const webRedirect = appendPaymentCallbackParams("https://ibkhabudget.vercel.app/app/billing", {
+    reference: "SUB-123",
+    status: "paid",
+    planCode: "STARTER"
+  });
+  assert.equal(
+    webRedirect,
+    "https://ibkhabudget.vercel.app/app/billing?payvessel_ref=SUB-123&reference=SUB-123&payvessel_status=paid&planCode=STARTER"
+  );
+
+  const androidRedirect = appendPaymentCallbackParams("ibkhabudget://payment-callback", {
+    reference: "PV-999",
+    status: "paid",
+    planCode: "PROFESSIONAL"
+  });
+  assert.equal(
+    androidRedirect,
+    "ibkhabudget://payment-callback?payvessel_ref=PV-999&reference=PV-999&payvessel_status=paid&planCode=PROFESSIONAL"
+  );
 });

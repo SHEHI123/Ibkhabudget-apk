@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -121,7 +122,14 @@ data class PayVesselAccountUi(
     val expireDate: String,
     val amountMinor: Long,
     val planCode: String,
-    val billingCycle: String
+    val billingCycle: String,
+    val checkoutUrl: String = ""
+)
+
+data class PayVesselReturnPayload(
+    val reference: String,
+    val status: String,
+    val planCode: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -167,7 +175,25 @@ class MainViewModel(
     private val _payVesselAccount = MutableStateFlow<PayVesselAccountUi?>(null)
     val payVesselAccount: StateFlow<PayVesselAccountUi?> = _payVesselAccount
 
+    private val _publicPaymentBaseUrl = MutableStateFlow<String?>(null)
+    val publicPaymentBaseUrl: StateFlow<String?> = _publicPaymentBaseUrl
+
+    private val _pendingPayVesselReturn = MutableStateFlow<PayVesselReturnPayload?>(null)
+    val pendingPayVesselReturn: StateFlow<PayVesselReturnPayload?> = _pendingPayVesselReturn
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.container.firestore.collection("public_site_config").document("homepage").get().let { task ->
+                    com.google.android.gms.tasks.Tasks.await(task)
+                }
+            }.onSuccess { snap ->
+                val url = snap.getString("publicPaymentBaseUrl")?.trim()?.trimEnd('/')
+                if (!url.isNullOrBlank()) {
+                    _publicPaymentBaseUrl.value = url
+                }
+            }
+        }
         viewModelScope.launch {
             authRepo.seedReferenceDataIfNeeded()
             val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -430,6 +456,28 @@ class MainViewModel(
 
     fun setPayVesselAccount(account: PayVesselAccountUi?) {
         _payVesselAccount.value = account
+    }
+
+    fun handlePayVesselCallbackUri(uri: Uri?) {
+        if (uri == null) return
+        if (!uri.scheme.equals("ibkhabudget", ignoreCase = true) ||
+            !uri.host.equals("payment-callback", ignoreCase = true)
+        ) {
+            return
+        }
+        val ref = (uri.getQueryParameter("payvessel_ref") ?: uri.getQueryParameter("reference"))?.trim()
+        if (ref.isNullOrBlank()) return
+        val status = uri.getQueryParameter("payvessel_status")?.trim()?.lowercase() ?: "paid"
+        val planCode = uri.getQueryParameter("planCode")?.trim()?.uppercase()
+        _pendingPayVesselReturn.value = PayVesselReturnPayload(
+            reference = ref,
+            status = status,
+            planCode = planCode
+        )
+    }
+
+    fun consumePayVesselReturn() {
+        _pendingPayVesselReturn.value = null
     }
 
     fun refreshStaffClaims() {

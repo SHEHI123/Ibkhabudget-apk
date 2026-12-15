@@ -124,6 +124,7 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermission[]> = {
     "admins:read",
     "audit:read",
     "settings:read",
+    "settings:write",
     "website:read",
     "website:write",
     "support_access:request"
@@ -137,7 +138,9 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermission[]> = {
     "payments:verify",
     "payments:refund",
     "revenue:read",
-    "audit:read"
+    "audit:read",
+    "settings:read",
+    "settings:write"
   ],
   SUPPORT_AGENT: [
     "overview:read",
@@ -156,7 +159,8 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermission[]> = {
     "backups:read",
     "backups:write",
     "audit:read",
-    "settings:read"
+    "settings:read",
+    "settings:write"
   ],
   MARKETING_ADMIN: [
     "overview:read",

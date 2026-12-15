@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import {
@@ -7,7 +8,6 @@ import {
   verifyPayVesselWebhookSignature
 } from "@/lib/payvessel";
 import { requireAdminSession } from "@/lib/security";
-import crypto from "crypto";
 
 export async function POST(req: Request) {
   const guard = await requireAdminSession(req, "settings:read");
@@ -42,10 +42,7 @@ export async function POST(req: Request) {
     const probe = await confirmPayVesselTransaction(pv, `PING_${Date.now()}`);
     const authRejected = probe.httpStatus === 401 || probe.httpStatus === 403;
     const reachable =
-      !authRejected &&
-      typeof probe.httpStatus === "number" &&
-      probe.httpStatus > 0 &&
-      probe.httpStatus < 500;
+      !authRejected && typeof probe.httpStatus === "number" && probe.httpStatus > 0;
 
     payvessel = {
       configured: true,
@@ -53,10 +50,10 @@ export async function POST(req: Request) {
       mode: pv.mode,
       message:
         hmacOk && reachable
-          ? `Connected to PayVessel (${pv.mode}, source: ${pv.source.apiKey}) & HMAC-SHA512 webhook verification ready.`
+          ? `Connected to PayVessel (${pv.mode}, HTTP ${probe.httpStatus}, source: ${pv.source.apiKey}) & HMAC-SHA512 webhook verification ready.`
           : authRejected
             ? `PayVessel rejected API credentials (HTTP ${probe.httpStatus}): ${probe.message}`
-            : `PayVessel check failed: ${probe.message}`
+            : `Unable to reach PayVessel API: ${probe.message}`
     };
   }
 

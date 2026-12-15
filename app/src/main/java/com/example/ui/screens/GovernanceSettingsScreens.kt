@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -88,7 +89,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
 import com.example.BuildConfig
@@ -1039,6 +1043,7 @@ fun SubscriptionCheckoutScreen(
     onCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
@@ -1046,16 +1051,21 @@ fun SubscriptionCheckoutScreen(
     val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val payVesselAccount by viewModel.payVesselAccount.collectAsStateWithLifecycle()
+    val publicPaymentBaseUrl by viewModel.publicPaymentBaseUrl.collectAsStateWithLifecycle()
+    val pendingReturn by viewModel.pendingPayVesselReturn.collectAsStateWithLifecycle()
 
     val plan = plans.firstOrNull { it.code == planCode }
     val amountMinor = if (billingCycle == "ANNUAL") plan?.annualPriceMinor ?: 0L else plan?.monthlyPriceMinor ?: 0L
     var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("PV")) }
-    var paymentApiUrl by remember(prefs.paymentApiBaseUrl) { mutableStateOf(prefs.paymentApiBaseUrl) }
+    var paymentApiUrl by remember(prefs.paymentApiBaseUrl, publicPaymentBaseUrl) {
+        mutableStateOf(prefs.paymentApiBaseUrl.ifBlank { publicPaymentBaseUrl.orEmpty() })
+    }
     var phoneNumber by remember(user?.phone, biz?.phone) {
         mutableStateOf((user?.phone?.ifBlank { biz?.phone.orEmpty() }) ?: "")
     }
     var isInitializing by remember { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
+    var openedExternalCheckout by remember { mutableStateOf(false) }
     var serverMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val httpClient = remember { OkHttpClient() }
@@ -1065,6 +1075,57 @@ fun SubscriptionCheckoutScreen(
     }
     val activeRef = activeAccount?.reference ?: reference
     val isVerifiedActive = activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
+
+    fun runVerifyNow(targetRef: String) {
+        val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
+            ?: normalizePaymentServerUrl(publicPaymentBaseUrl.orEmpty())
+        if (cleanBase == null) {
+            viewModel.refreshCloudBillingStatus()
+            return
+        }
+        paymentApiUrl = cleanBase
+        isVerifying = true
+        scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    verifyPayVesselReference(
+                        client = httpClient,
+                        baseUrl = cleanBase,
+                        reference = targetRef
+                    )
+                }
+                if (res.verified) {
+                    viewModel.refreshCloudBillingStatus()
+                    viewModel.setPayVesselAccount(null)
+                    openedExternalCheckout = false
+                    serverMessage = res.message ?: "Payment confirmed and subscription activated."
+                } else {
+                    serverMessage = res.message ?: res.error
+                        ?: "Transfer not yet settled. Complete payment and tap Verify Payment."
+                }
+            } finally {
+                isVerifying = false
+            }
+        }
+    }
+
+    LaunchedEffect(pendingReturn) {
+        val payload = pendingReturn ?: return@LaunchedEffect
+        viewModel.consumePayVesselReturn()
+        if (payload.status == "cancelled") {
+            openedExternalCheckout = false
+            serverMessage = "PayVessel checkout (${payload.reference}) was returned. Tap Verify Payment if you already paid."
+        } else {
+            runVerifyNow(payload.reference)
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (openedExternalCheckout && !isVerifiedActive && !isVerifying) {
+            openedExternalCheckout = false
+            runVerifyNow(activeRef)
+        }
+    }
 
     Scaffold(topBar = { IbkhaTopBar(title = "PayVessel Checkout", onBack = onBack) }) { innerPadding ->
         Column(
@@ -1081,7 +1142,7 @@ fun SubscriptionCheckoutScreen(
                     Text(FinanceEngine.formatMoney(amountMinor, "NGN"), fontFamily = MonoFontFamily, style = MaterialTheme.typography.headlineSmall, color = EmeraldGreen)
                     Text("Reference: $activeRef", style = MaterialTheme.typography.labelSmall)
                     Text(
-                        "Pay safely via PayVessel dynamic bank transfer. Transfer the exact amount to the generated virtual account, then tap Verify Payment.",
+                        "Tap Pay with PayVessel to open PayVessel Checkout (Card or Bank Transfer) and automatically return here once complete.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1111,8 +1172,9 @@ fun SubscriptionCheckoutScreen(
                 onClick = {
                     val uid = user?.id ?: return@Button
                     val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
+                        ?: normalizePaymentServerUrl(publicPaymentBaseUrl.orEmpty())
                     if (cleanBase == null) {
-                        serverMessage = "Enter a valid Admin Payment Server URL (e.g. https://your-admin-domain.vercel.app) to generate your PayVessel transfer account."
+                        serverMessage = "Enter a valid Admin Payment Server URL (or save it in Admin → Platform Config) to start PayVessel checkout."
                         return@Button
                     }
                     paymentApiUrl = cleanBase
@@ -1131,7 +1193,8 @@ fun SubscriptionCheckoutScreen(
                                     billingCycle = billingCycle,
                                     businessId = biz?.id,
                                     reference = newRef,
-                                    phoneNumber = phoneNumber.trim()
+                                    phoneNumber = phoneNumber.trim(),
+                                    returnUrl = "ibkhabudget://payment-callback"
                                 )
                             }
                             if (initResult.account != null) {
@@ -1152,7 +1215,24 @@ fun SubscriptionCheckoutScreen(
                                     accountExpiresAt = pv.expireDate
                                 )
                                 viewModel.triggerManualSync()
-                                serverMessage = "Transfer ${FinanceEngine.formatMoney(pv.amountMinor, "NGN")} to the PayVessel account below, then tap Verify Payment."
+
+                                val checkoutTarget = pv.checkoutUrl
+                                if (checkoutTarget.startsWith("https://") || checkoutTarget.startsWith("http://")) {
+                                    val launched = runCatching {
+                                        openedExternalCheckout = true
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(checkoutTarget))
+                                        )
+                                        true
+                                    }.getOrElse { false }
+                                    serverMessage = if (launched) {
+                                        "Redirected to PayVessel Checkout. Returning automatically after payment..."
+                                    } else {
+                                        "Transfer ${FinanceEngine.formatMoney(pv.amountMinor, "NGN")} to the PayVessel account below, then tap Verify Payment."
+                                    }
+                                } else {
+                                    serverMessage = "Transfer ${FinanceEngine.formatMoney(pv.amountMinor, "NGN")} to the PayVessel account below, then tap Verify Payment."
+                                }
                             } else {
                                 viewModel.authRepo.initiateSubscriptionCheckout(
                                     userId = uid,
@@ -1164,7 +1244,7 @@ fun SubscriptionCheckoutScreen(
                                     reference = newRef
                                 )
                                 viewModel.triggerManualSync()
-                                serverMessage = initResult.error ?: "Could not generate PayVessel account. Check Admin Panel PayVessel keys."
+                                serverMessage = initResult.error ?: "Could not start PayVessel checkout. Check Admin Panel PayVessel keys."
                             }
                         } finally {
                             isInitializing = false
@@ -1177,15 +1257,15 @@ fun SubscriptionCheckoutScreen(
                 if (isInitializing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Generating Transfer Account...")
+                    Text("Connecting to PayVessel...")
                 } else {
-                    Icon(Icons.Default.AccountBalance, contentDescription = null)
+                    Icon(Icons.Default.CreditCard, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (activeAccount == null) "Generate PayVessel Transfer Account" else "Regenerate Transfer Account")
+                    Text(if (activeAccount == null) "Pay with PayVessel" else "Open PayVessel Checkout Again")
                 }
             }
 
-            if (activeAccount != null && !isVerifiedActive) {
+            if (activeAccount != null && activeAccount.accountNumber.isNotBlank() && !isVerifiedActive) {
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = EmeraldContainer)
@@ -1249,37 +1329,9 @@ fun SubscriptionCheckoutScreen(
                     Text("Return to Plans")
                 }
             } else if (activeAccount != null) {
-                StatusPill("Awaiting Bank Transfer ($activeRef)", WarningAmberContainer, WarningAmber)
+                StatusPill("Awaiting Payment ($activeRef)", WarningAmberContainer, WarningAmber)
                 Button(
-                    onClick = {
-                        val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
-                        if (cleanBase == null) {
-                            viewModel.refreshCloudBillingStatus()
-                            return@Button
-                        }
-                        paymentApiUrl = cleanBase
-                        isVerifying = true
-                        scope.launch {
-                            try {
-                                val res = withContext(Dispatchers.IO) {
-                                    verifyPayVesselReference(
-                                        client = httpClient,
-                                        baseUrl = cleanBase,
-                                        reference = activeAccount.reference
-                                    )
-                                }
-                                if (res.verified) {
-                                    viewModel.refreshCloudBillingStatus()
-                                    viewModel.setPayVesselAccount(null)
-                                    serverMessage = res.message ?: "Payment confirmed and subscription activated."
-                                } else {
-                                    serverMessage = res.message ?: res.error ?: "Transfer not yet settled. Wait a moment and try again."
-                                }
-                            } finally {
-                                isVerifying = false
-                            }
-                        }
-                    },
+                    onClick = { runVerifyNow(activeAccount.reference) },
                     enabled = !isVerifying,
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("verify_payvessel_button")
                 ) {
@@ -1290,7 +1342,7 @@ fun SubscriptionCheckoutScreen(
                     } else {
                         Icon(Icons.Default.Verified, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("I Have Sent It — Verify Payment")
+                        Text("I Have Paid — Verify Payment")
                     }
                 }
                 OutlinedButton(
@@ -1345,15 +1397,17 @@ private suspend fun initializePayVesselCheckout(
     billingCycle: String,
     businessId: String?,
     reference: String,
-    phoneNumber: String
+    phoneNumber: String,
+    returnUrl: String
 ): PayVesselInitResponse {
     val token = fetchFirebaseIdToken()
-        ?: return PayVesselInitResponse(error = "Sign in with Google first")
+        ?: return PayVesselInitResponse(error = "Sign in first to initialize payment")
     val bodyJson = JSONObject().apply {
         put("planCode", planCode)
         put("billingCycle", billingCycle)
         put("businessId", businessId ?: "")
         put("reference", reference)
+        put("returnUrl", returnUrl)
         if (phoneNumber.isNotBlank()) put("phoneNumber", phoneNumber)
     }.toString()
 
@@ -1370,7 +1424,8 @@ private suspend fun initializePayVesselCheckout(
             if (resp.isSuccessful && json != null) {
                 val primary = json.optJSONObject("primaryBank")
                 val acctNum = primary?.optString("accountNumber").orEmpty()
-                if (acctNum.isNotBlank()) {
+                val checkoutUrl = json.optString("checkoutUrl").orEmpty()
+                if (acctNum.isNotBlank() || checkoutUrl.isNotBlank()) {
                     PayVesselInitResponse(
                         account = PayVesselAccountUi(
                             reference = json.optString("reference").ifBlank { reference },
@@ -1382,12 +1437,13 @@ private suspend fun initializePayVesselCheckout(
                             expireDate = primary?.optString("expireDate").orEmpty(),
                             amountMinor = json.optLong("amountMinor", 0L),
                             planCode = planCode,
-                            billingCycle = billingCycle
+                            billingCycle = billingCycle,
+                            checkoutUrl = checkoutUrl
                         )
                     )
                 } else {
                     PayVesselInitResponse(
-                        error = json.optString("error").ifBlank { "PayVessel did not return a bank account" }
+                        error = json.optString("error").ifBlank { "PayVessel did not return checkout details" }
                     )
                 }
             } else {
