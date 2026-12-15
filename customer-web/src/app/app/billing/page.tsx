@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { doc, onSnapshot } from "firebase/firestore";
 import {
   Building2,
   CheckCircle2,
@@ -11,7 +10,6 @@ import {
   Loader2,
   Lock,
   RefreshCw,
-  Settings,
   ShieldCheck,
   Sparkles,
   X
@@ -22,8 +20,6 @@ import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateOnly, formatDateTime, formatMoney, generateInvoiceNumber } from "@/lib/finance";
 import { BillingCycle, SubscriptionPlan } from "@/lib/types";
 import { initiateSubscriptionPaymentRecord } from "@/lib/workspace-service";
-
-const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_PAYMENT_API_URL ?? "";
 
 interface PayVesselBankAccount {
   bankCode: string;
@@ -48,22 +44,6 @@ interface PayVesselInitResponse {
   error?: string;
 }
 
-function normalizePaymentOrigin(raw: string): string {
-  let clean = raw.trim().replace(/\/+$/, "");
-  if (!clean) return "";
-  if (!/^https?:\/\//i.test(clean)) {
-    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(clean);
-    clean = `${isLocal ? "http" : "https"}://${clean}`;
-  }
-  try {
-    const u = new URL(clean);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
-    return `${u.protocol}//${u.host}`;
-  } catch {
-    return "";
-  }
-}
-
 export default function BillingPage() {
   const {
     db,
@@ -81,14 +61,6 @@ export default function BillingPage() {
     activeSubscription?.billingCycle ?? "MONTHLY"
   );
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
-  const [showUrlModal, setShowUrlModal] = useState(false);
-  const [remotePaymentUrl, setRemotePaymentUrl] = useState<string>("");
-  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("ibkha_payment_api_url") || DEFAULT_API_BASE;
-    }
-    return DEFAULT_API_BASE;
-  });
   const [processingPlanCode, setProcessingPlanCode] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [returnNotice, setReturnNotice] = useState<{
@@ -106,39 +78,12 @@ export default function BillingPage() {
   const currentStatus = activeSubscription?.status ?? "ACTIVE";
   const canManageBilling = isBusinessOwner && hasPermission("BILLING");
 
-  const resolvedApiBase = useMemo(() => {
-    return (
-      normalizePaymentOrigin(apiBaseUrl) ||
-      normalizePaymentOrigin(remotePaymentUrl) ||
-      normalizePaymentOrigin(DEFAULT_API_BASE)
-    );
-  }, [apiBaseUrl, remotePaymentUrl]);
-
   const activeReference = useMemo(() => {
     if (!pendingRef) return null;
     return subscriptionPayments.find((p) => p.reference === pendingRef) ?? null;
   }, [pendingRef, subscriptionPayments]);
 
-  // Listen to public_site_config/homepage for published publicPaymentBaseUrl
-  useEffect(() => {
-    if (!db) return;
-    const unsub = onSnapshot(
-      doc(db, "public_site_config", "homepage"),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as Record<string, unknown>;
-        const pubUrl = normalizePaymentOrigin(String(data.publicPaymentBaseUrl ?? ""));
-        if (pubUrl) {
-          setRemotePaymentUrl(pubUrl);
-          setApiBaseUrl((prev) => prev || pubUrl);
-        }
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, [db]);
-
-  async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 18000) {
+  async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 20000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -149,19 +94,13 @@ export default function BillingPage() {
   }
 
   const handleVerifyReference = useCallback(
-    async (refCode: string, explicitBase?: string) => {
+    async (refCode: string) => {
       if (!firebaseUser) return;
-      const cleanBase = normalizePaymentOrigin(explicitBase || resolvedApiBase);
-      if (!cleanBase) {
-        notify("Configure your Payment Server URL first to verify payment.", "error");
-        setShowUrlModal(true);
-        return;
-      }
 
       setVerifying(true);
       try {
         const idToken = await firebaseUser.getIdToken();
-        const resp = await fetchWithTimeout(`${cleanBase}/api/payments/verify-reference`, {
+        const resp = await fetchWithTimeout("/api/payments/verify-reference", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -209,7 +148,7 @@ export default function BillingPage() {
         setVerifying(false);
       }
     },
-    [firebaseUser, resolvedApiBase, notify]
+    [firebaseUser, notify]
   );
 
   // Detect return callback from PayVessel (?payvessel_ref=...&payvessel_status=...)
@@ -240,14 +179,8 @@ export default function BillingPage() {
     void handleVerifyReference(returnedRef);
   }, [firebaseUser, handleVerifyReference]);
 
-  async function startPayVesselCheckout(plan: SubscriptionPlan, explicitBase?: string) {
+  async function startPayVesselCheckout(plan: SubscriptionPlan) {
     if (!db || !firebaseUser || !canManageBilling) return;
-    const cleanBase = normalizePaymentOrigin(explicitBase || resolvedApiBase);
-    if (!cleanBase) {
-      setSelectedPlan(plan);
-      setShowUrlModal(true);
-      return;
-    }
 
     const amountMinor =
       cycle === "ANNUAL" ? plan.annualPriceMinor : plan.monthlyPriceMinor;
@@ -255,16 +188,11 @@ export default function BillingPage() {
 
     setProcessingPlanCode(plan.code);
     try {
-      if (typeof window !== "undefined") {
-        localStorage.setItem("ibkha_payment_api_url", cleanBase);
-      }
-      setApiBaseUrl(cleanBase);
-
       const idToken = await firebaseUser.getIdToken();
       const returnUrl =
         typeof window !== "undefined" ? `${window.location.origin}/app/billing` : "";
 
-      const resp = await fetchWithTimeout(`${cleanBase}/api/payments/initialize`, {
+      const resp = await fetchWithTimeout("/api/payments/initialize", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -317,43 +245,19 @@ export default function BillingPage() {
         return;
       }
 
-      // Fallback inline virtual account modal if checkoutUrl wasn't returned
+      // Inline virtual account fallback if response omitted checkoutUrl
       setSelectedPlan(plan);
-      setShowUrlModal(false);
       setPendingRef(payload.reference || reference);
       setPendingMode(payload.mode ?? "LIVE");
       setPayvesselAccounts(resolvedBanks);
     } catch (err) {
       const msg =
         err instanceof Error && err.name === "AbortError"
-          ? "Payment server timed out. Check your Admin server URL and try again."
+          ? "PayVessel request timed out. Please try again."
           : friendlyFirebaseError(err);
       notify(msg, "error");
     } finally {
       setProcessingPlanCode(null);
-    }
-  }
-
-  function handleUrlModalSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = normalizePaymentOrigin(apiBaseUrl);
-    if (!clean) {
-      notify(
-        "Enter your valid IBKHABUDGET Admin backend URL (e.g. https://admin.ibkhabudget.com).",
-        "error"
-      );
-      return;
-    }
-    setApiBaseUrl(clean);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("ibkha_payment_api_url", clean);
-    }
-    const planToRun = selectedPlan;
-    setShowUrlModal(false);
-    if (planToRun) {
-      void startPayVesselCheckout(planToRun, clean);
-    } else {
-      notify("Payment backend URL saved.", "success");
     }
   }
 
@@ -372,39 +276,25 @@ export default function BillingPage() {
         <div>
           <h1 className="font-display text-2xl font-bold">Plans, Quotas & PayVessel Billing</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            Click Pay with PayVessel to complete payment via Checkout or Bank Transfer and return automatically
+            Click Pay with PayVessel to complete payment via Checkout or 9PSB / PalmPay Bank Transfer and return automatically
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedPlan(null);
-              setShowUrlModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3 py-2 text-xs font-semibold text-brand-muted hover:text-brand-text dark:border-brand-darkBorder dark:bg-brand-darkSurface"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            {resolvedApiBase ? "Payment Server Configured" : "Set Payment Server"}
-          </button>
-
-          <div className="inline-flex rounded-xl border border-brand-border bg-white p-1 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-            {(["MONTHLY", "ANNUAL"] as BillingCycle[]).map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setCycle(c)}
-                className={`rounded-lg px-4 py-1.5 text-xs font-bold ${
-                  cycle === c
-                    ? "bg-brand-deep text-white dark:bg-brand-emerald"
-                    : "text-brand-muted"
-                }`}
-              >
-                {c === "MONTHLY" ? "Monthly" : "Annual (2 Months Free)"}
-              </button>
-            ))}
-          </div>
+        <div className="inline-flex rounded-xl border border-brand-border bg-white p-1 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+          {(["MONTHLY", "ANNUAL"] as BillingCycle[]).map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setCycle(c)}
+              className={`rounded-lg px-4 py-1.5 text-xs font-bold ${
+                cycle === c
+                  ? "bg-brand-deep text-white dark:bg-brand-emerald"
+                  : "text-brand-muted"
+              }`}
+            >
+              {c === "MONTHLY" ? "Monthly" : "Annual (2 Months Free)"}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -420,7 +310,7 @@ export default function BillingPage() {
         >
           <div className="flex items-center gap-2.5">
             {verifying ? (
-              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
             ) : returnNotice.tone === "success" ? (
               <ShieldCheck className="h-4 w-4 shrink-0" />
             ) : (
@@ -480,7 +370,7 @@ export default function BillingPage() {
           <div className="rounded-xl bg-white/10 px-4 py-3 text-xs backdrop-blur">
             <p className="font-semibold text-emerald-200">Powered by PayVessel</p>
             <p className="mt-0.5 text-white/90">
-              Seamless PayVessel checkout & instant verification — shared across Android & Web.
+              Instant PalmPay & 9PSB Bank Transfer & Checkout — shared across Android & Web.
             </p>
           </div>
         </div>
@@ -646,43 +536,8 @@ export default function BillingPage() {
         </div>
       </div>
 
-      {/* Payment Server URL Modal (shown only when unset or manually requested) */}
-      {showUrlModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
-            <div className="flex items-center justify-between pb-3">
-              <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-                <Settings className="h-5 w-5 text-brand-emerald" /> Payment Server URL
-              </h2>
-              <button type="button" onClick={() => setShowUrlModal(false)} aria-label="Close">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={handleUrlModalSubmit} className="space-y-3">
-              <p className="text-xs text-brand-muted">
-                Enter your IBKHABUDGET Admin backend domain (once saved in Admin → Platform Config, this fills automatically for all customers).
-              </p>
-              <input
-                type="text"
-                required
-                value={apiBaseUrl}
-                onChange={(e) => setApiBaseUrl(e.target.value)}
-                placeholder="https://your-admin-backend.vercel.app"
-                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
-              />
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white hover:bg-emerald-700"
-              >
-                {selectedPlan ? "Save & Continue to PayVessel Checkout" : "Save Payment URL"}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Fallback Virtual Account Modal (if a custom response has banks without checkoutUrl) */}
-      {selectedPlan && payvesselAccount && !showUrlModal && (
+      {/* Inline Virtual Account Fallback (shown only if checkoutUrl was not returned) */}
+      {selectedPlan && payvesselAccount && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
             <div className="flex items-center justify-between pb-3">
@@ -709,27 +564,32 @@ export default function BillingPage() {
                 <StatusPill label={pendingMode} tone="success" />
               </div>
 
-              <div className="space-y-2 rounded-xl bg-white p-3 dark:bg-brand-darkSurface">
-                <div className="flex items-center justify-between">
-                  <span className="text-brand-muted">Bank Name</span>
-                  <strong>{payvesselAccount.bankName}</strong>
+              {payvesselAccounts.map((bank) => (
+                <div
+                  key={`${bank.bankCode}_${bank.accountNumber}`}
+                  className="space-y-2 rounded-xl bg-white p-3 dark:bg-brand-darkSurface"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-brand-muted">Bank Name</span>
+                    <strong>{bank.bankName}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-brand-muted">Account Number</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText("Account Number", bank.accountNumber)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-brand-surfaceTint px-2.5 py-1 font-mono text-sm font-bold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
+                    >
+                      {bank.accountNumber}
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-brand-muted">Reference</span>
+                    <span className="font-mono text-[11px]">{pendingRef}</span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-brand-muted">Account Number</span>
-                  <button
-                    type="button"
-                    onClick={() => copyText("Account Number", payvesselAccount.accountNumber)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-brand-surfaceTint px-2.5 py-1 font-mono text-sm font-bold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
-                  >
-                    {payvesselAccount.accountNumber}
-                    <Copy className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-brand-muted">Reference</span>
-                  <span className="font-mono text-[11px]">{pendingRef}</span>
-                </div>
-              </div>
+              ))}
 
               {activeReference?.verificationStatus === "VERIFIED" ? (
                 <div className="flex items-center gap-2 rounded-xl bg-emerald-600 p-3 font-bold text-white">

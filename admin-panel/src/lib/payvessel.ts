@@ -272,6 +272,42 @@ export async function getPayVesselConfig(db: Firestore): Promise<PayVesselConfig
   };
 }
 
+export interface PayVesselAccountAttempt {
+  bankcode: string[];
+  accountType: "STATIC" | "DYNAMIC";
+}
+
+export function buildPayVesselAccountRequestCandidates(
+  preferredBankCodes?: string[]
+): PayVesselAccountAttempt[] {
+  const cleanPreferred = (preferredBankCodes ?? [])
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  if (cleanPreferred.length > 0) {
+    const attempts: PayVesselAccountAttempt[] = [
+      { bankcode: cleanPreferred, accountType: "STATIC" }
+    ];
+    for (const code of cleanPreferred) {
+      if (cleanPreferred.length > 1) {
+        attempts.push({ bankcode: [code], accountType: "STATIC" });
+      }
+      // PalmPay (999991) rejects DYNAMIC mode on PayVessel; only allow DYNAMIC for 9PSB (120001)
+      if (code === "120001") {
+        attempts.push({ bankcode: ["120001"], accountType: "DYNAMIC" });
+      }
+    }
+    return attempts;
+  }
+
+  return [
+    { bankcode: ["999991", "120001"], accountType: "STATIC" },
+    { bankcode: ["120001"], accountType: "STATIC" },
+    { bankcode: ["999991"], accountType: "STATIC" },
+    { bankcode: ["120001"], accountType: "DYNAMIC" }
+  ];
+}
+
 export async function initializePayVesselHostedCheckout(params: {
   config: PayVesselConfig;
   email: string;
@@ -305,7 +341,7 @@ export async function initializePayVesselHostedCheckout(params: {
     try {
       const res = await fetchPayVesselWithAuthFallback(endpoint, config, {
         method: "POST",
-        timeoutMs: 12000,
+        timeoutMs: 7000,
         body: JSON.stringify({
           email,
           name: name.slice(0, 120) || "IBKHABUDGET Merchant",
@@ -363,7 +399,7 @@ export async function initializePayVesselHostedCheckout(params: {
         };
       }
     } catch {
-      // try next endpoint or fall back to dynamic virtual account bridge
+      // try next endpoint or fall back to reserved virtual account checkout page
     }
   }
 
@@ -376,7 +412,7 @@ export async function initializePayVesselHostedCheckout(params: {
   };
 }
 
-export async function createPayVesselDynamicAccount(params: {
+export async function createPayVesselVirtualAccount(params: {
   config: PayVesselConfig;
   email: string;
   name: string;
@@ -398,92 +434,115 @@ export async function createPayVesselDynamicAccount(params: {
     };
   }
 
-  try {
-    const cleanPhone = normalizeNigerianPhone(phoneNumber);
-    const res = await fetchPayVesselWithAuthFallback(
-      `${config.baseUrl}/pms/api/external/request/customerReservedAccount/`,
-      config,
-      {
-        method: "POST",
-        timeoutMs: 15000,
-        body: JSON.stringify({
-          email,
-          name: name.slice(0, 120) || "IBKHABUDGET Merchant",
-          phoneNumber: cleanPhone,
-          bankcode: params.bankCodes ?? ["999991", "120001"],
-          account_type: "DYNAMIC",
-          businessid: config.businessId.trim()
-        })
+  const cleanPhone = normalizeNigerianPhone(phoneNumber);
+  const attempts = buildPayVesselAccountRequestCandidates(params.bankCodes);
+  const attemptErrors: string[] = [];
+
+  for (const attempt of attempts) {
+    try {
+      const res = await fetchPayVesselWithAuthFallback(
+        `${config.baseUrl}/pms/api/external/request/customerReservedAccount/`,
+        config,
+        {
+          method: "POST",
+          timeoutMs: 12000,
+          body: JSON.stringify({
+            email,
+            name: name.slice(0, 120) || "IBKHABUDGET Merchant",
+            phoneNumber: cleanPhone,
+            bankcode: attempt.bankcode,
+            account_type: attempt.accountType,
+            businessid: config.businessId.trim()
+          })
+        }
+      );
+
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const nestedData =
+        typeof json.data === "object" && json.data !== null
+          ? (json.data as Record<string, unknown>)
+          : {};
+      const rawBanks = Array.isArray(json.banks)
+        ? (json.banks as Array<Record<string, unknown>>)
+        : Array.isArray(nestedData.banks)
+          ? (nestedData.banks as Array<Record<string, unknown>>)
+          : [];
+
+      const banks: PayVesselVirtualAccountBank[] = rawBanks
+        .map((b) => ({
+          bankCode: String(b.bankCode ?? b.bank_code ?? "").trim(),
+          bankName: String(b.bankName ?? b.bank_name ?? "PayVessel Bank").trim(),
+          accountNumber: String(b.accountNumber ?? b.account_number ?? "").trim(),
+          accountName: String(b.accountName ?? b.account_name ?? name).trim(),
+          accountType: String(
+            b.account_type ?? b.accountType ?? attempt.accountType
+          ).trim(),
+          trackingReference: String(
+            b.trackingReference ??
+              b.tracking_reference ??
+              json.trackingReference ??
+              nestedData.trackingReference ??
+              ""
+          ).trim(),
+          expireDate: String(b.expire_date ?? b.expireDate ?? "").trim()
+        }))
+        .filter((b) => Boolean(b.accountNumber));
+
+      const statusFlag = json.status;
+      const statusOk =
+        statusFlag === true ||
+        String(statusFlag ?? "").toLowerCase() === "true" ||
+        String(statusFlag ?? "").toLowerCase() === "success" ||
+        (res.ok && banks.length > 0);
+      const gatewayMsg = String(
+        json.message ?? nestedData.message ?? json.error ?? json.detail ?? ""
+      ).trim();
+
+      if (res.ok && statusOk && banks.length > 0) {
+        return {
+          ok: true,
+          banks,
+          message:
+            gatewayMsg ||
+            `PayVessel ${attempt.accountType.toLowerCase()} virtual account generated.`,
+          raw: json
+        };
       }
-    );
 
-    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    const nestedData =
-      typeof json.data === "object" && json.data !== null
-        ? (json.data as Record<string, unknown>)
-        : {};
-    const rawBanks = Array.isArray(json.banks)
-      ? (json.banks as Array<Record<string, unknown>>)
-      : Array.isArray(nestedData.banks)
-        ? (nestedData.banks as Array<Record<string, unknown>>)
-        : [];
+      if (gatewayMsg) {
+        attemptErrors.push(`${attempt.accountType} [${attempt.bankcode.join(",")}]: ${gatewayMsg}`);
+      } else {
+        attemptErrors.push(`${attempt.accountType} [${attempt.bankcode.join(",")}]: HTTP ${res.status}`);
+      }
 
-    const banks: PayVesselVirtualAccountBank[] = rawBanks
-      .map((b) => ({
-        bankCode: String(b.bankCode ?? b.bank_code ?? "").trim(),
-        bankName: String(b.bankName ?? b.bank_name ?? "PayVessel Bank").trim(),
-        accountNumber: String(b.accountNumber ?? b.account_number ?? "").trim(),
-        accountName: String(b.accountName ?? b.account_name ?? name).trim(),
-        accountType: String(b.account_type ?? b.accountType ?? "DYNAMIC").trim(),
-        trackingReference: String(
-          b.trackingReference ??
-            b.tracking_reference ??
-            json.trackingReference ??
-            nestedData.trackingReference ??
-            ""
-        ).trim(),
-        expireDate: String(b.expire_date ?? b.expireDate ?? "").trim()
-      }))
-      .filter((b) => Boolean(b.accountNumber));
-
-    const statusFlag = json.status;
-    const statusOk =
-      statusFlag === true ||
-      String(statusFlag ?? "").toLowerCase() === "true" ||
-      String(statusFlag ?? "").toLowerCase() === "success" ||
-      (res.ok && banks.length > 0);
-    const gatewayMsg = String(
-      json.message ?? nestedData.message ?? json.error ?? json.detail ?? ""
-    ).trim();
-
-    if (!res.ok || !statusOk || banks.length === 0) {
-      return {
-        ok: false,
-        banks: [],
-        message: gatewayMsg || `PayVessel returned HTTP ${res.status}.`,
-        raw: json
-      };
-    }
-
-    return {
-      ok: true,
-      banks,
-      message: gatewayMsg || "PayVessel dynamic virtual account generated.",
-      raw: json
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      banks: [],
-      message:
+      // Do not waste retries on explicit authentication failure
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          banks: [],
+          message: gatewayMsg || `PayVessel rejected credentials (HTTP ${res.status}).`,
+          raw: json
+        };
+      }
+    } catch (err) {
+      attemptErrors.push(
         err instanceof Error && err.name === "AbortError"
-          ? "PayVessel API request timed out after 15 seconds."
+          ? `${attempt.accountType} [${attempt.bankcode.join(",")}]: timed out`
           : err instanceof Error
-            ? err.message
+            ? `${attempt.accountType} [${attempt.bankcode.join(",")}]: ${err.message}`
             : "Unable to reach PayVessel API."
-    };
+      );
+    }
   }
+
+  return {
+    ok: false,
+    banks: [],
+    message: attemptErrors[0] || "Unable to generate PayVessel bank transfer account."
+  };
 }
+
+export const createPayVesselDynamicAccount = createPayVesselVirtualAccount;
 
 export async function confirmPayVesselTransaction(
   config: PayVesselConfig,

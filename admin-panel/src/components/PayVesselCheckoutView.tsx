@@ -232,8 +232,6 @@ export default function PayVesselCheckoutView({
     setTimeout(() => setCopiedAccount((curr) => (curr === value ? null : curr)), 2000);
   }
 
-  const primaryBank = session?.banks[0] ?? null;
-
   return (
     <div className="min-h-screen bg-[#0D2E22] px-4 py-8 text-[#18231D] flex items-center justify-center">
       <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
@@ -329,69 +327,58 @@ export default function PayVesselCheckoutView({
                   </button>
                 )}
 
-                {primaryBank && (
+                {session.banks.length > 0 && (
                   <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#123C2D]">
-                      <Building2 className="h-4 w-4 text-[#16A36A]" />
-                      Pay via Instant Bank Transfer
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-bold text-[#123C2D]">
+                        <Building2 className="h-4 w-4 text-[#16A36A]" />
+                        Pay via Instant Bank Transfer
+                      </div>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-[#123C2D]">
+                        {session.banks.length} Bank{session.banks.length > 1 ? "s" : ""} Available
+                      </span>
                     </div>
                     <p className="text-xs text-[#3F594C]">
-                      Transfer the exact amount above to the dedicated PayVessel account below. This page updates automatically once paid.
+                      Transfer the exact amount above to any of your dedicated PayVessel accounts below. This page updates automatically once paid.
                     </p>
 
-                    <div className="space-y-2.5 rounded-xl bg-white p-3.5 text-xs shadow-sm">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[#5A6B62]">Bank Name</span>
-                        <span className="font-bold text-[#18231D]">{primaryBank.bankName}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#5A6B62]">Account Number</span>
-                        <button
-                          type="button"
-                          onClick={() => copyAccount(primaryBank.accountNumber)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#EAF5EE] px-3 py-1.5 font-mono text-base font-extrabold text-[#123C2D]"
+                    <div className="space-y-3">
+                      {session.banks.map((bank) => (
+                        <div
+                          key={`${bank.bankCode ?? bank.bankName}_${bank.accountNumber}`}
+                          className="space-y-2 rounded-xl border border-[#E2EAE5] bg-white p-3.5 text-xs shadow-sm"
                         >
-                          {primaryBank.accountNumber}
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      {copiedAccount === primaryBank.accountNumber && (
-                        <p className="text-right text-[11px] font-semibold text-[#16A36A]">
-                          Copied to clipboard!
-                        </p>
-                      )}
-                      <div className="flex items-center justify-between">
-                        <span className="text-[#5A6B62]">Account Name</span>
-                        <span className="font-semibold text-[#18231D]">{primaryBank.accountName}</span>
-                      </div>
-                      {primaryBank.expireDate && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-[#5A6B62]">Expires</span>
-                          <span className="text-[#5A6B62]">{primaryBank.expireDate}</span>
-                        </div>
-                      )}
-                      {session.banks.length > 1 && (
-                        <div className="border-t border-[#E2EAE5] pt-2">
-                          <p className="mb-1 text-[11px] font-semibold text-[#5A6B62]">
-                            Alternative Transfer Account
-                          </p>
-                          {session.banks.slice(1).map((alt) => (
-                            <div
-                              key={alt.accountNumber}
-                              className="flex items-center justify-between py-0.5"
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-[#123C2D]">{bank.bankName}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#5A6B62]">Account Number</span>
+                            <button
+                              type="button"
+                              onClick={() => copyAccount(bank.accountNumber)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#EAF5EE] px-3 py-1.5 font-mono text-base font-extrabold text-[#123C2D]"
                             >
-                              <span>{alt.bankName}</span>
-                              <button
-                                type="button"
-                                onClick={() => copyAccount(alt.accountNumber)}
-                                className="inline-flex items-center gap-1 font-mono font-bold text-[#123C2D]"
-                              >
-                                {alt.accountNumber} <Copy className="h-3 w-3" />
-                              </button>
+                              {bank.accountNumber}
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          {copiedAccount === bank.accountNumber && (
+                            <p className="text-right text-[11px] font-semibold text-[#16A36A]">
+                              Copied to clipboard!
+                            </p>
+                          )}
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#5A6B62]">Account Name</span>
+                            <span className="font-semibold text-[#18231D]">{bank.accountName}</span>
+                          </div>
+                          {bank.expireDate && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-[#5A6B62]">Expires</span>
+                              <span className="text-[#5A6B62]">{bank.expireDate}</span>
                             </div>
-                          ))}
+                          )}
                         </div>
-                      )}
+                      ))}
                     </div>
                   </div>
                 )}

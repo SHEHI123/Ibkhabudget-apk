@@ -3,12 +3,26 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
   appendPaymentCallbackParams,
+  buildPayVesselAccountRequestCandidates,
   isValidPaymentReturnUrl,
   normalizeNigerianPhone,
   parsePayVesselWebhookPayload,
   stripBearerPrefix,
   verifyPayVesselWebhookSignature
 } from "../src/lib/payvessel.ts";
+
+test("buildPayVesselAccountRequestCandidates selects STATIC for PalmPay+9PSB and never pairs PalmPay with DYNAMIC", () => {
+  const defaultPlan = buildPayVesselAccountRequestCandidates();
+  assert.deepEqual(defaultPlan[0], {
+    bankcode: ["999991", "120001"],
+    accountType: "STATIC"
+  });
+  for (const attempt of defaultPlan) {
+    if (attempt.accountType === "DYNAMIC") {
+      assert.equal(attempt.bankcode.includes("999991"), false);
+    }
+  }
+});
 
 test("stripBearerPrefix and HMAC-SHA512 webhook signature verification work", () => {
   const testSecret = "PVSECRET-TEST-ONLY-000000000000000000000";

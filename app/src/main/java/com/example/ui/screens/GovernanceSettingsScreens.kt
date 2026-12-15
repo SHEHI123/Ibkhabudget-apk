@@ -1057,8 +1057,10 @@ fun SubscriptionCheckoutScreen(
     val plan = plans.firstOrNull { it.code == planCode }
     val amountMinor = if (billingCycle == "ANNUAL") plan?.annualPriceMinor ?: 0L else plan?.monthlyPriceMinor ?: 0L
     var reference by remember { mutableStateOf(SecurityUtils.generateInvoiceNumber("PV")) }
-    var paymentApiUrl by remember(prefs.paymentApiBaseUrl, publicPaymentBaseUrl) {
-        mutableStateOf(prefs.paymentApiBaseUrl.ifBlank { publicPaymentBaseUrl.orEmpty() })
+    val resolvedPaymentBaseUrl = remember(publicPaymentBaseUrl, prefs.paymentApiBaseUrl) {
+        normalizePaymentServerUrl(publicPaymentBaseUrl.orEmpty())
+            ?: normalizePaymentServerUrl(prefs.paymentApiBaseUrl)
+            ?: DEFAULT_PAYMENT_WEBSITE_URL
     }
     var phoneNumber by remember(user?.phone, biz?.phone) {
         mutableStateOf((user?.phone?.ifBlank { biz?.phone.orEmpty() }) ?: "")
@@ -1077,20 +1079,13 @@ fun SubscriptionCheckoutScreen(
     val isVerifiedActive = activeSub?.planCode == planCode && activeSub?.status == "ACTIVE"
 
     fun runVerifyNow(targetRef: String) {
-        val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
-            ?: normalizePaymentServerUrl(publicPaymentBaseUrl.orEmpty())
-        if (cleanBase == null) {
-            viewModel.refreshCloudBillingStatus()
-            return
-        }
-        paymentApiUrl = cleanBase
         isVerifying = true
         scope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
                     verifyPayVesselReference(
                         client = httpClient,
-                        baseUrl = cleanBase,
+                        baseUrl = resolvedPaymentBaseUrl,
                         reference = targetRef
                     )
                 }
@@ -1142,21 +1137,12 @@ fun SubscriptionCheckoutScreen(
                     Text(FinanceEngine.formatMoney(amountMinor, "NGN"), fontFamily = MonoFontFamily, style = MaterialTheme.typography.headlineSmall, color = EmeraldGreen)
                     Text("Reference: $activeRef", style = MaterialTheme.typography.labelSmall)
                     Text(
-                        "Tap Pay with PayVessel to open PayVessel Checkout (Card or Bank Transfer) and automatically return here once complete.",
+                        "Tap Pay with PayVessel to open PayVessel Checkout (9PSB / PalmPay Bank Transfer or Card) and automatically return here once complete.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-
-            OutlinedTextField(
-                value = paymentApiUrl,
-                onValueChange = { paymentApiUrl = it },
-                label = { Text("Payment Server URL (Admin Portal)") },
-                placeholder = { Text("https://your-admin-domain.vercel.app") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("payment_api_url_input")
-            )
 
             OutlinedTextField(
                 value = phoneNumber,
@@ -1171,24 +1157,16 @@ fun SubscriptionCheckoutScreen(
             Button(
                 onClick = {
                     val uid = user?.id ?: return@Button
-                    val cleanBase = normalizePaymentServerUrl(paymentApiUrl)
-                        ?: normalizePaymentServerUrl(publicPaymentBaseUrl.orEmpty())
-                    if (cleanBase == null) {
-                        serverMessage = "Enter a valid Admin Payment Server URL (or save it in Admin → Platform Config) to start PayVessel checkout."
-                        return@Button
-                    }
-                    paymentApiUrl = cleanBase
                     isInitializing = true
                     serverMessage = null
                     scope.launch {
                         try {
-                            viewModel.setPaymentApiBaseUrl(cleanBase)
                             val newRef = SecurityUtils.generateInvoiceNumber("PV")
                             reference = newRef
                             val initResult = withContext(Dispatchers.IO) {
                                 initializePayVesselCheckout(
                                     client = httpClient,
-                                    baseUrl = cleanBase,
+                                    baseUrl = resolvedPaymentBaseUrl,
                                     planCode = planCode,
                                     billingCycle = billingCycle,
                                     businessId = biz?.id,
@@ -1244,7 +1222,7 @@ fun SubscriptionCheckoutScreen(
                                     reference = newRef
                                 )
                                 viewModel.triggerManualSync()
-                                serverMessage = initResult.error ?: "Could not start PayVessel checkout. Check Admin Panel PayVessel keys."
+                                serverMessage = initResult.error ?: "Could not start PayVessel checkout. Please try again."
                             }
                         } finally {
                             isInitializing = false
@@ -1357,6 +1335,8 @@ fun SubscriptionCheckoutScreen(
         }
     }
 }
+
+private const val DEFAULT_PAYMENT_WEBSITE_URL = "https://ibkhabudget.com.ng"
 
 private fun normalizePaymentServerUrl(raw: String): String? {
     var clean = raw.trim().trimEnd('/')
