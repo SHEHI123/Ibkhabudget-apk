@@ -425,6 +425,9 @@ service cloud.firestore {
         d.name is string && d.name.size() >= 1 && d.name.size() <= 80 &&
         isNonNegInt(d.monthlyPriceMinor) && isNonNegInt(d.annualPriceMinor) &&
         d.maxProducts is int && d.maxBusinesses is int &&
+        (!('maxBranches' in d) || d.maxBranches is int) &&
+        (!('maxStaff' in d) || d.maxStaff is int) &&
+        (!('monthlyExportLimit' in d) || d.monthlyExportLimit is int) &&
         d.featuresSummary is string && d.featuresSummary.size() <= 500 &&
         isValidTs(d.createdAt) && isValidTs(d.updatedAt);
     }

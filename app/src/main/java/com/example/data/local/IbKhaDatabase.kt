@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.AuthBusinessDao
 import com.example.data.local.dao.DebtFinanceDao
 import com.example.data.local.dao.GovernanceSyncDao
@@ -72,7 +74,7 @@ import com.example.data.local.entity.UserEntity
         ReturnEntity::class,
         BusinessSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class IbKhaDatabase : RoomDatabase() {
@@ -85,13 +87,24 @@ abstract class IbKhaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: IbKhaDatabase? = null
 
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN maxBranches INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN maxStaff INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN monthlyExportLimit INTEGER NOT NULL DEFAULT 5")
+            }
+        }
+
         fun getInstance(context: Context): IbKhaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     IbKhaDatabase::class.java,
                     "ibkhabudget.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

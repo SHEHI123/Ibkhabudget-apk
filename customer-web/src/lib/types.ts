@@ -400,6 +400,9 @@ export interface SubscriptionPlan {
   annualPriceMinor: number;
   maxProducts: number;
   maxBusinesses: number;
+  maxBranches: number;
+  maxStaff: number;
+  monthlyExportLimit: number;
   featuresSummary: string;
 }
 

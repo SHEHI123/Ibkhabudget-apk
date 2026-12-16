@@ -399,11 +399,11 @@ fun ReportsHubScreen(
     val saleItems by viewModel.allSaleItems.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val summary = metrics.periodSummary
-    val exportLimit = viewModel.monthlyExportLimitForPlan(activeSub?.planCode)
+    val exportLimit = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(entitlements.limits.monthlyExportLimit)
     val usedExports = prefs.currentMonthExportCount()
     var showCustomPicker by remember { mutableStateOf(false) }
 
@@ -465,7 +465,7 @@ fun ReportsHubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Free Plan Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("${entitlements.effectivePlan.name} Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             Text("$usedExports / $exportLimit PDF & Excel exports used this month", style = MaterialTheme.typography.bodySmall)
                         }
                         if (isBusinessOwner) {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { AdminProfile, formatNairaMinor, hasPermission } from "@/lib/types";
 import {
@@ -18,6 +19,9 @@ interface PlanRecord {
   annual_price_minor: number;
   max_products: number;
   max_businesses: number;
+  max_branches: number;
+  max_staff: number;
+  monthly_export_limit: number;
   features_summary: string;
 }
 
@@ -27,37 +31,68 @@ interface SubRecord {
   plan_code: string;
   billing_cycle: string;
   status: string;
+  raw_status?: string;
   renews_at: string;
+  grace_ends_at?: string | null;
+  days_until_renewal?: number | null;
   user: { full_name: string; email: string } | null;
+}
+
+interface SubSummary {
+  total: number;
+  active: number;
+  grace: number;
+  expired: number;
+  expiringSoon: number;
+}
+
+function fmtLimit(val: number): string {
+  return val < 0 || val >= 999_999 ? "Unlimited" : String(val);
 }
 
 export function SubscriptionsSection({ token, admin }: { token: string; admin: AdminProfile }) {
   const canWrite = hasPermission(admin, "subscriptions:write");
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [subs, setSubs] = useState<SubRecord[]>([]);
+  const [summary, setSummary] = useState<SubSummary | null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editingPlan, setEditingPlan] = useState<PlanRecord | null>(null);
+  const [managingSub, setManagingSub] = useState<{
+    id: string;
+    label: string;
+    planCode: string;
+    billingCycle: string;
+    status: string;
+    extendDays: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{ plans: PlanRecord[]; subscriptions: SubRecord[] }>(
-        `/api/admin/subscriptions?status=${statusFilter}`,
-        { token }
-      );
+      const params = new URLSearchParams({
+        status: statusFilter,
+        ...(search.trim() ? { search: search.trim() } : {})
+      });
+      const res = await apiFetch<{
+        plans: PlanRecord[];
+        summary?: SubSummary;
+        subscriptions: SubRecord[];
+      }>(`/api/admin/subscriptions?${params.toString()}`, { token });
       setPlans(res.plans);
+      setSummary(res.summary ?? null);
       setSubs(res.subscriptions);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load subscriptions");
     } finally {
       setLoading(false);
     }
-  }, [token, statusFilter]);
+  }, [token, statusFilter, search]);
 
   useEffect(() => {
     load();
@@ -75,18 +110,40 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
         body: {
           kind: "UPDATE_PLAN",
           code: editingPlan.code,
+          name: editingPlan.name,
           monthlyPriceMinor: editingPlan.monthly_price_minor,
           annualPriceMinor: editingPlan.annual_price_minor,
           maxProducts: editingPlan.max_products,
           maxBusinesses: editingPlan.max_businesses,
+          maxBranches: editingPlan.max_branches,
+          maxStaff: editingPlan.max_staff,
+          monthlyExportLimit: editingPlan.monthly_export_limit,
           featuresSummary: editingPlan.features_summary
         }
       });
-      setNotice(`Updated ${editingPlan.name} plan pricing and limits.`);
+      setNotice(`Updated ${editingPlan.name} plan pricing and quotas.`);
       setEditingPlan(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update plan");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncCleanDefaults() {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch("/api/admin/subscriptions", {
+        method: "PATCH",
+        token,
+        body: { kind: "RESET_DEFAULT_PLANS" }
+      });
+      setNotice("Synced clean plan descriptions, quotas, and pricing defaults across Firestore.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sync plan defaults");
     } finally {
       setBusy(false);
     }
@@ -102,6 +159,7 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
         body: { kind: "UPDATE_SUBSCRIPTION", subscriptionId: subId, ...payload }
       });
       setNotice("Subscription updated successfully.");
+      setManagingSub(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update subscription");
@@ -110,18 +168,59 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
     }
   }
 
-  if (loading) return <LoadingState />;
+  if (loading && plans.length === 0) return <LoadingState />;
 
   return (
     <div className="space-y-6">
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       {notice && <SuccessBanner message={notice} onDismiss={() => setNotice(null)} />}
 
+      {summary && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {[
+            { label: "Total Records", value: summary.total, tone: "text-[#18231D]" },
+            { label: "Active", value: summary.active, tone: "text-[#16A36A]" },
+            { label: "Expiring ≤ 7d", value: summary.expiringSoon, tone: "text-amber-600" },
+            { label: "Grace Period", value: summary.grace, tone: "text-amber-700" },
+            { label: "Expired", value: summary.expired, tone: "text-red-600" }
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              className="rounded-2xl border border-[#E2EAE5] bg-white px-4 py-3 shadow-sm"
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5A6B62]">
+                {stat.label}
+              </p>
+              <p className={`mt-1 text-2xl font-extrabold tabular-nums ${stat.tone}`}>
+                {stat.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div>
-        <h3 className="text-base font-bold text-[#18231D]">Subscription Tiers & Pricing Limits</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-[#18231D]">Subscription Tiers &amp; Quotas</h3>
+          {canWrite && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={syncCleanDefaults}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD8D1] bg-white px-3 py-1.5 text-xs font-semibold text-[#123C2D] hover:bg-[#F4F7F5] disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+              Sync Clean Defaults
+            </button>
+          )}
+        </div>
+
         <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           {plans.map((p) => (
-            <div key={p.code} className="flex flex-col justify-between rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-sm">
+            <div
+              key={p.code}
+              className="flex flex-col justify-between rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-sm"
+            >
               <div>
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-[#123C2D]">{p.name}</span>
@@ -133,10 +232,23 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                 <p className="text-xs text-[#5A6B62]">
                   Annual: {p.annual_price_minor === 0 ? "Free" : formatNairaMinor(p.annual_price_minor)}
                 </p>
-                <p className="mt-3 text-xs text-[#18231D]">
-                  Products: <strong>{p.max_products < 0 ? "Unlimited" : p.max_products}</strong> • Businesses:{" "}
-                  <strong>{p.max_businesses}</strong>
-                </p>
+                <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 rounded-xl bg-[#F4F7F5] p-2.5 text-[11px] text-[#18231D]">
+                  <span>
+                    Products: <strong>{fmtLimit(p.max_products)}</strong>
+                  </span>
+                  <span>
+                    Businesses: <strong>{fmtLimit(p.max_businesses)}</strong>
+                  </span>
+                  <span>
+                    Branches: <strong>{fmtLimit(p.max_branches)}</strong>
+                  </span>
+                  <span>
+                    Staff: <strong>{fmtLimit(p.max_staff)}</strong>
+                  </span>
+                  <span className="col-span-2">
+                    Monthly Exports: <strong>{fmtLimit(p.monthly_export_limit)}</strong>
+                  </span>
+                </div>
                 <p className="mt-2 text-xs text-[#5A6B62]">{p.features_summary}</p>
               </div>
               {canWrite && (
@@ -145,7 +257,7 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                   onClick={() => setEditingPlan({ ...p })}
                   className="mt-4 w-full rounded-xl border border-[#CBD8D1] py-2 text-xs font-semibold text-[#123C2D] hover:bg-[#F4F7F5]"
                 >
-                  Edit Plan Pricing & Limits
+                  Edit Plan Pricing &amp; Quotas
                 </button>
               )}
             </div>
@@ -154,33 +266,61 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
       </div>
 
       {editingPlan && (
-        <form onSubmit={savePlan} className="rounded-2xl border border-[#16A36A] bg-white p-6 shadow-md space-y-4">
-          <h4 className="font-bold text-[#123C2D]">Edit {editingPlan.name} ({editingPlan.code})</h4>
+        <form onSubmit={savePlan} className="space-y-4 rounded-2xl border border-[#16A36A] bg-white p-6 shadow-md">
+          <div className="flex items-center justify-between">
+            <h4 className="font-bold text-[#123C2D]">
+              Edit {editingPlan.name} ({editingPlan.code})
+            </h4>
+            <button type="button" onClick={() => setEditingPlan(null)} aria-label="Close">
+              <X className="h-4 w-4 text-[#5A6B62]" />
+            </button>
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <label className="block text-xs font-semibold text-[#5A6B62]">Monthly Price (Kobo / Minor)</label>
+              <label className="block text-xs font-semibold text-[#5A6B62]">Plan Display Name</label>
+              <input
+                type="text"
+                value={editingPlan.name}
+                onChange={(e) => setEditingPlan({ ...editingPlan, name: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Monthly Price (Kobo / Minor)
+              </label>
               <input
                 type="number"
                 value={editingPlan.monthly_price_minor}
-                onChange={(e) => setEditingPlan({ ...editingPlan, monthly_price_minor: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, monthly_price_minor: Number(e.target.value) })
+                }
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#5A6B62]">Annual Price (Kobo / Minor)</label>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Annual Price (Kobo / Minor)
+              </label>
               <input
                 type="number"
                 value={editingPlan.annual_price_minor}
-                onChange={(e) => setEditingPlan({ ...editingPlan, annual_price_minor: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, annual_price_minor: Number(e.target.value) })
+                }
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#5A6B62]">Max Products (-1 = Unlimited)</label>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Max Products (-1 = Unlimited)
+              </label>
               <input
                 type="number"
                 value={editingPlan.max_products}
-                onChange={(e) => setEditingPlan({ ...editingPlan, max_products: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, max_products: Number(e.target.value) })
+                }
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
               />
             </div>
@@ -189,7 +329,51 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
               <input
                 type="number"
                 value={editingPlan.max_businesses}
-                onChange={(e) => setEditingPlan({ ...editingPlan, max_businesses: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, max_businesses: Number(e.target.value) })
+                }
+                className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Max Branches (-1 = Unlimited)
+              </label>
+              <input
+                type="number"
+                value={editingPlan.max_branches}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, max_branches: Number(e.target.value) })
+                }
+                className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Max Staff (-1 = Unlimited)
+              </label>
+              <input
+                type="number"
+                value={editingPlan.max_staff}
+                onChange={(e) =>
+                  setEditingPlan({ ...editingPlan, max_staff: Number(e.target.value) })
+                }
+                className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5A6B62]">
+                Monthly Exports (-1 = Unlimited)
+              </label>
+              <input
+                type="number"
+                value={editingPlan.monthly_export_limit}
+                onChange={(e) =>
+                  setEditingPlan({
+                    ...editingPlan,
+                    monthly_export_limit: Number(e.target.value)
+                  })
+                }
                 className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
               />
             </div>
@@ -199,15 +383,25 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
             <input
               type="text"
               value={editingPlan.features_summary}
-              onChange={(e) => setEditingPlan({ ...editingPlan, features_summary: e.target.value })}
+              onChange={(e) =>
+                setEditingPlan({ ...editingPlan, features_summary: e.target.value })
+              }
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
             />
           </div>
           <div className="flex gap-2">
-            <button type="submit" disabled={busy} className="rounded-xl bg-[#123C2D] px-4 py-2 text-sm font-semibold text-white">
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-xl bg-[#123C2D] px-4 py-2 text-sm font-semibold text-white"
+            >
               Save Plan
             </button>
-            <button type="button" onClick={() => setEditingPlan(null)} className="rounded-xl border border-[#CBD8D1] px-4 py-2 text-sm">
+            <button
+              type="button"
+              onClick={() => setEditingPlan(null)}
+              className="rounded-xl border border-[#CBD8D1] px-4 py-2 text-sm"
+            >
               Cancel
             </button>
           </div>
@@ -215,23 +409,39 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
       )}
 
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-bold text-[#18231D]">Customer Subscriptions</h3>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-[#CBD8D1] bg-white px-3 py-1.5 text-sm"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="ACTIVE">Active</option>
-            <option value="GRACE">Grace Period</option>
-            <option value="EXPIRED">Expired</option>
-            <option value="CANCELLED">Cancelled</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-[#5A6B62]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search customer email or plan..."
+                className="rounded-xl border border-[#CBD8D1] bg-white py-1.5 pl-8 pr-3 text-sm"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-[#CBD8D1] bg-white px-3 py-1.5 text-sm"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="EXPIRING_7D">Expiring in 7 Days</option>
+              <option value="GRACE">Grace Period</option>
+              <option value="EXPIRED">Expired</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </div>
         </div>
 
         {subs.length === 0 ? (
-          <EmptyState title="No Subscriptions" description="No customer subscriptions match this filter." />
+          <EmptyState
+            title="No Subscriptions"
+            description="No customer subscriptions match this filter."
+          />
         ) : (
           <div className="overflow-hidden rounded-2xl border border-[#E2EAE5] bg-white shadow-sm">
             <div className="overflow-x-auto">
@@ -240,7 +450,7 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                   <tr>
                     <th className="px-4 py-3">Account</th>
                     <th className="px-4 py-3">Plan / Cycle</th>
-                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Effective Status</th>
                     <th className="px-4 py-3">Renews At</th>
                     {canWrite && <th className="px-4 py-3 text-right">Controls</th>}
                   </tr>
@@ -258,14 +468,27 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                       <td className="px-4 py-3">
                         <StatusBadge
                           label={s.status}
-                          tone={s.status === "ACTIVE" ? "success" : s.status === "GRACE" ? "warning" : "danger"}
+                          tone={
+                            s.status === "ACTIVE"
+                              ? "success"
+                              : s.status === "GRACE"
+                                ? "warning"
+                                : "danger"
+                          }
                         />
                       </td>
                       <td className="px-4 py-3 text-xs text-[#5A6B62]">
-                        {new Date(s.renews_at).toLocaleDateString()}
+                        <p>{new Date(s.renews_at).toLocaleDateString()}</p>
+                        {s.days_until_renewal !== null && s.days_until_renewal !== undefined && (
+                          <p className="text-[11px]">
+                            {s.days_until_renewal >= 0
+                              ? `${s.days_until_renewal}d left`
+                              : `${Math.abs(s.days_until_renewal)}d overdue`}
+                          </p>
+                        )}
                       </td>
                       {canWrite && (
-                        <td className="px-4 py-3 text-right space-x-2">
+                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
                             disabled={busy}
@@ -278,13 +501,19 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                             type="button"
                             disabled={busy}
                             onClick={() =>
-                              updateCustomerSub(s.id, {
-                                status: s.status === "ACTIVE" ? "EXPIRED" : "ACTIVE"
+                              setManagingSub({
+                                id: s.id,
+                                label: s.user?.email || s.user?.full_name || s.user_id,
+                                planCode: s.plan_code,
+                                billingCycle: s.billing_cycle,
+                                status: s.status,
+                                extendDays: 0
                               })
                             }
-                            className="rounded-lg border border-[#CBD8D1] px-2.5 py-1 text-xs font-semibold"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#CBD8D1] px-2.5 py-1 text-xs font-semibold text-[#123C2D] hover:bg-[#F4F7F5]"
                           >
-                            {s.status === "ACTIVE" ? "Expire" : "Activate"}
+                            <SlidersHorizontal className="h-3 w-3" />
+                            Manage
                           </button>
                         </td>
                       )}
@@ -296,6 +525,113 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
           </div>
         )}
       </div>
+
+      {managingSub && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-[#123C2D]">Manage Subscription</h4>
+                <p className="text-xs text-[#5A6B62]">{managingSub.label}</p>
+              </div>
+              <button type="button" onClick={() => setManagingSub(null)} aria-label="Close">
+                <X className="h-4 w-4 text-[#5A6B62]" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-[#5A6B62]">Plan Tier</label>
+                <select
+                  value={managingSub.planCode}
+                  onChange={(e) =>
+                    setManagingSub({ ...managingSub, planCode: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3 py-2"
+                >
+                  <option value="FREE">FREE</option>
+                  <option value="STARTER">STARTER</option>
+                  <option value="PROFESSIONAL">PROFESSIONAL</option>
+                  <option value="BUSINESS_PLUS">BUSINESS_PLUS</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#5A6B62]">Billing Cycle</label>
+                <select
+                  value={managingSub.billingCycle}
+                  onChange={(e) =>
+                    setManagingSub({ ...managingSub, billingCycle: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3 py-2"
+                >
+                  <option value="MONTHLY">MONTHLY</option>
+                  <option value="ANNUAL">ANNUAL</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#5A6B62]">Status</label>
+                <select
+                  value={managingSub.status}
+                  onChange={(e) =>
+                    setManagingSub({ ...managingSub, status: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[#CBD8D1] bg-white px-3 py-2"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="GRACE">GRACE</option>
+                  <option value="EXPIRED">EXPIRED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#5A6B62]">
+                  Extend Renewal By (Days, 0 = Keep Date)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={managingSub.extendDays}
+                  onChange={(e) =>
+                    setManagingSub({
+                      ...managingSub,
+                      extendDays: Math.max(0, Number(e.target.value) || 0)
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManagingSub(null)}
+                className="rounded-xl border border-[#CBD8D1] px-4 py-2 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  updateCustomerSub(managingSub.id, {
+                    planCode: managingSub.planCode,
+                    billingCycle: managingSub.billingCycle,
+                    status: managingSub.status,
+                    extendDays: managingSub.extendDays
+                  })
+                }
+                className="rounded-xl bg-[#123C2D] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                Apply Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

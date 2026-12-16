@@ -84,13 +84,34 @@ export async function GET(req: Request) {
     byPlan[p.plan_code] = (byPlan[p.plan_code] ?? 0) + p.amount_minor;
   }
 
-  const subs = subsSnap.docs.map((d) => d.data() as Record<string, unknown>);
-  const activeCount = subs.filter(
-    (s) => s.status === "ACTIVE" || s.status === "GRACE"
-  ).length;
-  const expiredCount = subs.filter(
-    (s) => s.status === "EXPIRED" || s.status === "CANCELLED"
-  ).length;
+  const nowMs = now.getTime();
+  let activeCount = 0;
+  let expiredCount = 0;
+  for (const d of subsSnap.docs) {
+    const s = d.data() as Record<string, unknown>;
+    const planCode = String(s.planCode ?? s.plan_code ?? "FREE").toUpperCase();
+    const rawStatus = String(s.status ?? "ACTIVE").toUpperCase();
+    const renewsAtMs = toEpochMs(s.renewsAt ?? s.renews_at, nowMs + 365 * 86400_000);
+    const rawGraceMs = toEpochMs(s.graceEndsAt ?? s.grace_ends_at, 0);
+    const graceEndsAtMs = rawGraceMs > renewsAtMs ? rawGraceMs : renewsAtMs + 5 * 86400_000;
+
+    let effectiveStatus = rawStatus;
+    if (planCode === "FREE") {
+      effectiveStatus = rawStatus === "CANCELLED" ? "CANCELLED" : "ACTIVE";
+    } else if (rawStatus !== "EXPIRED" && rawStatus !== "CANCELLED") {
+      if (rawStatus === "GRACE") {
+        effectiveStatus = nowMs > graceEndsAtMs ? "EXPIRED" : "GRACE";
+      } else {
+        effectiveStatus =
+          nowMs <= renewsAtMs ? "ACTIVE" : nowMs <= graceEndsAtMs ? "GRACE" : "EXPIRED";
+      }
+    }
+    if (effectiveStatus === "ACTIVE" || effectiveStatus === "GRACE") {
+      activeCount += 1;
+    } else if (effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED") {
+      expiredCount += 1;
+    }
+  }
   const totalNetRevenueMinor = verified.reduce((a, p) => a + p.amount_minor, 0);
 
   return NextResponse.json({

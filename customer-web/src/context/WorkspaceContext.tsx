@@ -15,6 +15,11 @@ import {
 } from "firebase/firestore";
 import { friendlyFirebaseError, getFirebaseClient, hashPinSha256 } from "@/lib/firebase";
 import {
+  EffectiveEntitlements,
+  isUnlimitedQuota,
+  resolveEffectiveEntitlements
+} from "@/lib/entitlements";
+import {
   DEFAULT_PLANS,
   mapAnnouncement,
   mapAuditLog,
@@ -141,6 +146,7 @@ interface WorkspaceContextValue {
   auditLogs: AuditLog[];
   subscriptionPlans: SubscriptionPlan[];
   activeSubscription: Subscription | null;
+  entitlements: EffectiveEntitlements;
   subscriptionPayments: SubscriptionPayment[];
   supportTickets: SupportTicket[];
   announcements: AdminAnnouncement[];
@@ -738,15 +744,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [branches, activeBranchId, activeGrant, setActiveBranchId]);
 
-  const planCode = activeSubscription?.planCode ?? "FREE";
-  const monthlyExportLimit = planCode === "FREE" ? 5 : Number.MAX_SAFE_INTEGER;
+  const entitlements = useMemo(
+    () => resolveEffectiveEntitlements(activeSubscription, subscriptionPlans),
+    [activeSubscription, subscriptionPlans]
+  );
+
+  const rawExportLimit = entitlements.limits.monthlyExportLimit;
+  const monthlyExportLimit = isUnlimitedQuota(rawExportLimit)
+    ? Number.MAX_SAFE_INTEGER
+    : rawExportLimit;
 
   const consumeExportQuota = useCallback(() => {
-    if (planCode === "FREE" && monthlyExportCount >= 5) {
-      notify(
-        "Free plan allows up to 5 PDF/Excel exports per month. Upgrade your plan in Plans & Billing for unlimited exports.",
-        "error"
-      );
+    if (!isUnlimitedQuota(rawExportLimit) && monthlyExportCount >= rawExportLimit) {
+      const reason = entitlements.downgradedToFree
+        ? `Your paid subscription has expired so your workspace is limited to ${rawExportLimit} PDF/Excel exports/month. Renew in Plans & Billing for unlimited exports.`
+        : `Your ${entitlements.effectivePlanCode} plan allows up to ${rawExportLimit} PDF/Excel exports per month. Upgrade your plan in Plans & Billing for more exports.`;
+      notify(reason, "error");
       return false;
     }
     const nextCount = monthlyExportCount + 1;
@@ -758,7 +771,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       );
     }
     return true;
-  }, [planCode, monthlyExportCount, notify]);
+  }, [rawExportLimit, monthlyExportCount, entitlements, notify]);
 
   const logout = useCallback(async () => {
     const client = getFirebaseClient();
@@ -818,6 +831,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     auditLogs,
     subscriptionPlans,
     activeSubscription,
+    entitlements,
     subscriptionPayments,
     supportTickets,
     announcements,

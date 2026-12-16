@@ -67,14 +67,18 @@ internal object FirestoreMappers {
             "BUSINESS_PLUS" -> "plan_biz_plus"
             else -> "plan_${code.lowercase()}"
         }
+        val defaults = com.example.core.security.SubscriptionEntitlements.defaultPlanQuotas(code)
         return SubscriptionPlanEntity(
             id = id,
             code = code,
             name = doc.str("name", code),
             monthlyPriceMinor = doc.longVal("monthlyPriceMinor"),
             annualPriceMinor = doc.longVal("annualPriceMinor"),
-            maxProducts = doc.intVal("maxProducts", 20),
-            maxBusinesses = doc.intVal("maxBusinesses", 1),
+            maxProducts = doc.intVal("maxProducts", defaults.maxProducts),
+            maxBusinesses = doc.intVal("maxBusinesses", defaults.maxBusinesses),
+            maxBranches = doc.intVal("maxBranches", defaults.maxBranches),
+            maxStaff = doc.intVal("maxStaff", defaults.maxStaff),
+            monthlyExportLimit = doc.intVal("monthlyExportLimit", defaults.monthlyExportLimit),
             featuresSummary = doc.str("featuresSummary")
         )
     }

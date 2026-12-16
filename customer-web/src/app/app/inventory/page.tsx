@@ -56,16 +56,14 @@ export default function InventoryPage() {
     products,
     categories,
     stockMovements,
-    subscriptionPlans,
-    activeSubscription,
+    entitlements,
     consumeExportQuota,
     notify
   } = useWorkspace();
 
   const currency = activeBusiness?.currencyCode ?? "NGN";
-  const planCode = activeSubscription?.planCode ?? "FREE";
-  const currentPlan = subscriptionPlans.find((p) => p.code === planCode);
-  const maxProductsAllowed = currentPlan?.maxProducts ?? (planCode === "FREE" ? 20 : -1);
+  const planCode = entitlements.effectivePlanCode;
+  const maxProductsAllowed = entitlements.limits.maxProducts;
 
   const [tab, setTab] = useState<TabMode>("PRODUCTS");
   const [viewMode, setViewMode] = useState<"TABLE" | "GRID">("TABLE");

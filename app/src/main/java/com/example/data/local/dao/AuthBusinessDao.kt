@@ -80,6 +80,9 @@ interface AuthBusinessDao {
     @Query("SELECT * FROM branches WHERE businessId = :businessId LIMIT 1")
     suspend fun getDefaultBranch(businessId: String): BranchEntity?
 
+    @Query("SELECT COUNT(*) FROM branches WHERE businessId = :businessId")
+    suspend fun countBranches(businessId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBusinessSettings(settings: BusinessSettingsEntity)
 

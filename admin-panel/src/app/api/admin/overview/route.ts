@@ -93,15 +93,36 @@ export async function GET(req: Request) {
   let expiredSubscriptions = 0;
   let mrrMinor = 0;
   const planDistribution: Record<string, number> = {};
+  const nowMs = now.getTime();
 
   for (const doc of subsSnap.docs) {
     const s = doc.data() as Record<string, unknown>;
-    const planCode = String(s.planCode ?? s.plan_code ?? "FREE");
-    const status = String(s.status ?? "ACTIVE");
-    const billingCycle = String(s.billingCycle ?? s.billing_cycle ?? "MONTHLY");
+    const planCode = String(s.planCode ?? s.plan_code ?? "FREE").toUpperCase();
+    const rawStatus = String(s.status ?? "ACTIVE").toUpperCase();
+    const billingCycle = String(s.billingCycle ?? s.billing_cycle ?? "MONTHLY").toUpperCase();
+    const renewsAtMs = toEpochMs(s.renewsAt ?? s.renews_at, nowMs + 365 * 86400_000);
+    const rawGraceMs = toEpochMs(s.graceEndsAt ?? s.grace_ends_at, 0);
+    const graceEndsAtMs = rawGraceMs > renewsAtMs ? rawGraceMs : renewsAtMs + 5 * 86400_000;
 
-    planDistribution[planCode] = (planDistribution[planCode] ?? 0) + 1;
-    if (status === "ACTIVE" || status === "GRACE") {
+    let effectiveStatus = rawStatus;
+    if (planCode === "FREE") {
+      effectiveStatus = rawStatus === "CANCELLED" ? "CANCELLED" : "ACTIVE";
+    } else if (rawStatus !== "EXPIRED" && rawStatus !== "CANCELLED") {
+      if (rawStatus === "GRACE") {
+        effectiveStatus = nowMs > graceEndsAtMs ? "EXPIRED" : "GRACE";
+      } else {
+        effectiveStatus =
+          nowMs <= renewsAtMs ? "ACTIVE" : nowMs <= graceEndsAtMs ? "GRACE" : "EXPIRED";
+      }
+    }
+
+    const effectivePlanCode =
+      planCode !== "FREE" && (effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED")
+        ? "FREE"
+        : planCode;
+
+    planDistribution[effectivePlanCode] = (planDistribution[effectivePlanCode] ?? 0) + 1;
+    if (effectiveStatus === "ACTIVE" || effectiveStatus === "GRACE") {
       activeSubscriptions += 1;
       const plan = planLookup.get(planCode);
       if (plan) {
@@ -110,7 +131,7 @@ export async function GET(req: Request) {
             ? Math.round(plan.annual_price_minor / 12)
             : plan.monthly_price_minor;
       }
-    } else if (status === "EXPIRED" || status === "CANCELLED") {
+    } else if (effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED") {
       expiredSubscriptions += 1;
     }
   }

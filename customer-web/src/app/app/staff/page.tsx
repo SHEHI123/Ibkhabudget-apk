@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import { formatQuotaValue, isUnlimitedQuota } from "@/lib/entitlements";
 import { friendlyFirebaseError, hashPinSha256 } from "@/lib/firebase";
 import { getRoleLabel, getRoleSummary } from "@/lib/rbac";
 import { BusinessMember, StaffRoleCode } from "@/lib/types";
@@ -51,21 +52,15 @@ export default function StaffPage() {
     activeOperatorName,
     hasPermission,
     switchOperator,
-    activeSubscription,
+    entitlements,
     notify
   } = useWorkspace();
 
   const canManageStaff = hasPermission("STAFF");
 
-  const planCode = activeSubscription?.planCode ?? "FREE";
-  const maxStaff =
-    planCode === "FREE"
-      ? 2
-      : planCode === "STARTER"
-        ? 5
-        : planCode === "PROFESSIONAL"
-          ? 20
-          : 1000;
+  const planCode = entitlements.effectivePlanCode;
+  const maxStaff = entitlements.limits.maxStaff;
+  const staffUnlimited = isUnlimitedQuota(maxStaff);
 
   const activeStaffCount = useMemo(
     () => members.filter((m) => m.active).length,
@@ -160,7 +155,8 @@ export default function StaffPage() {
           roleCode,
           operatorPinHash: pinHash,
           planCode,
-          activeStaffCount
+          activeStaffCount,
+          maxStaffAllowed: maxStaff
         });
         notify("Staff member added & invite ready.", "success");
       }
@@ -202,7 +198,7 @@ export default function StaffPage() {
         <div>
           <h1 className="font-display text-2xl font-bold">Staff, Shifts & Role Permissions</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            {activeStaffCount} / {maxStaff >= 1000 ? "Unlimited" : maxStaff} active team member(s)
+            {activeStaffCount} / {formatQuotaValue(maxStaff)} active team member(s)
             on {planCode} plan
           </p>
         </div>
@@ -251,7 +247,7 @@ export default function StaffPage() {
         </div>
       </div>
 
-      {activeStaffCount >= maxStaff && maxStaff < 1000 && (
+      {!staffUnlimited && activeStaffCount >= maxStaff && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />

@@ -120,12 +120,12 @@ fun ProductListScreen(
     val products by viewModel.products.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
     val canManageInventory = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.INVENTORY)
     val currency = business?.currencyCode ?: "NGN"
-    val maxProducts = viewModel.maxProductsForPlan(subscription?.planCode)
+    val maxProducts = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(entitlements.limits.maxProducts)
 
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
@@ -232,7 +232,7 @@ fun ProductListScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${subscription?.planCode ?: "FREE"} Plan: ${products.size} / $maxProducts products",
+                                text = "${entitlements.effectivePlan.name}: ${products.size} / $maxProducts products",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (nearCap) WarningAmber else MaterialTheme.colorScheme.onSurface
@@ -588,7 +588,7 @@ fun AddEditProductScreen(
             Button(
                 onClick = {
                     val biz = business ?: return@Button
-                    val uid = user?.id ?: biz.ownerUserId
+                    val uid = biz.ownerUserId.ifBlank { user?.id ?: "" }
                     val branchId = viewModel.preferences.value.activeBranchId ?: branches.firstOrNull()?.id ?: ""
                     val costMinor = FinanceEngine.parseMajorToMinor(purchasePrice)
                     val sellMinor = FinanceEngine.parseMajorToMinor(sellingPrice)

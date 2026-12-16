@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { BrandLogoMark } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import { isUnlimitedQuota, resolvePlanQuotas } from "@/lib/entitlements";
 import { DEFAULT_PLANS } from "@/lib/firestore-mappers";
 import { formatMoney } from "@/lib/finance";
 import { getFirebaseClient } from "@/lib/firebase";
@@ -45,6 +46,7 @@ export default function HomePage() {
   const { firebaseUser, businesses, subscriptionPlans, authLoading } = useWorkspace();
   const visitSent = useRef(false);
   const [site, setSite] = useState<HomepageConfig>(DEFAULT_HOMEPAGE_CONFIG);
+  const [pricingCycle, setPricingCycle] = useState<"MONTHLY" | "ANNUAL">("MONTHLY");
 
   useEffect(() => {
     const paymentServer = process.env.NEXT_PUBLIC_PAYMENT_API_URL?.trim().replace(/\/+$/, "");
@@ -475,49 +477,111 @@ export default function HomePage() {
             <h2 className="mt-2 font-display text-3xl font-bold">
               Start Free. Scale With Confidence.
             </h2>
+
+            <div className="mt-5 inline-flex rounded-xl border border-brand-border bg-white p-1 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+              {(["MONTHLY", "ANNUAL"] as const).map((cycleOption) => (
+                <button
+                  key={cycleOption}
+                  type="button"
+                  onClick={() => setPricingCycle(cycleOption)}
+                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                    pricingCycle === cycleOption
+                      ? "text-white"
+                      : "text-brand-muted hover:text-brand-text dark:text-brand-darkMuted"
+                  }`}
+                  style={
+                    pricingCycle === cycleOption
+                      ? { backgroundColor: site.primaryColor }
+                      : undefined
+                  }
+                >
+                  {cycleOption === "MONTHLY" ? "Monthly" : "Annual (2 Months Free)"}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {plans.map((p) => (
-              <div
-                key={p.code}
-                className={`flex flex-col rounded-2xl border p-6 shadow-sm ${
-                  p.code === "PROFESSIONAL"
-                    ? "bg-white ring-2 dark:bg-brand-darkSurface"
-                    : "border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface"
-                }`}
-                style={
-                  p.code === "PROFESSIONAL"
-                    ? { borderColor: site.accentColor, boxShadow: `0 0 0 2px ${site.accentColor}26` }
-                    : undefined
-                }
-              >
-                <p className="font-display text-lg font-bold">{p.name}</p>
-                <p
-                  className="mt-2 font-mono text-2xl font-bold tabular-nums"
-                  style={{ color: site.accentColor }}
+            {plans.map((p) => {
+              const priceMinor =
+                pricingCycle === "ANNUAL" ? p.annualPriceMinor : p.monthlyPriceMinor;
+              const quotas = resolvePlanQuotas(p.code, plans).quotas;
+              return (
+                <div
+                  key={p.code}
+                  className={`flex flex-col rounded-2xl border p-6 shadow-sm ${
+                    p.code === "PROFESSIONAL"
+                      ? "bg-white ring-2 dark:bg-brand-darkSurface"
+                      : "border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+                  }`}
+                  style={
+                    p.code === "PROFESSIONAL"
+                      ? { borderColor: site.accentColor, boxShadow: `0 0 0 2px ${site.accentColor}26` }
+                      : undefined
+                  }
                 >
-                  {p.monthlyPriceMinor === 0 ? "FREE" : formatMoney(p.monthlyPriceMinor, "NGN")}
-                  {p.monthlyPriceMinor > 0 && (
-                    <span className="text-xs font-normal text-brand-muted"> / month</span>
-                  )}
-                </p>
-                <p className="mt-3 flex-1 text-sm text-brand-muted dark:text-brand-darkMuted">
-                  {p.featuresSummary}
-                </p>
-                <div className="mt-4 border-t border-brand-border pt-3 text-xs font-medium text-brand-text dark:border-brand-darkBorder dark:text-brand-darkText">
-                  Products: {p.maxProducts < 0 ? "Unlimited" : p.maxProducts} • Shops:{" "}
-                  {p.maxBusinesses}
+                  <p className="font-display text-lg font-bold">{p.name}</p>
+                  <p
+                    className="mt-2 font-mono text-2xl font-bold tabular-nums"
+                    style={{ color: site.accentColor }}
+                  >
+                    {priceMinor === 0 ? "FREE" : formatMoney(priceMinor, "NGN")}
+                    {priceMinor > 0 && (
+                      <span className="text-xs font-normal text-brand-muted">
+                        {" "}
+                        / {pricingCycle === "ANNUAL" ? "year" : "month"}
+                      </span>
+                    )}
+                  </p>
+                  <p className="mt-3 text-sm text-brand-muted dark:text-brand-darkMuted">
+                    {p.featuresSummary}
+                  </p>
+                  <ul className="mt-4 flex-1 space-y-1.5 border-t border-brand-border pt-3 text-xs font-medium text-brand-text dark:border-brand-darkBorder dark:text-brand-darkText">
+                    <li>
+                      • Products:{" "}
+                      <strong>
+                        {isUnlimitedQuota(quotas.maxProducts) ? "Unlimited" : quotas.maxProducts}
+                      </strong>
+                    </li>
+                    <li>
+                      • Shops / Businesses:{" "}
+                      <strong>
+                        {isUnlimitedQuota(quotas.maxBusinesses) || quotas.maxBusinesses >= 99
+                          ? "Unlimited"
+                          : quotas.maxBusinesses}
+                      </strong>
+                    </li>
+                    <li>
+                      • Branches:{" "}
+                      <strong>
+                        {isUnlimitedQuota(quotas.maxBranches) ? "Unlimited" : quotas.maxBranches}
+                      </strong>
+                    </li>
+                    <li>
+                      • Staff Seats:{" "}
+                      <strong>
+                        {isUnlimitedQuota(quotas.maxStaff) ? "Unlimited" : quotas.maxStaff}
+                      </strong>
+                    </li>
+                    <li>
+                      • Monthly Exports:{" "}
+                      <strong>
+                        {isUnlimitedQuota(quotas.monthlyExportLimit)
+                          ? "Unlimited PDF & Excel"
+                          : `${quotas.monthlyExportLimit} PDF/Excel`}
+                      </strong>
+                    </li>
+                  </ul>
+                  <Link
+                    href={!authLoading && firebaseUser ? "/app/billing" : "/register"}
+                    className="mt-4 inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
+                    style={{ backgroundColor: site.primaryColor }}
+                  >
+                    {priceMinor === 0 ? "Start Free" : "Choose Plan"}
+                  </Link>
                 </div>
-                <Link
-                  href={!authLoading && firebaseUser ? "/app/billing" : "/register"}
-                  className="mt-4 inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
-                  style={{ backgroundColor: site.primaryColor }}
-                >
-                  {p.monthlyPriceMinor === 0 ? "Start Free" : "Choose Plan"}
-                </Link>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </main>

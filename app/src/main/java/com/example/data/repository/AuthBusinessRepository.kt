@@ -94,49 +94,7 @@ class AuthBusinessRepository(
         }
         authDao.insertPermissions(perms)
 
-        val plans = listOf(
-            SubscriptionPlanEntity(
-                id = "plan_free",
-                code = "FREE",
-                name = "Free Plan",
-                monthlyPriceMinor = 0L,
-                annualPriceMinor = 0L,
-                maxProducts = 20,
-                maxBusinesses = 1,
-                featuresSummary = "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
-            ),
-            SubscriptionPlanEntity(
-                id = "plan_starter",
-                code = "STARTER",
-                name = "Starter Plan",
-                monthlyPriceMinor = 200_000L,
-                annualPriceMinor = 2_000_000L,
-                maxProducts = 500,
-                maxBusinesses = 1,
-                featuresSummary = "Up to 500 products, debt management, PDF reports, cloud sync"
-            ),
-            SubscriptionPlanEntity(
-                id = "plan_pro",
-                code = "PROFESSIONAL",
-                name = "Professional Plan",
-                monthlyPriceMinor = 500_000L,
-                annualPriceMinor = 5_000_000L,
-                maxProducts = -1,
-                maxBusinesses = 3,
-                featuresSummary = "Unlimited products, barcode scanner, staff roles, supplier ledger, advanced analytics"
-            ),
-            SubscriptionPlanEntity(
-                id = "plan_biz_plus",
-                code = "BUSINESS_PLUS",
-                name = "Business Plus",
-                monthlyPriceMinor = 1_000_000L,
-                annualPriceMinor = 10_000_000L,
-                maxProducts = -1,
-                maxBusinesses = 10,
-                featuresSummary = "Multi-branch transfers, advanced permissions, business-wide reports, priority support"
-            )
-        )
-        govDao.insertSubscriptionPlans(plans)
+        govDao.insertSubscriptionPlans(com.example.core.security.SubscriptionEntitlements.defaultPlans())
     }
 
     suspend fun upsertLocalUserAccount(
@@ -336,13 +294,16 @@ class AuthBusinessRepository(
         if (name.isBlank()) return Result.failure(IllegalArgumentException("Business name is required"))
         val existing = authDao.getBusinessesForOwner(ownerUserId)
         val sub = govDao.getSubscriptionForUser(ownerUserId)
-        val maxBiz = when (sub?.planCode) {
-            "BUSINESS_PLUS" -> 10
-            "PROFESSIONAL" -> 3
-            else -> 1
-        }
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        val maxBiz = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.maxBusinesses)
         if (existing.size >= maxBiz) {
-            return Result.failure(IllegalStateException("Your current ${sub?.planCode ?: "FREE"} plan allows up to $maxBiz business(es). Upgrade to add more."))
+            val message = if (ent.downgradedToFree) {
+                "Your ${ent.rawPlanCode} plan expired and reverted to Free limits ($maxBiz business). Renew your subscription to add more businesses."
+            } else {
+                "Your ${ent.effectivePlan.name} allows up to $maxBiz business(es). Upgrade to add more."
+            }
+            return Result.failure(IllegalStateException(message))
         }
 
         val businessId = SecurityUtils.newUuid()
@@ -567,6 +528,20 @@ class AuthBusinessRepository(
 
     suspend fun addBranch(businessId: String, name: String, address: String, phone: String): Result<Unit> {
         if (name.isBlank()) return Result.failure(IllegalArgumentException("Branch name is required"))
+        val biz = authDao.getBusiness(businessId)
+        val sub = biz?.let { govDao.getSubscriptionForUser(it.ownerUserId) }
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        val maxBranches = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.maxBranches)
+        val currentBranches = authDao.countBranches(businessId)
+        if (currentBranches >= maxBranches) {
+            val message = if (ent.downgradedToFree) {
+                "Your ${ent.rawPlanCode} plan expired and reverted to Free limits ($maxBranches branch). Renew your subscription to add more branches."
+            } else {
+                "Branch limit ($maxBranches) reached on your ${ent.effectivePlan.name}. Upgrade to add more branches."
+            }
+            return Result.failure(IllegalStateException(message))
+        }
         val branch = BranchEntity(
             id = SecurityUtils.newUuid(),
             businessId = businessId,
@@ -619,16 +594,17 @@ class AuthBusinessRepository(
 
         val biz = authDao.getBusiness(businessId)
         val sub = biz?.let { govDao.getSubscriptionForUser(it.ownerUserId) }
-        val maxStaff = when (sub?.planCode) {
-            "STARTER" -> 5
-            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 2
-        }
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        val maxStaff = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.maxStaff)
         val currentStaff = authDao.countMembers(businessId)
         if (currentStaff >= maxStaff) {
-            return Result.failure(
-                IllegalStateException("Staff limit ($maxStaff) reached on your ${sub?.planCode ?: "FREE"} plan. Upgrade to add more staff.")
-            )
+            val message = if (ent.downgradedToFree) {
+                "Your ${ent.rawPlanCode} plan expired and reverted to Free limits ($maxStaff staff). Renew your subscription to add more team members."
+            } else {
+                "Staff limit ($maxStaff) reached on your ${ent.effectivePlan.name}. Upgrade to add more staff."
+            }
+            return Result.failure(IllegalStateException(message))
         }
         val member = BusinessMemberEntity(
             id = SecurityUtils.newUuid(),

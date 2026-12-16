@@ -1,7 +1,7 @@
 import { strToU8, zipSync } from "fflate";
 import { jsPDF } from "jspdf";
 import { formatDateOnly, formatDateTime, formatMoney } from "./finance";
-import { Business, Sale, SaleItem } from "./types";
+import { Business, Sale, SaleItem, SubscriptionPayment } from "./types";
 
 function xmlEscape(raw: string): string {
   return raw
@@ -488,4 +488,114 @@ export function buildWhatsAppReceiptUrl(params: {
     params.receiptFooter || "Thank you for your patronage!"
   ];
   return `https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+export function exportSubscriptionReceiptPdf(params: {
+  payment: SubscriptionPayment;
+  customerName: string;
+  customerEmail: string;
+  businessName?: string | null;
+}): void {
+  const { payment } = params;
+  const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 44;
+  const contentWidth = pageWidth - margin * 2;
+
+  doc.setFillColor(18, 60, 45);
+  doc.rect(0, 0, pageWidth, 108, "F");
+  doc.setFillColor(22, 163, 106);
+  doc.rect(0, 104, pageWidth, 4, "F");
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(20);
+  doc.text("IBKHABUDGET", margin, 44);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(209, 250, 229);
+  doc.text("SMART BUSINESS. BETTER CONTROL.", margin, 62);
+  doc.text("Official Subscription Payment Receipt", margin, 78);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.text("SUBSCRIPTION RECEIPT", pageWidth - margin, 44, { align: "right" });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.text(`Ref: ${payment.reference}`, pageWidth - margin, 62, { align: "right" });
+  doc.text(formatDateTime(payment.createdAt), pageWidth - margin, 78, { align: "right" });
+
+  let y = 136;
+  doc.setFillColor(244, 247, 245);
+  doc.setDrawColor(211, 223, 216);
+  doc.roundedRect(margin, y, contentWidth, 74, 8, 8, "FD");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(24, 35, 29);
+  doc.text(`Account Holder: ${params.customerName || "IBKHABUDGET Merchant"}`, margin + 14, y + 22);
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(85, 102, 93);
+  doc.text(`Email: ${params.customerEmail || "N/A"}`, margin + 14, y + 40);
+  if (params.businessName) {
+    doc.text(`Workspace: ${params.businessName}`, margin + 14, y + 58);
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(22, 163, 106);
+  doc.text(`STATUS: ${payment.verificationStatus}`, pageWidth - margin - 14, y + 22, {
+    align: "right"
+  });
+
+  y += 96;
+  doc.setFillColor(18, 60, 45);
+  doc.rect(margin, y, contentWidth, 24, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.text("DESCRIPTION", margin + 12, y + 15);
+  doc.text("DETAILS", pageWidth - margin - 12, y + 15, { align: "right" });
+  y += 26;
+
+  const rows: Array<[string, string]> = [
+    ["Subscription Plan", `${payment.planCode} (${payment.billingCycle})`],
+    ["Payment Provider", payment.provider],
+    ["Transaction Reference", payment.reference],
+    ...(payment.virtualBankName
+      ? ([["Bank Channel", payment.virtualBankName]] as Array<[string, string]>)
+      : []),
+    ...(payment.virtualAccountNumber
+      ? ([["Virtual Account", payment.virtualAccountNumber]] as Array<[string, string]>)
+      : []),
+    ["Payment Date", formatDateTime(payment.createdAt)],
+    ["Amount Paid", formatMoney(payment.amountMinor, "NGN")]
+  ];
+
+  rows.forEach(([label, val], idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 249);
+      doc.rect(margin, y, contentWidth, 24, "F");
+    }
+    doc.setDrawColor(231, 239, 234);
+    doc.line(margin, y + 24, pageWidth - margin, y + 24);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(85, 102, 93);
+    doc.text(label, margin + 12, y + 16);
+    doc.setFont("helvetica", idx === rows.length - 1 ? "bold" : "normal");
+    doc.setTextColor(idx === rows.length - 1 ? 18 : 24, idx === rows.length - 1 ? 60 : 35, idx === rows.length - 1 ? 45 : 29);
+    doc.text(val, pageWidth - margin - 12, y + 16, { align: "right" });
+    y += 24;
+  });
+
+  y += 28;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(85, 102, 93);
+  doc.text(
+    "This receipt confirms verified subscription settlement on IBKHABUDGET across Web & Android.",
+    pageWidth / 2,
+    y,
+    { align: "center" }
+  );
+  doc.save(`IBKHABUDGET_Receipt_${payment.reference}.pdf`);
 }

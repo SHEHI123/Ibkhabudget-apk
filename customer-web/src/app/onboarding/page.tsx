@@ -28,8 +28,7 @@ export default function OnboardingPage() {
     userProfile,
     businesses,
     staffGrants,
-    subscriptionPlans,
-    activeSubscription,
+    entitlements,
     setActiveBusinessId,
     refreshStaffClaims,
     notify,
@@ -59,9 +58,8 @@ export default function OnboardingPage() {
     if (firebaseUser?.email && !email) setEmail(firebaseUser.email);
   }, [firebaseUser, email]);
 
-  const currentPlanCode = activeSubscription?.planCode ?? "FREE";
-  const planObj = subscriptionPlans.find((p) => p.code === currentPlanCode);
-  const maxBusinesses = planObj?.maxBusinesses ?? 1;
+  const currentPlanCode = entitlements.effectivePlanCode;
+  const maxBusinesses = entitlements.limits.maxBusinesses;
   const ownedCount = firebaseUser
     ? businesses.filter((b) => b.ownerUserId === firebaseUser.uid).length
     : 0;

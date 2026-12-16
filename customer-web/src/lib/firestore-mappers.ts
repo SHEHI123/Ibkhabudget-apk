@@ -78,8 +78,11 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     annualPriceMinor: 0,
     maxProducts: 20,
     maxBusinesses: 1,
+    maxBranches: 1,
+    maxStaff: 2,
+    monthlyExportLimit: 5,
     featuresSummary:
-      "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
+      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
   },
   {
     code: "STARTER",
@@ -88,7 +91,11 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     annualPriceMinor: 2_000_000,
     maxProducts: 500,
     maxBusinesses: 1,
-    featuresSummary: "Up to 500 products, debt management, PDF/Excel reports, cloud sync"
+    maxBranches: 2,
+    maxStaff: 5,
+    monthlyExportLimit: 50,
+    featuresSummary:
+      "Up to 500 products, 2 branches, 5 staff, 50 monthly PDF/Excel reports, debt management, cloud sync"
   },
   {
     code: "PROFESSIONAL",
@@ -97,8 +104,11 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     annualPriceMinor: 5_000_000,
     maxProducts: -1,
     maxBusinesses: 3,
+    maxBranches: 5,
+    maxStaff: 20,
+    monthlyExportLimit: -1,
     featuresSummary:
-      "Unlimited products, barcode scanner, staff roles, supplier ledger, advanced analytics"
+      "Unlimited products & exports, 3 shops, 5 branches, 20 staff roles, barcode scanner, supplier ledger"
   },
   {
     code: "BUSINESS_PLUS",
@@ -107,8 +117,11 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     annualPriceMinor: 10_000_000,
     maxProducts: -1,
     maxBusinesses: 10,
+    maxBranches: -1,
+    maxStaff: -1,
+    monthlyExportLimit: -1,
     featuresSummary:
-      "Multi-branch transfers, advanced permissions, business-wide reports, priority support"
+      "Up to 10 shops, unlimited branches & staff, unlimited exports, advanced permissions, priority support"
   }
 ];
 
@@ -547,14 +560,19 @@ export function mapAuditLog(snap: QueryDocumentSnapshot): AuditLog {
 
 export function mapSubscriptionPlan(snap: QueryDocumentSnapshot): SubscriptionPlan {
   const d = snap.data();
+  const code = str(d, "code", snap.id).toUpperCase();
+  const fallback = DEFAULT_PLANS.find((p) => p.code === code) ?? DEFAULT_PLANS[0];
   return {
-    code: str(d, "code", snap.id),
-    name: str(d, "name", snap.id),
-    monthlyPriceMinor: num(d, "monthlyPriceMinor"),
-    annualPriceMinor: num(d, "annualPriceMinor"),
-    maxProducts: num(d, "maxProducts", 20),
-    maxBusinesses: num(d, "maxBusinesses", 1),
-    featuresSummary: str(d, "featuresSummary")
+    code,
+    name: str(d, "name", fallback.name),
+    monthlyPriceMinor: num(d, "monthlyPriceMinor", fallback.monthlyPriceMinor),
+    annualPriceMinor: num(d, "annualPriceMinor", fallback.annualPriceMinor),
+    maxProducts: num(d, "maxProducts", fallback.maxProducts),
+    maxBusinesses: num(d, "maxBusinesses", fallback.maxBusinesses),
+    maxBranches: num(d, "maxBranches", fallback.maxBranches),
+    maxStaff: num(d, "maxStaff", fallback.maxStaff),
+    monthlyExportLimit: num(d, "monthlyExportLimit", fallback.monthlyExportLimit),
+    featuresSummary: str(d, "featuresSummary", fallback.featuresSummary)
   };
 }
 

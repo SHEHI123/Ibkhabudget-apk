@@ -394,9 +394,25 @@ export async function updateBusinessProfileAndSettings(
 
 export async function createBranchRecord(
   db: Firestore,
-  params: { ownerUserId: string; businessId: string; name: string; address: string; phone: string }
+  params: {
+    ownerUserId: string;
+    businessId: string;
+    name: string;
+    address: string;
+    phone: string;
+    maxBranchesAllowed?: number;
+    currentBranchCount?: number;
+    planCode?: string;
+  }
 ): Promise<void> {
   if (!params.name.trim()) throw new Error("Branch name is required.");
+  const cap = params.maxBranchesAllowed;
+  const count = params.currentBranchCount ?? 0;
+  if (typeof cap === "number" && cap > 0 && count >= cap) {
+    throw new Error(
+      `Branch limit (${cap} branch${cap === 1 ? "" : "es"}) reached on ${params.planCode ?? "FREE"} plan. Upgrade in Plans & Billing to add another branch.`
+    );
+  }
   await setDoc(doc(db, "branches", newUuid()), {
     ownerUserId: params.ownerUserId,
     businessId: params.businessId,
@@ -961,16 +977,19 @@ export async function addStaffMemberRecord(
     operatorPinHash?: string;
     planCode: string;
     activeStaffCount: number;
+    maxStaffAllowed?: number;
   }
 ): Promise<void> {
   if (!params.staffName.trim()) throw new Error("Staff name is required.");
-  const maxStaff =
+  const fallbackMax =
     params.planCode === "FREE"
       ? 2
       : params.planCode === "STARTER"
         ? 5
         : planLimit(params.planCode);
-  if (params.activeStaffCount >= maxStaff) {
+  const maxStaff =
+    typeof params.maxStaffAllowed === "number" ? params.maxStaffAllowed : fallbackMax;
+  if (maxStaff > 0 && params.activeStaffCount >= maxStaff) {
     throw new Error(
       `Staff limit (${maxStaff} active members) reached on ${params.planCode} plan. Upgrade to add more staff.`
     );
@@ -991,7 +1010,7 @@ export async function addStaffMemberRecord(
 }
 
 function planLimit(planCode: string): number {
-  return planCode === "PROFESSIONAL" ? 20 : 1000;
+  return planCode === "PROFESSIONAL" ? 20 : -1;
 }
 
 export async function updateStaffMemberRecord(

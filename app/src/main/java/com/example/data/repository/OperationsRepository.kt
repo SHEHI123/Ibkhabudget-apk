@@ -111,15 +111,19 @@ class OperationsRepository(
             return Result.failure(IllegalArgumentException("Prices cannot be negative"))
         }
 
-        val sub = govDao.getSubscriptionForUser(userId)
-        val maxProducts = when (sub?.planCode) {
-            "STARTER" -> 500
-            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 20
-        }
+        val ownerUserId = authDao.getBusiness(businessId)?.ownerUserId?.takeIf { it.isNotBlank() } ?: userId
+        val sub = govDao.getSubscriptionForUser(ownerUserId)
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        val maxProducts = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.maxProducts)
         val currentCount = invDao.countActiveProducts(businessId)
         if (currentCount >= maxProducts) {
-            return Result.failure(IllegalStateException("Free/current plan limit ($maxProducts products) reached for ${sub?.planCode ?: "FREE"}. Upgrade to add more products."))
+            val msg = if (ent.downgradedToFree) {
+                "Your ${ent.rawPlanCode} plan expired and reverted to Free limits ($maxProducts products). Renew your subscription to add more."
+            } else {
+                "Plan limit ($maxProducts products) reached for ${ent.effectivePlan.name}. Upgrade to add more products."
+            }
+            return Result.failure(IllegalStateException(msg))
         }
 
         val now = System.currentTimeMillis()

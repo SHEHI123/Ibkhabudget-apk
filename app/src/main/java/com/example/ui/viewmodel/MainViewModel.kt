@@ -15,8 +15,10 @@ import com.example.core.firebase.FirebaseErrorHandler
 import com.example.core.firebase.OperationType
 import com.example.core.notifications.PushNotificationManager
 import com.example.core.security.AppPermission
+import com.example.core.security.EffectiveEntitlements
 import com.example.core.security.RolePermissionHelper
 import com.example.core.security.SecurityUtils
+import com.example.core.security.SubscriptionEntitlements
 import com.example.data.local.AppPreferences
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -324,6 +326,10 @@ class MainViewModel(
     val userBusinesses: StateFlow<List<BusinessEntity>> = authRepo.observeBusinesses(userId)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val ownedBusinessesCount: StateFlow<Int> = userBusinesses
+        .map { list -> list.count { it.ownerUserId == userId } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     val activeBusiness: StateFlow<BusinessEntity?> = preferences
         .flatMapLatest { pref ->
             val bid = pref.activeBusinessId
@@ -522,6 +528,17 @@ class MainViewModel(
 
     val activeSubscription: StateFlow<SubscriptionEntity?> = authRepo.observeSubscription(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val effectiveEntitlements: StateFlow<EffectiveEntitlements> = combine(
+        activeSubscription,
+        subscriptionPlans
+    ) { sub, plans ->
+        SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        SubscriptionEntitlements.resolveEffectiveEntitlements(null, emptyList())
+    )
 
     val subscriptionPayments: StateFlow<List<SubscriptionPaymentEntity>> = authRepo.observeSubscriptionPayments(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -963,36 +980,62 @@ class MainViewModel(
         }
     }
 
-    fun maxProductsForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
-        return when (planCode) {
-            "STARTER" -> 500
-            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 20
+    fun maxProductsForPlan(planCode: String? = null): Int {
+        val rawLimit = if (planCode == null) {
+            effectiveEntitlements.value.limits.maxProducts
+        } else {
+            SubscriptionEntitlements.resolvePlanQuotas(planCode, subscriptionPlans.value).second.maxProducts
         }
+        return SubscriptionEntitlements.toMaxLimitOrUnlimited(rawLimit)
     }
 
-    fun maxStaffForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
-        return when (planCode) {
-            "STARTER" -> 5
-            "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 2
+    fun maxBusinessesForPlan(planCode: String? = null): Int {
+        val rawLimit = if (planCode == null) {
+            effectiveEntitlements.value.limits.maxBusinesses
+        } else {
+            SubscriptionEntitlements.resolvePlanQuotas(planCode, subscriptionPlans.value).second.maxBusinesses
         }
+        return SubscriptionEntitlements.toMaxLimitOrUnlimited(rawLimit)
     }
 
-    fun monthlyExportLimitForPlan(planCode: String? = activeSubscription.value?.planCode): Int {
-        return when (planCode) {
-            "STARTER", "PROFESSIONAL", "BUSINESS_PLUS" -> Int.MAX_VALUE
-            else -> 5
+    fun maxBranchesForPlan(planCode: String? = null): Int {
+        val rawLimit = if (planCode == null) {
+            effectiveEntitlements.value.limits.maxBranches
+        } else {
+            SubscriptionEntitlements.resolvePlanQuotas(planCode, subscriptionPlans.value).second.maxBranches
         }
+        return SubscriptionEntitlements.toMaxLimitOrUnlimited(rawLimit)
+    }
+
+    fun maxStaffForPlan(planCode: String? = null): Int {
+        val rawLimit = if (planCode == null) {
+            effectiveEntitlements.value.limits.maxStaff
+        } else {
+            SubscriptionEntitlements.resolvePlanQuotas(planCode, subscriptionPlans.value).second.maxStaff
+        }
+        return SubscriptionEntitlements.toMaxLimitOrUnlimited(rawLimit)
+    }
+
+    fun monthlyExportLimitForPlan(planCode: String? = null): Int {
+        val rawLimit = if (planCode == null) {
+            effectiveEntitlements.value.limits.monthlyExportLimit
+        } else {
+            SubscriptionEntitlements.resolvePlanQuotas(planCode, subscriptionPlans.value).second.monthlyExportLimit
+        }
+        return SubscriptionEntitlements.toMaxLimitOrUnlimited(rawLimit)
     }
 
     suspend fun tryConsumeExportQuota(): Boolean {
-        val plan = activeSubscription.value?.planCode ?: "FREE"
-        val limit = monthlyExportLimitForPlan(plan)
+        val ent = effectiveEntitlements.value
+        val limit = SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.monthlyExportLimit)
         if (limit == Int.MAX_VALUE) return true
         val used = preferences.value.currentMonthExportCount()
         if (used >= limit) {
-            _uiMessage.value = "Free plan limit ($limit monthly PDF/Excel exports) reached. Upgrade your plan for unlimited exports."
+            _uiMessage.value = if (ent.downgradedToFree) {
+                "Your ${ent.rawPlanCode} plan expired and reverted to Free limits ($limit monthly exports). Renew to unlock more exports."
+            } else {
+                "${ent.effectivePlan.name} limit ($limit monthly PDF/Excel exports) reached. Upgrade your plan for more exports."
+            }
             return false
         }
         prefsStore.incrementMonthlyExportCount()

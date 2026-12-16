@@ -22,6 +22,9 @@ interface GovernanceSyncDao {
     @Query("SELECT * FROM subscription_plans ORDER BY monthlyPriceMinor ASC")
     fun observeSubscriptionPlans(): Flow<List<SubscriptionPlanEntity>>
 
+    @Query("SELECT * FROM subscription_plans ORDER BY monthlyPriceMinor ASC")
+    suspend fun getSubscriptionPlansOnce(): List<SubscriptionPlanEntity>
+
     // User Subscription
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubscription(subscription: SubscriptionEntity)

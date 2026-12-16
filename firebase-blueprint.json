@@ -500,6 +500,9 @@
         "annualPriceMinor": { "type": "integer" },
         "maxProducts": { "type": "integer" },
         "maxBusinesses": { "type": "integer" },
+        "maxBranches": { "type": "integer" },
+        "maxStaff": { "type": "integer" },
+        "monthlyExportLimit": { "type": "integer" },
         "featuresSummary": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

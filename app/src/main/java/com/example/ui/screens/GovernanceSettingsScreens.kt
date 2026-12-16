@@ -46,11 +46,13 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -61,6 +63,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -96,12 +99,14 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
 import com.example.BuildConfig
+import com.example.core.export.ReportExporter
 import com.example.core.finance.FinanceEngine
 import com.example.core.media.MediaStorageHelper
 import com.example.core.notifications.LocalNotificationHelper
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
 import com.example.core.security.SecurityUtils
+import com.example.core.security.SubscriptionEntitlements
 import com.example.data.local.entity.BusinessMemberEntity
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.HeroBannerCard
@@ -143,7 +148,7 @@ fun ProfileScreen(
     val context = LocalContext.current
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val subscription by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val pendingSync by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isLoggingOut by viewModel.isLoggingOut.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
@@ -191,9 +196,19 @@ fun ProfileScreen(
                                 contentColor = Color.White
                             )
                             if (isBusinessOwner) {
+                                val planLabel = when {
+                                    entitlements.downgradedToFree -> "${entitlements.rawPlanCode} EXPIRED → FREE"
+                                    entitlements.isGracePeriod -> "${entitlements.rawPlanCode} (GRACE)"
+                                    else -> "${entitlements.effectivePlanCode} PLAN"
+                                }
+                                val planColor = when {
+                                    entitlements.downgradedToFree -> DangerRed
+                                    entitlements.isGracePeriod -> WarningAmber
+                                    else -> EmeraldGreen
+                                }
                                 StatusPill(
-                                    text = "${subscription?.planCode ?: "FREE"} PLAN",
-                                    containerColor = EmeraldGreen,
+                                    text = planLabel,
+                                    containerColor = planColor,
                                     contentColor = Color.White
                                 )
                             }
@@ -330,11 +345,11 @@ fun StaffManagementScreen(
     val members by viewModel.staffMembers.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
-    val activeSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
     val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
-    val maxStaff = viewModel.maxStaffForPlan(activeSub?.planCode)
+    val maxStaff = SubscriptionEntitlements.toMaxLimitOrUnlimited(entitlements.limits.maxStaff)
     val canManageStaff = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.STAFF)
 
     var showStaffDialog by remember { mutableStateOf(false) }
@@ -459,7 +474,7 @@ fun StaffManagementScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("${activeSub?.planCode ?: "FREE"} Plan Staff Quota", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text("${entitlements.effectivePlan.name} Staff Quota", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 Text("${members.size} / $maxStaff staff members used", style = MaterialTheme.typography.bodySmall)
                             }
                             if (currentRoleCode == "OWNER") {
@@ -963,9 +978,20 @@ fun SubscriptionsScreen(
     onBack: () -> Unit
 ) {
     val plans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
-    val currentSub by viewModel.activeSubscription.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val ownedBusinessesCount by viewModel.ownedBusinessesCount.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val staffMembers by viewModel.staffMembers.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
     var billingCycle by remember { mutableStateOf("MONTHLY") }
+
+    val usedExports = prefs.currentMonthExportCount()
+    val activeStaffCount = staffMembers.count { it.isActive }
+    val displayPlans = remember(plans) {
+        if (plans.isNotEmpty()) plans else SubscriptionEntitlements.defaultPlans()
+    }
 
     Scaffold(topBar = { IbkhaTopBar(title = "IBKHABUDGET Plans", onBack = onBack) }) { innerPadding ->
         if (!isBusinessOwner) {
@@ -985,20 +1011,143 @@ fun SubscriptionsScreen(
             return@Scaffold
         }
 
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = billingCycle == "MONTHLY", onClick = { billingCycle = "MONTHLY" }, label = { Text("Monthly") })
-                    FilterChip(selected = billingCycle == "ANNUAL", onClick = { billingCycle = "ANNUAL" }, label = { Text("Annual (Save 2 Months)") })
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (entitlements.isGracePeriod) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = WarningAmberContainer),
+                        modifier = Modifier.fillMaxWidth().testTag("subscription_grace_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = WarningAmber)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${entitlements.rawPlanCode} Plan in Grace Period",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WarningAmber
+                                )
+                                Text(
+                                    "${entitlements.graceDaysRemaining ?: 0} grace day(s) left before fallback to Free limits. Renew now to keep paid quotas uninterrupted.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (entitlements.downgradedToFree) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = DangerRedContainer),
+                        modifier = Modifier.fillMaxWidth().testTag("subscription_expired_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = DangerRed)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${entitlements.rawPlanCode} Subscription Expired",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DangerRed
+                                )
+                                Text(
+                                    "Your account is currently limited to Free quotas (20 products, 1 shop, 1 branch, 2 staff, 5 exports/mo). Renew below to restore paid access.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            items(plans, key = { it.id }) { plan ->
-                val isCurrent = currentSub?.planCode == plan.code && currentSub?.status == "ACTIVE"
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth().testTag("subscription_usage_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Live Plan Usage & Quotas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Effective Tier: ${entitlements.effectivePlan.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                text = entitlements.effectiveStatus,
+                                containerColor = when {
+                                    entitlements.downgradedToFree -> DangerRedContainer
+                                    entitlements.isGracePeriod -> WarningAmberContainer
+                                    else -> EmeraldContainer
+                                },
+                                contentColor = when {
+                                    entitlements.downgradedToFree -> DangerRed
+                                    entitlements.isGracePeriod -> WarningAmber
+                                    else -> OnEmeraldContainer
+                                }
+                            )
+                        }
+                        QuotaUsageMeterRow("Products", products.size, entitlements.limits.maxProducts)
+                        QuotaUsageMeterRow("Businesses / Shops", ownedBusinessesCount, entitlements.limits.maxBusinesses)
+                        QuotaUsageMeterRow("Branches (Current Shop)", branches.size, entitlements.limits.maxBranches)
+                        QuotaUsageMeterRow("Active Staff", activeStaffCount, entitlements.limits.maxStaff)
+                        QuotaUsageMeterRow("Monthly PDF/Excel Exports", usedExports, entitlements.limits.monthlyExportLimit)
+                    }
+                }
+            }
+
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = billingCycle == "MONTHLY",
+                        onClick = { billingCycle = "MONTHLY" },
+                        label = { Text("Monthly") }
+                    )
+                    FilterChip(
+                        selected = billingCycle == "ANNUAL",
+                        onClick = { billingCycle = "ANNUAL" },
+                        label = { Text("Annual (Save 2 Months)") }
+                    )
+                }
+            }
+
+            items(displayPlans, key = { it.id }) { plan ->
+                val isSameRawPlan = entitlements.rawPlanCode.equals(plan.code, ignoreCase = true)
+                val isCurrentlyHealthyOnPlan = entitlements.effectivePlanCode.equals(plan.code, ignoreCase = true) &&
+                    !entitlements.isGracePeriod &&
+                    !entitlements.downgradedToFree
+                val isRenewTarget = isSameRawPlan && (entitlements.isGracePeriod || entitlements.downgradedToFree)
                 val priceMinor = if (billingCycle == "ANNUAL") plan.annualPriceMinor else plan.monthlyPriceMinor
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+                        containerColor = if (isCurrentlyHealthyOnPlan) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
                     )
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1011,27 +1160,60 @@ fun SubscriptionsScreen(
                                 color = EmeraldGreen
                             )
                         }
-                        Text(plan.featuresSummary, style = MaterialTheme.typography.bodyMedium)
+                        if (plan.featuresSummary.isNotBlank()) {
+                            Text(plan.featuresSummary, style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(
-                            "Products: ${if (plan.maxProducts < 0) "Unlimited" else plan.maxProducts} • Businesses: ${plan.maxBusinesses}",
+                            "Products: ${SubscriptionEntitlements.formatQuotaValue(plan.maxProducts)} • " +
+                                "Shops: ${SubscriptionEntitlements.formatQuotaValue(plan.maxBusinesses)} • " +
+                                "Branches: ${SubscriptionEntitlements.formatQuotaValue(plan.maxBranches)}\n" +
+                                "Staff: ${SubscriptionEntitlements.formatQuotaValue(plan.maxStaff)} • " +
+                                "Monthly Exports: ${SubscriptionEntitlements.formatQuotaValue(plan.monthlyExportLimit)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (isCurrent) {
+                        if (isCurrentlyHealthyOnPlan) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Verified, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Active Plan", color = EmeraldGreen, fontWeight = FontWeight.Bold)
                             }
                         } else if (priceMinor > 0L) {
-                            Button(onClick = { onSelectPlan(plan.code, billingCycle) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Subscribe with PayVessel")
+                            Button(
+                                onClick = { onSelectPlan(plan.code, billingCycle) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("select_plan_${plan.code}")
+                            ) {
+                                Text(if (isRenewTarget) "Renew ${plan.name} with PayVessel" else "Subscribe with PayVessel")
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuotaUsageMeterRow(label: String, used: Int, rawLimit: Int) {
+    val unlimited = SubscriptionEntitlements.isUnlimitedQuota(rawLimit)
+    val safeLimit = rawLimit.coerceAtLeast(1)
+    val ratio = if (unlimited) 0.15f else (used.toFloat() / safeLimit.toFloat()).coerceIn(0f, 1f)
+    val atCap = !unlimited && used >= rawLimit
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (unlimited) "$used / Unlimited" else "$used / $rawLimit",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = MonoFontFamily,
+                color = if (atCap) DangerRed else MaterialTheme.colorScheme.onSurface
+            )
+        }
+        LinearProgressIndicator(
+            progress = { ratio },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+            color = if (atCap) DangerRed else EmeraldGreen
+        )
     }
 }
 
@@ -1477,20 +1659,73 @@ private suspend fun verifyPayVesselReference(
 
 @Composable
 fun PaymentHistoryScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val payments by viewModel.subscriptionPayments.collectAsStateWithLifecycle()
-    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+
     Scaffold(topBar = { IbkhaTopBar(title = "Subscription Payments", onBack = onBack) }) { innerPadding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(payments, key = { it.id }) { p ->
-                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("${p.planCode} • ${p.provider}", style = MaterialTheme.typography.titleMedium)
-                            Text("${p.reference} • ${fmt.format(Date(p.createdAt))}", style = MaterialTheme.typography.labelSmall)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            StatusPill(p.verificationStatus, if (p.verificationStatus == "VERIFIED") EmeraldContainer else WarningAmberContainer, if (p.verificationStatus == "VERIFIED") OnEmeraldContainer else WarningAmber)
+        if (payments.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                EmptyStateView(
+                    icon = Icons.Default.Receipt,
+                    title = "No Subscription Payments",
+                    description = "Verified PayVessel transfers and receipts will appear here after your first plan upgrade."
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(payments, key = { it.id }) { p ->
+                    val isVerified = p.verificationStatus.equals("VERIFIED", ignoreCase = true)
+                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${p.planCode} (${p.billingCycle}) • ${p.provider}", style = MaterialTheme.typography.titleMedium)
+                                    Text("${p.reference} • ${fmt.format(Date(p.createdAt))}", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    StatusPill(
+                                        p.verificationStatus,
+                                        if (isVerified) EmeraldContainer else WarningAmberContainer,
+                                        if (isVerified) OnEmeraldContainer else WarningAmber
+                                    )
+                                }
+                                Text(FinanceEngine.formatMoney(p.amountMinor, "NGN"), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                            }
+                            if (isVerified) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val file = ReportExporter.exportSubscriptionReceiptPdf(
+                                            context = context,
+                                            payment = p,
+                                            customerName = user?.fullName ?: biz?.ownerName ?: "Customer",
+                                            customerEmail = user?.email ?: biz?.email ?: "",
+                                            business = biz
+                                        )
+                                        ReportExporter.shareFile(
+                                            context = context,
+                                            file = file,
+                                            mimeType = ReportExporter.MIME_PDF,
+                                            title = "IBKHABUDGET Subscription Receipt ${p.reference}"
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("download_receipt_${p.id}")
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, contentDescription = "Download PDF receipt")
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("PDF Receipt")
+                                }
+                            }
                         }
-                        Text(FinanceEngine.formatMoney(p.amountMinor, "NGN"), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1504,6 +1739,7 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val settings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
     val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
     val biz = business ?: return
@@ -1663,26 +1899,48 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
             }
 
             item {
-                Text("Branches (${branches.size})", style = MaterialTheme.typography.titleMedium)
+                val maxBranches = entitlements.limits.maxBranches
+                val branchQuotaLabel = SubscriptionEntitlements.formatQuotaValue(maxBranches)
+                val branchAtCap = !SubscriptionEntitlements.isUnlimitedQuota(maxBranches) && branches.size >= maxBranches
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Branches (${branches.size} / $branchQuotaLabel)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    StatusPill(
+                        text = if (branchAtCap) "LIMIT REACHED" else "${entitlements.effectivePlanCode} QUOTA",
+                        containerColor = if (branchAtCap) WarningAmberContainer else EmeraldContainer,
+                        contentColor = if (branchAtCap) WarningAmber else OnEmeraldContainer,
+                        modifier = Modifier.testTag("branch_quota_pill")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = newBranchName, onValueChange = { newBranchName = it }, label = { Text("New Branch Name") }, modifier = Modifier.weight(1f))
-                    Button(onClick = {
-                        if (newBranchName.isBlank()) {
-                            viewModel.showMessage("Branch name is required")
-                            return@Button
-                        }
-                        scope.launch {
-                            val res = viewModel.authRepo.addBranch(biz.id, newBranchName, "", "")
-                            withContext(Dispatchers.Main) {
-                                res.onSuccess {
-                                    newBranchName = ""
-                                    viewModel.showMessage("Branch added")
-                                }.onFailure { err ->
-                                    viewModel.showMessage(err.message ?: "Could not add branch")
+                    Button(
+                        onClick = {
+                            if (newBranchName.isBlank()) {
+                                viewModel.showMessage("Branch name is required")
+                                return@Button
+                            }
+                            scope.launch {
+                                val res = viewModel.authRepo.addBranch(biz.id, newBranchName, "", "")
+                                withContext(Dispatchers.Main) {
+                                    res.onSuccess {
+                                        newBranchName = ""
+                                        viewModel.showMessage("Branch added")
+                                    }.onFailure { err ->
+                                        viewModel.showMessage(err.message ?: "Could not add branch")
+                                    }
                                 }
                             }
-                        }
-                    }) { Text("Add") }
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("Add") }
                 }
             }
 

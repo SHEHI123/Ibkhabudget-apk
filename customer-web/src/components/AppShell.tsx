@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   Building2,
@@ -56,7 +57,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     hasPermission,
     switchOperator,
     notifications,
-    activeSubscription,
+    entitlements,
     announcements,
     isOnline,
     syncing,
@@ -116,7 +117,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const planCode = activeSubscription?.planCode ?? "FREE";
+  const planCode = entitlements.effectivePlanCode;
+  const planPillTone = entitlements.isExpired
+    ? "danger"
+    : entitlements.isGracePeriod
+      ? "warning"
+      : "success";
   const latestAnnouncement = announcements[0];
 
   const allNavItems: Array<{
@@ -209,7 +215,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               IBKHABUDGET
             </p>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
-              <StatusPill label={`${planCode} PLAN`} tone="success" />
+              <StatusPill label={`${planCode} PLAN`} tone={planPillTone} />
               <StatusPill label={currentRoleCode} tone="neutral" />
             </div>
           </div>
@@ -415,6 +421,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link href="/app/support" className="shrink-0 font-semibold underline">
                 Details
               </Link>
+            </div>
+          </div>
+        )}
+
+        {(entitlements.isGracePeriod || entitlements.downgradedToFree) && (
+          <div
+            className={`no-print border-b px-4 py-2.5 text-xs sm:px-6 ${
+              entitlements.downgradedToFree
+                ? "border-red-300 bg-red-50 text-red-950 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+                : "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            }`}
+          >
+            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {entitlements.downgradedToFree ? (
+                  <span>
+                    Your <strong>{entitlements.rawPlanCode}</strong> subscription expired. Your
+                    workspace is running on <strong>FREE</strong> plan limits (existing data is
+                    safe).
+                  </span>
+                ) : (
+                  <span>
+                    Grace Period: Your <strong>{entitlements.rawPlanCode}</strong> subscription needs
+                    renewal within <strong>{entitlements.graceDaysRemaining ?? 0} day(s)</strong>{" "}
+                    before downgrading to Free caps.
+                  </span>
+                )}
+              </p>
+              {hasPermission("BILLING") && (
+                <Link
+                  href="/app/billing"
+                  className={`shrink-0 rounded-lg px-3 py-1 font-bold text-white ${
+                    entitlements.downgradedToFree ? "bg-red-600" : "bg-amber-600"
+                  }`}
+                >
+                  Renew with PayVessel
+                </Link>
+              )}
             </div>
           </div>
         )}

@@ -276,6 +276,66 @@ export function toEpochMs(value: unknown, fallback = Date.now()): number {
   return fallback;
 }
 
+export const DEFAULT_SUBSCRIPTION_PLANS = [
+  {
+    code: "FREE",
+    name: "Free Plan",
+    monthlyPriceMinor: 0,
+    annualPriceMinor: 0,
+    maxProducts: 20,
+    maxBusinesses: 1,
+    maxBranches: 1,
+    maxStaff: 2,
+    monthlyExportLimit: 5,
+    featuresSummary:
+      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
+  },
+  {
+    code: "STARTER",
+    name: "Starter Plan",
+    monthlyPriceMinor: 200000,
+    annualPriceMinor: 2000000,
+    maxProducts: 500,
+    maxBusinesses: 1,
+    maxBranches: 2,
+    maxStaff: 5,
+    monthlyExportLimit: 50,
+    featuresSummary:
+      "Up to 500 products, 1 shop, 2 branches, 5 staff, 50 monthly PDF/Excel exports, debt tracking & cloud sync"
+  },
+  {
+    code: "PROFESSIONAL",
+    name: "Professional Plan",
+    monthlyPriceMinor: 500000,
+    annualPriceMinor: 5000000,
+    maxProducts: -1,
+    maxBusinesses: 3,
+    maxBranches: 5,
+    maxStaff: 20,
+    monthlyExportLimit: -1,
+    featuresSummary:
+      "Unlimited products & exports, 3 shops, 5 branches, 20 staff, barcode scanner, supplier ledger & analytics"
+  },
+  {
+    code: "BUSINESS_PLUS",
+    name: "Business Plus",
+    monthlyPriceMinor: 1000000,
+    annualPriceMinor: 10000000,
+    maxProducts: -1,
+    maxBusinesses: 10,
+    maxBranches: -1,
+    maxStaff: -1,
+    monthlyExportLimit: -1,
+    featuresSummary:
+      "Up to 10 shops, unlimited products, branches, staff & exports, multi-branch transfers & priority support"
+  }
+] as const;
+
+export function getDefaultPlanByCode(code: string) {
+  const upper = code.toUpperCase();
+  return DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.code === upper) ?? DEFAULT_SUBSCRIPTION_PLANS[0];
+}
+
 export async function ensureCoreSeedData(db: Firestore): Promise<void> {
   if (globalForFirebase.__ibkhaSeeded) return;
 
@@ -287,49 +347,8 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
   const tasks: Array<Promise<unknown>> = [];
 
   if (plansSnap.empty) {
-    const defaultPlans = [
-      {
-        code: "FREE",
-        name: "Free Plan",
-        monthlyPriceMinor: 0,
-        annualPriceMinor: 0,
-        maxProducts: 20,
-        maxBusinesses: 1,
-        featuresSummary:
-          "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
-      },
-      {
-        code: "STARTER",
-        name: "Starter Plan",
-        monthlyPriceMinor: 200000,
-        annualPriceMinor: 2000000,
-        maxProducts: 500,
-        maxBusinesses: 1,
-        featuresSummary: "Up to 500 products, debt management, PDF/Excel reports, cloud sync"
-      },
-      {
-        code: "PROFESSIONAL",
-        name: "Professional Plan",
-        monthlyPriceMinor: 500000,
-        annualPriceMinor: 5000000,
-        maxProducts: -1,
-        maxBusinesses: 3,
-        featuresSummary:
-          "Unlimited products, barcode scanner, staff roles, supplier ledger, advanced analytics"
-      },
-      {
-        code: "BUSINESS_PLUS",
-        name: "Business Plus",
-        monthlyPriceMinor: 1000000,
-        annualPriceMinor: 10000000,
-        maxProducts: -1,
-        maxBusinesses: 10,
-        featuresSummary:
-          "Multi-branch transfers, advanced permissions, business-wide reports, priority support"
-      }
-    ];
     const batch = db.batch();
-    for (const plan of defaultPlans) {
+    for (const plan of DEFAULT_SUBSCRIPTION_PLANS) {
       batch.set(db.collection("subscription_plans").doc(plan.code), {
         ...plan,
         createdAt: FieldValue.serverTimestamp(),

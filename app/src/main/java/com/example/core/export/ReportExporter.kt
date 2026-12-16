@@ -21,6 +21,7 @@ import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.BusinessSettingsEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.SaleItemEntity
+import com.example.data.local.entity.SubscriptionPaymentEntity
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -227,6 +228,119 @@ object ReportExporter {
 
         val safeInvoice = sale.invoiceNumber.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val file = File(exportsDir(context), "IBKHA_Receipt_${safeInvoice}_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(file).use { out -> document.writeTo(out) }
+        document.close()
+        return file
+    }
+
+    fun exportSubscriptionReceiptPdf(
+        context: Context,
+        payment: SubscriptionPaymentEntity,
+        customerName: String,
+        customerEmail: String,
+        business: BusinessEntity? = null
+    ): File {
+        val document = PdfDocument()
+        val logoBitmap = MediaStorageHelper.loadBitmap(context, business?.logoUri, 180)
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+        val page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create())
+        val canvas = page.canvas
+
+        var y = drawBrandHeader(
+            canvas = canvas,
+            logoBitmap = logoBitmap,
+            business = business,
+            fallbackName = "IBKHABUDGET BILLING",
+            documentTitle = "SUBSCRIPTION RECEIPT",
+            badgeText = payment.verificationStatus,
+            subtitleRight = "Ref: ${payment.reference}"
+        )
+
+        val metaCardPaint = Paint().apply { color = "#F4F7F5".toColorInt() }
+        val metaBorderPaint = Paint().apply {
+            color = "#D6E2DB".toColorInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val labelPaint = Paint().apply {
+            color = "#54665C".toColorInt()
+            textSize = 9.5f
+            isAntiAlias = true
+        }
+        val valueBoldPaint = Paint().apply {
+            color = "#13221B".toColorInt()
+            textSize = 10.5f
+            isFakeBoldText = true
+            isAntiAlias = true
+        }
+
+        val metaRect = RectF(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + 72f)
+        canvas.drawRoundRect(metaRect, 8f, 8f, metaCardPaint)
+        canvas.drawRoundRect(metaRect, 8f, 8f, metaBorderPaint)
+
+        canvas.drawText("BILL TO", MARGIN_X + 12f, y + 18f, labelPaint)
+        canvas.drawText(ellipsize(customerName.ifBlank { "Account Owner" }, valueBoldPaint, 220f), MARGIN_X + 12f, y + 32f, valueBoldPaint)
+        canvas.drawText("ACCOUNT EMAIL", MARGIN_X + 12f, y + 48f, labelPaint)
+        canvas.drawText(ellipsize(customerEmail.ifBlank { payment.userId }, valueBoldPaint, 220f), MARGIN_X + 12f, y + 62f, valueBoldPaint)
+
+        canvas.drawText("DATE", MARGIN_X + 260f, y + 18f, labelPaint)
+        canvas.drawText(fmt.format(Date(payment.createdAt)), MARGIN_X + 260f, y + 32f, valueBoldPaint)
+        canvas.drawText("PROVIDER • REFERENCE", MARGIN_X + 260f, y + 48f, labelPaint)
+        canvas.drawText(ellipsize("${payment.provider} • ${payment.reference}", valueBoldPaint, 220f), MARGIN_X + 260f, y + 62f, valueBoldPaint)
+        y += 90f
+
+        val colWidths = listOf(CONTENT_WIDTH * 0.45f, CONTENT_WIDTH * 0.25f, CONTENT_WIDTH * 0.30f)
+        y = drawTableHeader(canvas, y, listOf("Subscription Plan", "Billing Cycle", "Amount (NGN)"), colWidths, setOf(2))
+
+        val textPaint = Paint().apply {
+            color = "#18231D".toColorInt()
+            textSize = 10.5f
+            isAntiAlias = true
+        }
+        val rightBoldPaint = Paint(valueBoldPaint).apply { textAlign = Paint.Align.RIGHT }
+        val dividerPaint = Paint().apply {
+            color = "#E3EBE6".toColorInt()
+            strokeWidth = 0.8f
+        }
+
+        val rowY = y + 18f
+        canvas.drawText("${payment.planCode} Subscription", MARGIN_X + 8f, rowY, textPaint)
+        canvas.drawText(payment.billingCycle, MARGIN_X + colWidths[0] + 6f, rowY, textPaint)
+        canvas.drawText(FinanceEngine.formatMoney(payment.amountMinor, "NGN"), PAGE_WIDTH - MARGIN_X - 8f, rowY, rightBoldPaint)
+        y += 28f
+        canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, dividerPaint)
+
+        y += 22f
+        val totalBoxPaint = Paint().apply { color = "#123C2D".toColorInt() }
+        val summaryLeft = MARGIN_X + CONTENT_WIDTH * 0.48f
+        val summaryRight = PAGE_WIDTH - MARGIN_X
+        canvas.drawRoundRect(RectF(summaryLeft - 8f, y - 6f, summaryRight, y + 26f), 6f, 6f, totalBoxPaint)
+        val totalWhitePaint = Paint().apply {
+            color = Color.WHITE
+            textSize = 12f
+            isFakeBoldText = true
+            isAntiAlias = true
+        }
+        val totalRightWhitePaint = Paint(totalWhitePaint).apply { textAlign = Paint.Align.RIGHT }
+        canvas.drawText("TOTAL PAID", summaryLeft + 4f, y + 14f, totalWhitePaint)
+        canvas.drawText(FinanceEngine.formatMoney(payment.amountMinor, "NGN"), summaryRight - 8f, y + 14f, totalRightWhitePaint)
+
+        y += 52f
+        val footerPaint = Paint().apply {
+            color = "#123C2D".toColorInt()
+            textSize = 10f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+        }
+        canvas.drawText("Official subscription receipt • Synced across Android & IBKHABUDGET Web", PAGE_WIDTH / 2f, y, footerPaint)
+
+        drawPageFooter(canvas, 1, business?.name ?: "IBKHABUDGET Billing")
+        document.finishPage(page)
+        logoBitmap?.recycle()
+
+        val safeRef = payment.reference.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { payment.id }
+        val file = File(exportsDir(context), "IBKHA_Subscription_Receipt_${safeRef}.pdf")
         FileOutputStream(file).use { out -> document.writeTo(out) }
         document.close()
         return file

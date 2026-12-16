@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { Building2, Plus, Save, ShieldAlert } from "lucide-react";
 import { BusinessAvatar, StatusPill } from "@/components/BrandMark";
 import { ImageUploadField } from "@/components/ImageUploadField";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import { formatQuotaValue, isUnlimitedQuota } from "@/lib/entitlements";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateTime } from "@/lib/finance";
 import { createBranchRecord, updateBusinessProfileAndSettings } from "@/lib/workspace-service";
@@ -20,8 +22,13 @@ export default function BusinessSettingsPage() {
     businessSettings,
     branches,
     auditLogs,
+    entitlements,
     notify
   } = useWorkspace();
+
+  const maxBranchesAllowed = entitlements.limits.maxBranches;
+  const branchQuotaReached =
+    !isUnlimitedQuota(maxBranchesAllowed) && branches.length >= maxBranchesAllowed;
 
   const [name, setName] = useState(activeBusiness?.name ?? "");
   const [category, setCategory] = useState(activeBusiness?.category ?? "General");
@@ -114,7 +121,10 @@ export default function BusinessSettingsPage() {
         businessId: activeBusiness.id,
         name: branchName,
         address: branchAddress,
-        phone: branchPhone
+        phone: branchPhone,
+        maxBranchesAllowed,
+        currentBranchCount: branches.length,
+        planCode: entitlements.effectivePlanCode
       });
       setBranchName("");
       setBranchPhone("");
@@ -322,9 +332,16 @@ export default function BusinessSettingsPage() {
 
         <div className="space-y-6">
           <div className="rounded-2xl border border-brand-border bg-white p-5 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-            <h2 className="flex items-center gap-2 font-display text-base font-bold">
-              <Building2 className="h-4 w-4 text-brand-emerald" /> Store Branches ({branches.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 font-display text-base font-bold">
+                <Building2 className="h-4 w-4 text-brand-emerald" /> Store Branches ({branches.length}
+                {isUnlimitedQuota(maxBranchesAllowed) ? "" : ` / ${maxBranchesAllowed}`})
+              </h2>
+              <StatusPill
+                label={`${entitlements.effectivePlanCode}: ${formatQuotaValue(maxBranchesAllowed)}`}
+                tone={branchQuotaReached ? "warning" : "neutral"}
+              />
+            </div>
             <div className="mt-3 space-y-2">
               {branches.map((br) => (
                 <div
@@ -341,40 +358,55 @@ export default function BusinessSettingsPage() {
                 </div>
               ))}
             </div>
-            <form onSubmit={handleCreateBranch} className="mt-4 space-y-2 border-t border-brand-border pt-4 dark:border-brand-darkBorder">
-              <p className="text-xs font-bold">Add Another Branch</p>
-              <input
-                type="text"
-                required
-                value={branchName}
-                onChange={(e) => setBranchName(e.target.value)}
-                placeholder="Branch name"
-                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="tel"
-                  value={branchPhone}
-                  onChange={(e) => setBranchPhone(e.target.value)}
-                  placeholder="Phone"
-                  className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                />
+            {branchQuotaReached ? (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <span>
+                  Branch limit ({maxBranchesAllowed}) reached on{" "}
+                  <strong>{entitlements.effectivePlanCode}</strong> plan.
+                </span>
+                <Link
+                  href="/app/billing"
+                  className="rounded-lg bg-amber-600 px-3 py-1.5 font-bold text-white"
+                >
+                  Upgrade Plan
+                </Link>
+              </div>
+            ) : (
+              <form onSubmit={handleCreateBranch} className="mt-4 space-y-2 border-t border-brand-border pt-4 dark:border-brand-darkBorder">
+                <p className="text-xs font-bold">Add Another Branch</p>
                 <input
                   type="text"
-                  value={branchAddress}
-                  onChange={(e) => setBranchAddress(e.target.value)}
-                  placeholder="Address"
+                  required
+                  value={branchName}
+                  onChange={(e) => setBranchName(e.target.value)}
+                  placeholder="Branch name"
                   className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
                 />
-              </div>
-              <button
-                type="submit"
-                disabled={addingBranch}
-                className="inline-flex items-center gap-1 rounded-xl bg-brand-deep px-4 py-2 text-xs font-bold text-white"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Branch
-              </button>
-            </form>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="tel"
+                    value={branchPhone}
+                    onChange={(e) => setBranchPhone(e.target.value)}
+                    placeholder="Phone"
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                  <input
+                    type="text"
+                    value={branchAddress}
+                    onChange={(e) => setBranchAddress(e.target.value)}
+                    placeholder="Address"
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={addingBranch}
+                  className="inline-flex items-center gap-1 rounded-xl bg-brand-deep px-4 py-2 text-xs font-bold text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Branch
+                </button>
+              </form>
+            )}
           </div>
 
           <div className="rounded-2xl border border-brand-border bg-white p-5 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">

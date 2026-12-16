@@ -231,8 +231,11 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         annualPriceMinor: 0,
         maxProducts: 20,
         maxBusinesses: 1,
+        maxBranches: 1,
+        maxStaff: 2,
+        monthlyExportLimit: 5,
         featuresSummary:
-          "Up to 20 products, 1 shop, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
+          "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
       },
       {
         code: "STARTER",
@@ -241,7 +244,11 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         annualPriceMinor: 2000000,
         maxProducts: 500,
         maxBusinesses: 1,
-        featuresSummary: "Up to 500 products, debt management, PDF/Excel reports, cloud sync"
+        maxBranches: 2,
+        maxStaff: 5,
+        monthlyExportLimit: 50,
+        featuresSummary:
+          "Up to 500 products, 2 branches, 5 staff, 50 monthly PDF/Excel reports, debt management, cloud sync"
       },
       {
         code: "PROFESSIONAL",
@@ -250,8 +257,11 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         annualPriceMinor: 5000000,
         maxProducts: -1,
         maxBusinesses: 3,
+        maxBranches: 5,
+        maxStaff: 20,
+        monthlyExportLimit: -1,
         featuresSummary:
-          "Unlimited products, barcode scanner, staff roles, supplier ledger, advanced analytics"
+          "Unlimited products & exports, 3 shops, 5 branches, 20 staff roles, barcode scanner, supplier ledger"
       },
       {
         code: "BUSINESS_PLUS",
@@ -260,8 +270,11 @@ export async function ensureCoreSeedData(db: Firestore): Promise<void> {
         annualPriceMinor: 10000000,
         maxProducts: -1,
         maxBusinesses: 10,
+        maxBranches: -1,
+        maxStaff: -1,
+        monthlyExportLimit: -1,
         featuresSummary:
-          "Multi-branch transfers, advanced permissions, business-wide reports, priority support"
+          "Up to 10 shops, unlimited branches & staff, unlimited exports, advanced permissions, priority support"
       }
     ];
     const batch = db.batch();

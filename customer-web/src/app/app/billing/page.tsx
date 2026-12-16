@@ -2,10 +2,12 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   Loader2,
   Lock,
@@ -16,6 +18,12 @@ import {
 } from "lucide-react";
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import {
+  formatQuotaValue,
+  isUnlimitedQuota,
+  resolvePlanQuotas
+} from "@/lib/entitlements";
+import { exportSubscriptionReceiptPdf } from "@/lib/exports";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateOnly, formatDateTime, formatMoney, generateInvoiceNumber } from "@/lib/finance";
 import { BillingCycle, SubscriptionPlan } from "@/lib/types";
@@ -48,12 +56,19 @@ export default function BillingPage() {
   const {
     db,
     firebaseUser,
+    userProfile,
+    businesses,
     activeBusiness,
+    branches,
+    products,
+    members,
     isBusinessOwner,
     hasPermission,
     subscriptionPlans,
     activeSubscription,
+    entitlements,
     subscriptionPayments,
+    monthlyExportCount,
     notify
   } = useWorkspace();
 
@@ -74,9 +89,44 @@ export default function BillingPage() {
   const handledCallbackRef = useRef<string | null>(null);
 
   const payvesselAccount = payvesselAccounts[0] ?? null;
-  const currentPlanCode = activeSubscription?.planCode ?? "FREE";
-  const currentStatus = activeSubscription?.status ?? "ACTIVE";
+  const currentPlanCode = entitlements.effectivePlanCode;
+  const currentStatus = entitlements.effectiveStatus;
   const canManageBilling = isBusinessOwner && hasPermission("BILLING");
+
+  const activeProductsCount = useMemo(
+    () => products.filter((p) => !p.archived).length,
+    [products]
+  );
+  const ownedBusinessesCount = useMemo(
+    () => businesses.filter((b) => b.ownerUserId === firebaseUser?.uid).length,
+    [businesses, firebaseUser?.uid]
+  );
+  const activeStaffCount = useMemo(
+    () => members.filter((m) => m.active).length,
+    [members]
+  );
+
+  const usageMeters = useMemo(
+    () => [
+      { label: "Products", used: activeProductsCount, limit: entitlements.limits.maxProducts },
+      { label: "Businesses", used: ownedBusinessesCount, limit: entitlements.limits.maxBusinesses },
+      { label: "Branches", used: branches.length, limit: entitlements.limits.maxBranches },
+      { label: "Active Staff", used: activeStaffCount, limit: entitlements.limits.maxStaff },
+      {
+        label: "Monthly Exports",
+        used: monthlyExportCount,
+        limit: entitlements.limits.monthlyExportLimit
+      }
+    ],
+    [
+      activeProductsCount,
+      ownedBusinessesCount,
+      branches.length,
+      activeStaffCount,
+      monthlyExportCount,
+      entitlements.limits
+    ]
+  );
 
   const activeReference = useMemo(() => {
     if (!pendingRef) return null;
@@ -274,9 +324,9 @@ export default function BillingPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold">Plans, Quotas & PayVessel Billing</h1>
+          <h1 className="font-display text-2xl font-bold">Plans, Quotas &amp; PayVessel Billing</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            Click Pay with PayVessel to complete payment via Checkout or 9PSB / PalmPay Bank Transfer and return automatically
+            Monitor live workspace usage, upgrade with PayVessel, or download official receipts
           </p>
         </div>
 
@@ -336,6 +386,30 @@ export default function BillingPage() {
         </div>
       )}
 
+      {(entitlements.isGracePeriod || entitlements.downgradedToFree) && (
+        <div
+          className={`flex flex-wrap items-start gap-3 rounded-2xl border p-4 text-xs ${
+            entitlements.downgradedToFree
+              ? "border-red-300 bg-red-50 text-red-950 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200"
+              : "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+          }`}
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">
+              {entitlements.downgradedToFree
+                ? `${entitlements.rawPlanCode} Plan Expired — Free Limits Applied`
+                : `Grace Period Active (${entitlements.graceDaysRemaining ?? 0} day(s) left)`}
+            </p>
+            <p className="mt-0.5">
+              {entitlements.downgradedToFree
+                ? "Your previous records remain safe, and adding new items above Free quotas is paused until you renew with PayVessel below."
+                : `Your ${entitlements.rawPlanCode} renewal date has passed. Renew below before your grace window ends to avoid dropping to Free limits.`}
+            </p>
+          </div>
+        </div>
+      )}
+
       {!canManageBilling && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" />
@@ -358,21 +432,70 @@ export default function BillingPage() {
             </p>
             <div className="mt-1 flex items-center gap-3">
               <h2 className="font-display text-2xl font-bold">{currentPlanCode} PLAN</h2>
-              <StatusPill label={currentStatus} tone="success" />
+              <StatusPill
+                label={currentStatus}
+                tone={
+                  entitlements.downgradedToFree
+                    ? "danger"
+                    : entitlements.isGracePeriod
+                      ? "warning"
+                      : "success"
+                }
+              />
             </div>
             {activeSubscription && (
               <p className="mt-1.5 text-xs text-emerald-100">
-                Billing: {activeSubscription.billingCycle} • Renews{" "}
-                {formatDateOnly(activeSubscription.renewsAt)}
+                {entitlements.downgradedToFree
+                  ? `Previous tier: ${entitlements.rawPlanCode} • Expired ${formatDateOnly(activeSubscription.renewsAt)}`
+                  : `Billing: ${activeSubscription.billingCycle} • Renews ${formatDateOnly(activeSubscription.renewsAt)}`}
               </p>
             )}
           </div>
           <div className="rounded-xl bg-white/10 px-4 py-3 text-xs backdrop-blur">
             <p className="font-semibold text-emerald-200">Powered by PayVessel</p>
             <p className="mt-0.5 text-white/90">
-              Instant PalmPay & 9PSB Bank Transfer & Checkout — shared across Android & Web.
+              Instant PalmPay &amp; 9PSB Bank Transfer &amp; Checkout — shared across Android &amp; Web.
             </p>
           </div>
+        </div>
+
+        {/* Live Usage Meters */}
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {usageMeters.map((m) => {
+            const unlimited = isUnlimitedQuota(m.limit);
+            const pct = unlimited
+              ? 100
+              : m.limit > 0
+                ? Math.min(100, Math.round((m.used / m.limit) * 100))
+                : 100;
+            const atOrOver = !unlimited && m.used >= m.limit;
+            const nearCap = !unlimited && !atOrOver && pct >= 80;
+            return (
+              <div
+                key={m.label}
+                className="rounded-xl border border-white/15 bg-black/20 p-3 backdrop-blur"
+              >
+                <div className="flex items-center justify-between text-[11px] text-emerald-100">
+                  <span>{m.label}</span>
+                  <span className="font-bold tabular-nums text-white">
+                    {m.used} / {formatQuotaValue(m.limit)}
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className={`h-full rounded-full ${
+                      atOrOver
+                        ? "bg-red-400"
+                        : nearCap
+                          ? "bg-amber-300"
+                          : "bg-emerald-400"
+                    }`}
+                    style={{ width: `${unlimited ? 28 : Math.max(pct, m.used > 0 ? 6 : 0)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -381,13 +504,24 @@ export default function BillingPage() {
         {subscriptionPlans.map((plan) => {
           const priceMinor =
             cycle === "ANNUAL" ? plan.annualPriceMinor : plan.monthlyPriceMinor;
-          const isCurrent = plan.code === currentPlanCode;
+          const quotas = resolvePlanQuotas(plan.code, subscriptionPlans).quotas;
+          const isEffectiveCurrent = plan.code === currentPlanCode;
+          const isRenewTarget =
+            plan.code === entitlements.rawPlanCode &&
+            (entitlements.isGracePeriod || entitlements.downgradedToFree) &&
+            plan.code !== "FREE";
+          const disableAction =
+            !canManageBilling ||
+            (isEffectiveCurrent && !isRenewTarget) ||
+            priceMinor === 0 ||
+            Boolean(processingPlanCode);
           const isBusy = processingPlanCode === plan.code;
+
           return (
             <div
               key={plan.code}
               className={`flex flex-col justify-between rounded-2xl border p-5 shadow-sm ${
-                isCurrent
+                isEffectiveCurrent
                   ? "border-brand-emerald bg-emerald-50/50 dark:border-emerald-700 dark:bg-emerald-950/20"
                   : "border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface"
               }`}
@@ -395,7 +529,12 @@ export default function BillingPage() {
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-display text-lg font-bold">{plan.name}</h3>
-                  {isCurrent && <StatusPill label="ACTIVE" tone="success" />}
+                  {isEffectiveCurrent && (
+                    <StatusPill
+                      label={entitlements.isGracePeriod ? "GRACE" : "ACTIVE"}
+                      tone={entitlements.isGracePeriod ? "warning" : "success"}
+                    />
+                  )}
                 </div>
                 <p className="mt-3 font-display text-2xl font-bold tabular-nums text-brand-deep dark:text-brand-emeraldLight">
                   {priceMinor === 0 ? "Free" : formatMoney(priceMinor, "NGN")}
@@ -410,26 +549,44 @@ export default function BillingPage() {
                 </p>
                 <ul className="mt-4 space-y-1.5 text-xs">
                   <li className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-brand-emerald" />
-                    {plan.maxProducts < 0 ? "Unlimited products" : `Up to ${plan.maxProducts} products`}
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                    {isUnlimitedQuota(quotas.maxProducts)
+                      ? "Unlimited products"
+                      : `Up to ${quotas.maxProducts} products`}
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-brand-emerald" />
-                    {plan.maxBusinesses >= 99
-                      ? "Unlimited shops"
-                      : `${plan.maxBusinesses} business(es)`}
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                    {isUnlimitedQuota(quotas.maxBusinesses) || quotas.maxBusinesses >= 99
+                      ? "Unlimited businesses"
+                      : `${quotas.maxBusinesses} business(es)`}
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                    {isUnlimitedQuota(quotas.maxBranches)
+                      ? "Unlimited branches"
+                      : `Up to ${quotas.maxBranches} branch(es)`}
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                    {isUnlimitedQuota(quotas.maxStaff)
+                      ? "Unlimited staff members"
+                      : `Up to ${quotas.maxStaff} staff members`}
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                    {isUnlimitedQuota(quotas.monthlyExportLimit)
+                      ? "Unlimited PDF & Excel exports"
+                      : `${quotas.monthlyExportLimit} monthly PDF/Excel exports`}
                   </li>
                 </ul>
               </div>
 
               <button
                 type="button"
-                disabled={
-                  !canManageBilling || isCurrent || priceMinor === 0 || Boolean(processingPlanCode)
-                }
+                disabled={disableAction}
                 onClick={() => void startPayVesselCheckout(plan)}
                 className={`mt-5 flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold transition ${
-                  isCurrent
+                  isEffectiveCurrent && !isRenewTarget
                     ? "bg-brand-surfaceTint text-brand-muted dark:bg-brand-darkSurfaceVariant"
                     : priceMinor === 0 || !canManageBilling
                       ? "border border-brand-border text-brand-muted opacity-60 dark:border-brand-darkBorder"
@@ -440,7 +597,11 @@ export default function BillingPage() {
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> Redirecting to PayVessel...
                   </>
-                ) : isCurrent ? (
+                ) : isRenewTarget ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5" /> Renew with PayVessel
+                  </>
+                ) : isEffectiveCurrent ? (
                   "Current Plan"
                 ) : priceMinor === 0 ? (
                   "Included by Default"
@@ -468,7 +629,7 @@ export default function BillingPage() {
             <thead className="border-b border-brand-border bg-brand-bg uppercase text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkBg">
               <tr>
                 <th className="px-4 py-3">Reference</th>
-                <th className="px-4 py-3">Plan & Cycle</th>
+                <th className="px-4 py-3">Plan &amp; Cycle</th>
                 <th className="px-4 py-3">Channel / Virtual Account</th>
                 <th className="px-4 py-3">Verification</th>
                 <th className="px-4 py-3 text-right">Amount</th>
@@ -509,7 +670,27 @@ export default function BillingPage() {
                     {formatMoney(p.amountMinor, "NGN")}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {p.verificationStatus === "PENDING_WEBHOOK" ? (
+                    {p.verificationStatus === "VERIFIED" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportSubscriptionReceiptPdf({
+                            payment: p,
+                            customerName:
+                              userProfile?.fullName ||
+                              firebaseUser?.displayName ||
+                              activeBusiness?.ownerName ||
+                              "Customer",
+                            customerEmail:
+                              userProfile?.email || firebaseUser?.email || "",
+                            businessName: activeBusiness?.name
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep hover:bg-brand-emeraldContainer dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
+                      >
+                        <Download className="h-3 w-3" /> Receipt
+                      </button>
+                    ) : p.verificationStatus === "PENDING_WEBHOOK" ? (
                       <button
                         type="button"
                         disabled={verifying}

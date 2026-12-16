@@ -5,6 +5,7 @@ import Link from "next/link";
 import { BarChart3, FileSpreadsheet, FileText, TrendingUp } from "lucide-react";
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import { isUnlimitedQuota } from "@/lib/entitlements";
 import { exportExcelXlsx, exportTablePdf } from "@/lib/exports";
 import { computeSummary, formatDateTime, formatMoney } from "@/lib/finance";
 
@@ -22,7 +23,7 @@ export default function ReportsPage() {
     expenses,
     cashTransactions,
     returns,
-    activeSubscription,
+    entitlements,
     monthlyExportCount,
     monthlyExportLimit,
     consumeExportQuota,
@@ -32,7 +33,8 @@ export default function ReportsPage() {
 
   const [period, setPeriod] = useState<PeriodFilter>("30D");
   const currency = activeBusiness?.currencyCode ?? "NGN";
-  const planCode = activeSubscription?.planCode ?? "FREE";
+  const planCode = entitlements.effectivePlanCode;
+  const exportLimited = !isUnlimitedQuota(entitlements.limits.monthlyExportLimit);
 
   const cutoffMillis = useMemo(() => {
     const now = new Date();
@@ -179,7 +181,7 @@ export default function ReportsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-border bg-white p-4 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
         <div className="text-xs">
           <span className="font-bold">Monthly Export Quota ({planCode}):</span>{" "}
-          {planCode === "FREE" ? (
+          {exportLimited ? (
             <span>
               <strong>{monthlyExportCount}</strong> / {monthlyExportLimit} used this month
             </span>
@@ -187,7 +189,7 @@ export default function ReportsPage() {
             <span className="font-semibold text-brand-emerald">Unlimited PDF & Excel Exports</span>
           )}
         </div>
-        {planCode === "FREE" && (
+        {exportLimited && (
           <Link
             href="/app/billing"
             className="rounded-lg bg-brand-emerald px-3 py-1.5 text-xs font-bold text-white"

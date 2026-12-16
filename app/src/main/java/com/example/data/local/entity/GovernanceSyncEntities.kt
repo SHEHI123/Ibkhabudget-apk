@@ -13,6 +13,9 @@ data class SubscriptionPlanEntity(
     val annualPriceMinor: Long,
     val maxProducts: Int, // -1 for unlimited
     val maxBusinesses: Int,
+    val maxBranches: Int = 1, // -1 for unlimited
+    val maxStaff: Int = 2, // -1 for unlimited
+    val monthlyExportLimit: Int = 5, // -1 for unlimited
     val featuresSummary: String
 )
 
