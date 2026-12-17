@@ -56,17 +56,17 @@ service cloud.firestore {
         );
     }
 
-    function isBusinessOwnerAfter(businessId) {
+    function isBusinessOwner(businessId) {
       return isValidId(businessId) &&
-        existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
-        getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == request.auth.uid;
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == request.auth.uid;
     }
 
-    function isBusinessTenantAfter(businessId, ownerUserIdField) {
+    function isBusinessTenant(businessId, ownerUserIdField) {
       return isValidId(businessId) &&
         isValidId(ownerUserIdField) &&
-        existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
-        getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == ownerUserIdField;
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == ownerUserIdField;
     }
 
     function hasStaffGrant(businessId) {
@@ -86,10 +86,10 @@ service cloud.firestore {
     function canCreateBusinessDoc(businessId, ownerUserIdField, allowedRoles) {
       return (
         incoming().ownerUserId == request.auth.uid &&
-        isBusinessOwnerAfter(businessId)
+        isBusinessOwner(businessId)
       ) || (
         isStaffWithRole(businessId, allowedRoles) &&
-        isBusinessTenantAfter(businessId, ownerUserIdField)
+        isBusinessTenant(businessId, ownerUserIdField)
       );
     }
 
