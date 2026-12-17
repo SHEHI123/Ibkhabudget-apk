@@ -124,7 +124,7 @@ export default function HomePage() {
 
   return (
     <div
-      className="min-h-screen text-brand-text dark:!bg-brand-darkBg dark:text-brand-darkText"
+      className="min-h-screen text-brand-text dark:!bg-brand-darkBg dark:text-brand-darkText overflow-x-hidden"
       style={{ backgroundColor: site.pageBackgroundColor }}
     >
       {/* Top Navbar */}
@@ -134,7 +134,7 @@ export default function HomePage() {
             <BrandLogoMark size={42} />
             <div className="min-w-0">
               <p
-                className="truncate font-display text-base font-extrabold tracking-tight dark:!text-white"
+                className="font-display text-xs sm:text-base font-extrabold tracking-tight dark:!text-white whitespace-nowrap"
                 style={{ color: site.primaryColor }}
               >
                 IBKHABUDGET
@@ -283,15 +283,15 @@ export default function HomePage() {
                 <span className="mt-1 block text-emerald-200">{site.heroTitleHighlight}</span>
               </h1>
 
-              <p className="mt-5 max-w-2xl text-base leading-relaxed text-white/90 sm:text-lg">
+              <p className="mt-5 max-w-2xl text-sm sm:text-base lg:text-lg leading-relaxed text-white/90 break-words w-full">
                 {site.heroSubtitle}
               </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-8 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
                 {!authLoading && firebaseUser ? (
                   <Link
                     href={workspaceHref}
-                    className="inline-flex items-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90 w-full sm:w-auto text-center"
                     style={{ backgroundColor: site.accentColor }}
                   >
                     Continue to Dashboard <ArrowRight className="h-4 w-4" />
@@ -300,14 +300,14 @@ export default function HomePage() {
                   <>
                     <Link
                       href="/register"
-                      className="inline-flex items-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90 w-full sm:w-auto text-center"
                       style={{ backgroundColor: site.accentColor }}
                     >
                       {site.primaryCtaLabel} <ArrowRight className="h-4 w-4" />
                     </Link>
                     <Link
                       href="/login"
-                      className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20 w-full sm:w-auto text-center"
                     >
                       {site.secondaryCtaLabel}
                     </Link>
@@ -319,7 +319,7 @@ export default function HomePage() {
                     href={site.appDownloadUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2.5 rounded-xl bg-white px-5 py-3.5 text-sm font-bold text-[#10241B] shadow-lg transition hover:bg-emerald-50"
+                    className="inline-flex items-center justify-center gap-2.5 rounded-xl bg-white px-5 py-3.5 text-sm font-bold text-[#10241B] shadow-lg transition hover:bg-emerald-50 w-full sm:w-auto text-center"
                   >
                     <Download className="h-4 w-4" style={{ color: site.accentColor }} />
                     <span>{site.appDownloadLabel}</span>
