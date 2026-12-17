@@ -23,12 +23,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 
@@ -55,6 +57,29 @@ class FirestoreSyncService(
 
     private fun unwrapFirestoreException(e: Throwable): FirebaseFirestoreException? =
         generateSequence(e) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+
+    private fun fitJsonArrayString(
+        rawJson: String,
+        maxLen: Int,
+        trimFromEnd: Boolean = true
+    ): String {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return "[]"
+        val parsed = runCatching { jsonParser.parseToJsonElement(trimmed).jsonArray }.getOrNull()
+            ?: return "[]"
+        if (trimmed.length <= maxLen) return trimmed
+        val items = parsed.toMutableList()
+        var encoded = JsonArray(items).toString()
+        while (encoded.length > maxLen && items.isNotEmpty()) {
+            if (trimFromEnd) {
+                items.removeAt(items.lastIndex)
+            } else {
+                items.removeAt(0)
+            }
+            encoded = JsonArray(items).toString()
+        }
+        return if (encoded.length <= maxLen) encoded else "[]"
+    }
 
     private fun sanitizeSyncedImageUri(raw: String?, allowEmpty: Boolean = true): String? {
         val trimmed = raw?.trim().orEmpty()
@@ -353,10 +378,10 @@ class FirestoreSyncService(
                     val updateGrant = mutableMapOf<String, Any>(
                         "memberId" to doc.id,
                         "roleCode" to roleCode,
+                        "branchId" to (branchId ?: FieldValue.delete()),
                         "active" to true,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    if (branchId != null) updateGrant["branchId"] = branchId
                     grantRef.update(updateGrant).await()
                 }
                 if (doc.getString("userId") != uid) {
@@ -410,10 +435,10 @@ class FirestoreSyncService(
                 val update = mutableMapOf<String, Any>(
                     "memberId" to memberId,
                     "roleCode" to roleCode,
+                    "branchId" to if (!branchId.isNullOrBlank()) branchId else FieldValue.delete(),
                     "active" to active,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (!branchId.isNullOrBlank()) update["branchId"] = branchId
                 grantRef.update(update).await()
             }
         }
@@ -1070,7 +1095,7 @@ class FirestoreSyncService(
                 "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
                 "receiptImageUri" to sanitizeSyncedImageUri(json.strOrNull("receiptImageUri"), allowEmpty = true),
                 "recordedBy" to json.strNonBlank("recordedBy", "Staff").take(120),
-                "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
+                "editHistoryJson" to fitJsonArrayString(json.str("editHistoryJson", "[]"), 4000, trimFromEnd = false),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1130,11 +1155,11 @@ class FirestoreSyncService(
                 "amountMinor" to json.longVal("amountMinor", 0L).coerceAtLeast(0L),
                 "provider" to json.strNonBlank("provider", "PAYVESSEL"),
                 "reference" to json.strNonBlank("reference", "SUB").take(120),
-                "trackingReference" to json.strOrNull("trackingReference")?.take(128),
+                "trackingReference" to json.strOrNull("trackingReference")?.take(120),
                 "virtualAccountNumber" to json.strOrNull("virtualAccountNumber")?.take(40),
                 "virtualBankName" to json.strOrNull("virtualBankName")?.take(120),
                 "virtualAccountName" to json.strOrNull("virtualAccountName")?.take(160),
-                "accountExpiresAt" to json.strOrNull("accountExpiresAt")?.take(80),
+                "accountExpiresAt" to json.strOrNull("accountExpiresAt")?.take(60),
                 "verificationStatus" to "PENDING_WEBHOOK",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1161,7 +1186,7 @@ class FirestoreSyncService(
                 "operatorName" to json.strNonBlank("operatorName", "Staff").take(120),
                 "status" to json.strNonBlank("status", "OPEN").take(30),
                 "openingFloatMinor" to json.longVal("openingFloatMinor", 0L).coerceAtLeast(0L),
-                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L).coerceAtLeast(0L),
+                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L),
                 "countedCashMinor" to json.longVal("countedCashMinor", 0L).coerceAtLeast(0L),
                 "varianceMinor" to json.longVal("varianceMinor", 0L),
                 "transferTotalMinor" to json.longVal("transferTotalMinor", 0L).coerceAtLeast(0L),
@@ -1182,7 +1207,7 @@ class FirestoreSyncService(
                 "customerId" to json.strOrNull("customerId")?.take(128),
                 "customerName" to json.strNonBlank("customerName", "Walk-in Customer").take(120),
                 "customerPhone" to json.str("customerPhone").take(40),
-                "itemsSummaryJson" to json.str("itemsSummaryJson", "[]").take(16000),
+                "itemsSummaryJson" to fitJsonArrayString(json.str("itemsSummaryJson", "[]"), 15000, trimFromEnd = true),
                 "subtotalMinor" to json.longVal("subtotalMinor", 0L).coerceAtLeast(0L),
                 "discountMinor" to json.longVal("discountMinor", 0L).coerceAtLeast(0L),
                 "taxMinor" to json.longVal("taxMinor", 0L).coerceAtLeast(0L),
@@ -1239,12 +1264,12 @@ class FirestoreSyncService(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "business_members" -> mapOf(
-                "userId" to json.strOrNull("userId")?.take(128),
+                "userId" to (json.strOrNull("userId")?.take(128) ?: FieldValue.delete()),
                 "staffName" to json.strNonBlank("staffName", "Staff").take(120),
                 "staffEmail" to json.str("staffEmail").trim().lowercase().take(200),
                 "staffPhone" to json.str("staffPhone").take(40),
                 "roleCode" to json.strNonBlank("roleCode", "CASHIER").take(40),
-                "branchId" to json.strOrNull("branchId")?.take(128),
+                "branchId" to (json.strOrNull("branchId")?.take(128) ?: FieldValue.delete()),
                 "operatorPinHash" to if ("operatorPinHash" in json) json.str("operatorPinHash").take(128) else null,
                 "active" to json.boolVal("active", true),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1328,7 +1353,7 @@ class FirestoreSyncService(
                 "paymentMethod" to json.strNonBlank("paymentMethod", "CASH").take(40),
                 "transactionDate" to json.longVal("transactionDate", System.currentTimeMillis()).coerceAtLeast(0L),
                 "receiptImageUri" to sanitizeSyncedImageUri(json.strOrNull("receiptImageUri"), allowEmpty = true),
-                "editHistoryJson" to json.str("editHistoryJson", "[]").take(4000),
+                "editHistoryJson" to fitJsonArrayString(json.str("editHistoryJson", "[]"), 4000, trimFromEnd = false),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "notifications" -> mapOf(
@@ -1337,7 +1362,7 @@ class FirestoreSyncService(
             )
             "cash_shifts" -> mapOf(
                 "status" to json.strNonBlank("status", "CLOSED").take(30),
-                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L).coerceAtLeast(0L),
+                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L),
                 "countedCashMinor" to json.longVal("countedCashMinor", 0L).coerceAtLeast(0L),
                 "varianceMinor" to json.longVal("varianceMinor", 0L),
                 "transferTotalMinor" to json.longVal("transferTotalMinor", 0L).coerceAtLeast(0L),

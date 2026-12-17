@@ -27,7 +27,6 @@ import { exportSubscriptionReceiptPdf } from "@/lib/exports";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import { formatDateOnly, formatDateTime, formatMoney, generateInvoiceNumber } from "@/lib/finance";
 import { BillingCycle, SubscriptionPlan } from "@/lib/types";
-import { initiateSubscriptionPaymentRecord } from "@/lib/workspace-service";
 
 interface PayVesselBankAccount {
   bankCode: string;
@@ -232,8 +231,6 @@ export default function BillingPage() {
   async function startPayVesselCheckout(plan: SubscriptionPlan) {
     if (!db || !firebaseUser || !canManageBilling) return;
 
-    const amountMinor =
-      cycle === "ANNUAL" ? plan.annualPriceMinor : plan.monthlyPriceMinor;
     const reference = generateInvoiceNumber("SUB");
 
     setProcessingPlanCode(plan.code);
@@ -273,21 +270,6 @@ export default function BillingPage() {
           payload.error || `PayVessel checkout initialization failed (HTTP ${resp.status})`
         );
       }
-
-      // Mirror pending payment locally if Firestore rules allow
-      await initiateSubscriptionPaymentRecord(db, {
-        userId: firebaseUser.uid,
-        planCode: plan.code,
-        billingCycle: cycle,
-        amountMinor,
-        provider: "PAYVESSEL",
-        reference: payload.reference || reference,
-        trackingReference: payload.trackingReference ?? reference,
-        virtualAccountNumber: primaryBank?.accountNumber ?? "",
-        virtualBankName: primaryBank?.bankName ?? "",
-        virtualAccountName: primaryBank?.accountName ?? "",
-        accountExpiresAt: primaryBank?.expireDate
-      }).catch(() => {});
 
       if (payload.checkoutUrl) {
         notify("Redirecting to PayVessel Checkout...", "info");

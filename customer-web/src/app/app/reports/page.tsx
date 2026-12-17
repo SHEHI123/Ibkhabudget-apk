@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -121,7 +121,10 @@ export default function ReportsPage() {
 
   const filterSingleBranch =
     branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
-  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+  const inScopeBranch = useCallback(
+    (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId,
+    [filterSingleBranch, activeBranchId]
+  );
   const branchScopeLabel =
     branchFilterMode === "ALL" || branches.length <= 1
       ? "All Branches"
@@ -165,7 +168,7 @@ export default function ReportsPage() {
       sales.filter(
         (s) => inScopeBranch(s.branchId) && s.createdAt >= startMs && s.createdAt <= endMs
       ),
-    [sales, startMs, endMs, filterSingleBranch, activeBranchId]
+    [sales, startMs, endMs, inScopeBranch]
   );
   const scopedExpenses = useMemo(
     () =>
@@ -173,22 +176,22 @@ export default function ReportsPage() {
         const ts = e.transactionDate || e.createdAt;
         return inScopeBranch(e.branchId) && ts >= startMs && ts <= endMs;
       }),
-    [expenses, startMs, endMs, filterSingleBranch, activeBranchId]
+    [expenses, startMs, endMs, inScopeBranch]
   );
   const scopedCash = useMemo(
     () =>
       cashTransactions.filter(
         (c) => inScopeBranch(c.branchId) && c.createdAt >= startMs && c.createdAt <= endMs
       ),
-    [cashTransactions, startMs, endMs, filterSingleBranch, activeBranchId]
+    [cashTransactions, startMs, endMs, inScopeBranch]
   );
   const scopedProducts = useMemo(
     () => products.filter((p) => inScopeBranch(p.branchId)),
-    [products, filterSingleBranch, activeBranchId]
+    [products, inScopeBranch]
   );
   const scopedPurchases = useMemo(
     () => purchases.filter((p) => inScopeBranch(p.branchId)),
-    [purchases, filterSingleBranch, activeBranchId]
+    [purchases, inScopeBranch]
   );
 
   const summary = useMemo(
@@ -230,7 +233,7 @@ export default function ReportsPage() {
   );
   const deadAndExpiring = useMemo(
     () => computeDeadAndExpiringStock(scopedProducts, sales.filter((s) => inScopeBranch(s.branchId)), saleItems),
-    [scopedProducts, sales, saleItems, filterSingleBranch, activeBranchId]
+    [scopedProducts, sales, saleItems, inScopeBranch]
   );
   const staffPerf = useMemo(() => computeStaffPerformance(scopedSales), [scopedSales]);
 

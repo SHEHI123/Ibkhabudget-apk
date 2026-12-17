@@ -3,6 +3,7 @@ import {
   Firestore,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -49,6 +50,16 @@ function cleanOptUri(uri?: string | null): string | undefined {
     throw new Error("Image must be an uploaded photo or valid http(s) URL.");
   }
   return trimmed;
+}
+
+function fitJsonArrayString(items: unknown[], maxLen: number): string {
+  const copy = [...items];
+  let serialized = JSON.stringify(copy);
+  while (serialized.length > maxLen && copy.length > 0) {
+    copy.pop();
+    serialized = JSON.stringify(copy);
+  }
+  return serialized.length <= maxLen ? serialized : "[]";
 }
 
 export async function upsertUserAndEnsureFreeSubscription(
@@ -146,18 +157,13 @@ export async function claimStaffInvitesForUser(
     const existingGrant = await getDoc(grantRef);
 
     const roleCode = String(d.roleCode ?? "CASHIER");
-    const staffName = String(
-      d.staffName || firebaseUser.displayName || emailLower.split("@")[0] || "Staff"
-    ).slice(0, 120);
-    const branchId = typeof d.branchId === "string" ? d.branchId : "";
+    const branchId = typeof d.branchId === "string" ? d.branchId.trim().slice(0, 128) : "";
 
     if (!existingGrant.exists()) {
       await setDoc(grantRef, {
         businessId,
         ownerUserId,
         staffUid: firebaseUser.uid,
-        staffEmail: emailLower,
-        staffName,
         memberId: inviteDoc.id,
         roleCode,
         ...(branchId ? { branchId } : {}),
@@ -168,10 +174,17 @@ export async function claimStaffInvitesForUser(
       claimedCount += 1;
     } else {
       const g = existingGrant.data();
-      if (g.roleCode !== roleCode || g.active !== true || g.branchId !== branchId) {
+      const existingBranch = typeof g.branchId === "string" ? g.branchId : "";
+      if (
+        g.memberId !== inviteDoc.id ||
+        g.roleCode !== roleCode ||
+        g.active !== true ||
+        existingBranch !== branchId
+      ) {
         await updateDoc(grantRef, {
+          memberId: inviteDoc.id,
           roleCode,
-          ...(branchId ? { branchId } : {}),
+          branchId: branchId || deleteField(),
           active: true,
           updatedAt: serverTimestamp()
         });
@@ -999,6 +1012,7 @@ export async function addStaffMemberRecord(
       `Staff limit (${maxStaff} active members) reached on ${params.planCode} plan. Upgrade to add more staff.`
     );
   }
+  const cleanBranchId = params.branchId.trim().slice(0, 128);
   await setDoc(doc(db, "business_members", newUuid()), {
     ownerUserId: params.ownerUserId,
     businessId: params.businessId,
@@ -1006,7 +1020,7 @@ export async function addStaffMemberRecord(
     staffEmail: params.staffEmail.trim().toLowerCase().slice(0, 200),
     staffPhone: params.staffPhone.trim().slice(0, 40),
     roleCode: params.roleCode,
-    branchId: params.branchId,
+    ...(cleanBranchId ? { branchId: cleanBranchId } : {}),
     ...(params.operatorPinHash ? { operatorPinHash: params.operatorPinHash.slice(0, 128) } : {}),
     active: true,
     createdAt: serverTimestamp(),
@@ -1020,7 +1034,7 @@ function planLimit(planCode: string): number {
 
 export async function updateStaffMemberRecord(
   db: Firestore,
-  member: { id: string; businessId: string; userId?: string | null },
+  member: { id: string; businessId: string; userId?: string | null; staffEmail?: string },
   updates: {
     staffName: string;
     staffEmail: string;
@@ -1031,16 +1045,22 @@ export async function updateStaffMemberRecord(
     clearPin?: boolean;
   }
 ): Promise<void> {
+  const cleanBranchId = updates.branchId.trim().slice(0, 128);
+  const nextEmail = updates.staffEmail.trim().toLowerCase().slice(0, 200);
+  const prevEmail = (member.staffEmail ?? "").trim().toLowerCase();
+  const emailChanged = Boolean(member.userId) && nextEmail !== prevEmail;
+
   const payload: Record<string, unknown> = {
     staffName: updates.staffName.trim().slice(0, 120),
-    staffEmail: updates.staffEmail.trim().toLowerCase().slice(0, 200),
+    staffEmail: nextEmail,
     staffPhone: updates.staffPhone.trim().slice(0, 40),
     roleCode: updates.roleCode,
-    branchId: updates.branchId,
+    branchId: cleanBranchId || deleteField(),
+    ...(emailChanged ? { userId: deleteField() } : {}),
     updatedAt: serverTimestamp()
   };
   if (updates.clearPin) {
-    payload.operatorPinHash = "";
+    payload.operatorPinHash = deleteField();
   } else if (updates.operatorPinHash) {
     payload.operatorPinHash = updates.operatorPinHash.slice(0, 128);
   }
@@ -1048,12 +1068,16 @@ export async function updateStaffMemberRecord(
 
   if (member.userId) {
     const grantRef = doc(db, "staff_access", `${member.businessId}_${member.userId}`);
-    await updateDoc(grantRef, {
-      staffName: updates.staffName.trim().slice(0, 120),
-      roleCode: updates.roleCode,
-      branchId: updates.branchId,
-      updatedAt: serverTimestamp()
-    }).catch(() => {});
+    if (emailChanged) {
+      await deleteDoc(grantRef).catch(() => {});
+    } else {
+      await updateDoc(grantRef, {
+        memberId: member.id,
+        roleCode: updates.roleCode,
+        branchId: cleanBranchId || deleteField(),
+        updatedAt: serverTimestamp()
+      }).catch(() => {});
+    }
   }
 }
 
@@ -1138,7 +1162,8 @@ export async function initiateSubscriptionPaymentRecord(
     accountExpiresAt?: string;
   }
 ): Promise<void> {
-  await setDoc(doc(db, "subscription_payments", newUuid()), {
+  const docId = `pay_${params.reference.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100)}`;
+  await setDoc(doc(db, "subscription_payments", docId), {
     userId: params.userId,
     subscriptionId: params.userId,
     planCode: params.planCode,
@@ -1146,10 +1171,10 @@ export async function initiateSubscriptionPaymentRecord(
     amountMinor: Math.max(0, Math.round(params.amountMinor)),
     provider: params.provider,
     reference: params.reference.slice(0, 120),
-    ...(params.trackingReference ? { trackingReference: params.trackingReference.slice(0, 140) } : {}),
+    ...(params.trackingReference ? { trackingReference: params.trackingReference.slice(0, 120) } : {}),
     ...(params.virtualAccountNumber ? { virtualAccountNumber: params.virtualAccountNumber.slice(0, 40) } : {}),
     ...(params.virtualBankName ? { virtualBankName: params.virtualBankName.slice(0, 120) } : {}),
-    ...(params.virtualAccountName ? { virtualAccountName: params.virtualAccountName.slice(0, 140) } : {}),
+    ...(params.virtualAccountName ? { virtualAccountName: params.virtualAccountName.slice(0, 160) } : {}),
     ...(params.accountExpiresAt ? { accountExpiresAt: params.accountExpiresAt.slice(0, 60) } : {}),
     verificationStatus: "PENDING_WEBHOOK",
     createdAt: serverTimestamp(),
@@ -1499,7 +1524,7 @@ export async function createQuoteRecord(
   const validUntil = now + Math.max(1, params.validDays) * 86_400_000;
   const finalCustomer = (params.customerName.trim() || "Walk-in Customer").slice(0, 120);
   const finalPhone = (params.customerPhone ?? "").trim().slice(0, 40);
-  const itemsSummaryJson = JSON.stringify(params.items).slice(0, 14500);
+  const itemsSummaryJson = fitJsonArrayString(params.items, 14500);
   const createdBy = (params.createdBy.trim() || "Staff").slice(0, 120);
 
   await setDoc(doc(db, "quotes", id), {

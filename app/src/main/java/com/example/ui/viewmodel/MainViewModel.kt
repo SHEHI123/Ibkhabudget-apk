@@ -207,143 +207,8 @@ class MainViewModel(
     private val _pendingPayVesselReturn = MutableStateFlow<PayVesselReturnPayload?>(null)
     val pendingPayVesselReturn: StateFlow<PayVesselReturnPayload?> = _pendingPayVesselReturn
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                app.container.firestore.collection("public_site_config").document("homepage").get().let { task ->
-                    com.google.android.gms.tasks.Tasks.await(task)
-                }
-            }.onSuccess { snap ->
-                val url = snap.getString("publicPaymentBaseUrl")?.trim()?.trimEnd('/')
-                if (!url.isNullOrBlank()) {
-                    _publicPaymentBaseUrl.value = url
-                }
-            }
-        }
-        viewModelScope.launch {
-            authRepo.seedReferenceDataIfNeeded()
-            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-            val activeBizIdLocal = authRepo.ensureActiveBusinessSelected(userId)
-            val hasLocalBiz = authRepo.hasBusinessesForUser(userId)
-            val currentPrefs = prefsStore.preferencesFlow.first()
-            val pinRequired = currentPrefs.pinLockEnabled &&
-                authRepo.hasPinConfigured(userId) &&
-                !_pinUnlocked.value
-
-            if (hasLocalBiz) {
-                if (activeBizIdLocal != null) {
-                    withTimeoutOrNull(600L) {
-                        preferences.first { it.activeBusinessId == activeBizIdLocal }
-                    }
-                }
-                _launchState.value = LaunchState.Ready(
-                    pinLockRequired = pinRequired,
-                    hasBusiness = true
-                )
-                launch(Dispatchers.IO) {
-                    if (firebaseUser != null && firebaseUser.uid == userId) {
-                        var cloudWarning: String? = null
-                        runCatching {
-                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
-                                if (cloudWarning == null) cloudWarning = msg
-                            }
-                        }.onFailure { err ->
-                            cloudWarning = err.message ?: "Firebase sync failed"
-                        }
-                        runCatching {
-                            PushNotificationManager.registerCurrentDevice(
-                                app.container.firestore,
-                                userId,
-                                authRepo.observeSubscription(userId).first()?.planCode
-                            )
-                        }
-                        when (val syncOutcome = SyncWorker.runSyncPass(app)) {
-                            is com.example.data.remote.SyncOutcome.Failure -> {
-                                if (cloudWarning == null) cloudWarning = syncOutcome.reason
-                            }
-                            else -> Unit
-                        }
-                        if (!cloudWarning.isNullOrBlank()) {
-                            _uiMessage.value = "Firebase sync notice: $cloudWarning"
-                        }
-                    }
-                }
-            } else {
-                var hasBizAfterSync = false
-                if (firebaseUser != null && firebaseUser.uid == userId) {
-                    var cloudWarning: String? = null
-                    withTimeoutOrNull(4_500L) {
-                        runCatching {
-                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
-                                if (cloudWarning == null) cloudWarning = msg
-                            }
-                        }.onFailure { err ->
-                            cloudWarning = err.message ?: "Firebase sync failed"
-                        }
-                        runCatching {
-                            PushNotificationManager.registerCurrentDevice(
-                                app.container.firestore,
-                                userId,
-                                authRepo.observeSubscription(userId).first()?.planCode
-                            )
-                        }
-                        SyncWorker.runSyncPass(app)
-                    } ?: run {
-                        SyncWorker.enqueueImmediateSync(app)
-                    }
-                    val activeAfter = authRepo.ensureActiveBusinessSelected(userId)
-                    hasBizAfterSync = authRepo.hasBusinessesForUser(userId)
-                    if (hasBizAfterSync && activeAfter != null) {
-                        withTimeoutOrNull(800L) {
-                            preferences.first { it.activeBusinessId == activeAfter }
-                            userBusinesses.first { it.isNotEmpty() }
-                        }
-                    }
-                    if (!cloudWarning.isNullOrBlank()) {
-                        _uiMessage.value = "Firebase sync notice: $cloudWarning"
-                    }
-                }
-                _launchState.value = LaunchState.Ready(
-                    pinLockRequired = pinRequired,
-                    hasBusiness = hasBizAfterSync
-                )
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            authRepo.observeSubscription(userId)
-                .map { it?.planCode }
-                .distinctUntilChanged()
-                .catch { err ->
-                    if (err is CancellationException) throw err
-                }
-                .collect { planCode ->
-                    runCatching {
-                        PushNotificationManager.registerCurrentDevice(
-                            firestore = app.container.firestore,
-                            userId = userId,
-                            planCode = planCode
-                        )
-                    }
-                }
-        }
-        viewModelScope.launch {
-            authRepo.observeCloudAccountState(
-                userId = userId,
-                activeBusinessIdProvider = { preferences.value.activeBusinessId }
-            ).catch { err ->
-                if (err is CancellationException) throw err
-                FirebaseErrorHandler.handleFirestoreError(err, OperationType.LIST, "users/$userId")
-            }.collect { state ->
-                authRepo.setAccountSuspended(state.suspended)
-            }
-        }
-        viewModelScope.launch {
-            preferences.map { it.activeBusinessId }.distinctUntilChanged().collect {
-                _activeOperator.value = null
-                _rawBranchFilterAll.value = false
-            }
-        }
-    }
+    private val _rawBranchFilterAll = MutableStateFlow(false)
+    private val activeBranchIdFlow: Flow<String?> = preferences.map { it.activeBranchId }.distinctUntilChanged()
 
     val currentUser: StateFlow<UserEntity?> = authRepo.observeUser(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -368,9 +233,6 @@ class MainViewModel(
             if (bid == null) flowOf(null) else authRepo.observeSettings(bid)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    private val _rawBranchFilterAll = MutableStateFlow(false)
-    private val activeBranchIdFlow: Flow<String?> = preferences.map { it.activeBranchId }.distinctUntilChanged()
 
     val branches: StateFlow<List<BranchEntity>> = forActiveBusiness { authRepo.observeBranches(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -685,6 +547,144 @@ class MainViewModel(
             chartPoints = chart
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.container.firestore.collection("public_site_config").document("homepage").get().let { task ->
+                    com.google.android.gms.tasks.Tasks.await(task)
+                }
+            }.onSuccess { snap ->
+                val url = snap.getString("publicPaymentBaseUrl")?.trim()?.trimEnd('/')
+                if (!url.isNullOrBlank()) {
+                    _publicPaymentBaseUrl.value = url
+                }
+            }
+        }
+        viewModelScope.launch {
+            authRepo.seedReferenceDataIfNeeded()
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val activeBizIdLocal = authRepo.ensureActiveBusinessSelected(userId)
+            val hasLocalBiz = authRepo.hasBusinessesForUser(userId)
+            val currentPrefs = prefsStore.preferencesFlow.first()
+            val pinRequired = currentPrefs.pinLockEnabled &&
+                authRepo.hasPinConfigured(userId) &&
+                !_pinUnlocked.value
+
+            if (hasLocalBiz) {
+                if (activeBizIdLocal != null) {
+                    withTimeoutOrNull(600L) {
+                        preferences.first { it.activeBusinessId == activeBizIdLocal }
+                    }
+                }
+                _launchState.value = LaunchState.Ready(
+                    pinLockRequired = pinRequired,
+                    hasBusiness = true
+                )
+                launch(Dispatchers.IO) {
+                    if (firebaseUser != null && firebaseUser.uid == userId) {
+                        var cloudWarning: String? = null
+                        runCatching {
+                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                                if (cloudWarning == null) cloudWarning = msg
+                            }
+                        }.onFailure { err ->
+                            cloudWarning = err.message ?: "Firebase sync failed"
+                        }
+                        runCatching {
+                            PushNotificationManager.registerCurrentDevice(
+                                app.container.firestore,
+                                userId,
+                                authRepo.observeSubscription(userId).first()?.planCode
+                            )
+                        }
+                        when (val syncOutcome = SyncWorker.runSyncPass(app)) {
+                            is com.example.data.remote.SyncOutcome.Failure -> {
+                                if (cloudWarning == null) cloudWarning = syncOutcome.reason
+                            }
+                            else -> Unit
+                        }
+                        if (!cloudWarning.isNullOrBlank()) {
+                            _uiMessage.value = "Firebase sync notice: $cloudWarning"
+                        }
+                    }
+                }
+            } else {
+                var hasBizAfterSync = false
+                if (firebaseUser != null && firebaseUser.uid == userId) {
+                    var cloudWarning: String? = null
+                    withTimeoutOrNull(4_500L) {
+                        runCatching {
+                            authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
+                                if (cloudWarning == null) cloudWarning = msg
+                            }
+                        }.onFailure { err ->
+                            cloudWarning = err.message ?: "Firebase sync failed"
+                        }
+                        runCatching {
+                            PushNotificationManager.registerCurrentDevice(
+                                app.container.firestore,
+                                userId,
+                                authRepo.observeSubscription(userId).first()?.planCode
+                            )
+                        }
+                        SyncWorker.runSyncPass(app)
+                    } ?: run {
+                        SyncWorker.enqueueImmediateSync(app)
+                    }
+                    val activeAfter = authRepo.ensureActiveBusinessSelected(userId)
+                    hasBizAfterSync = authRepo.hasBusinessesForUser(userId)
+                    if (hasBizAfterSync && activeAfter != null) {
+                        withTimeoutOrNull(800L) {
+                            preferences.first { it.activeBusinessId == activeAfter }
+                            userBusinesses.first { it.isNotEmpty() }
+                        }
+                    }
+                    if (!cloudWarning.isNullOrBlank()) {
+                        _uiMessage.value = "Firebase sync notice: $cloudWarning"
+                    }
+                }
+                _launchState.value = LaunchState.Ready(
+                    pinLockRequired = pinRequired,
+                    hasBusiness = hasBizAfterSync
+                )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            authRepo.observeSubscription(userId)
+                .map { it?.planCode }
+                .distinctUntilChanged()
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                }
+                .collect { planCode ->
+                    runCatching {
+                        PushNotificationManager.registerCurrentDevice(
+                            firestore = app.container.firestore,
+                            userId = userId,
+                            planCode = planCode
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch {
+            authRepo.observeCloudAccountState(
+                userId = userId,
+                activeBusinessIdProvider = { preferences.value.activeBusinessId }
+            ).catch { err ->
+                if (err is CancellationException) throw err
+                FirebaseErrorHandler.handleFirestoreError(err, OperationType.LIST, "users/$userId")
+            }.collect { state ->
+                authRepo.setAccountSuspended(state.suspended)
+            }
+        }
+        viewModelScope.launch {
+            preferences.map { it.activeBusinessId }.distinctUntilChanged().collect {
+                _activeOperator.value = null
+                _rawBranchFilterAll.value = false
+            }
+        }
+    }
 
     private fun buildSummaryForRange(
         startMs: Long,

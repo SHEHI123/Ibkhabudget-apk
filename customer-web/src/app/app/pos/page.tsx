@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -107,11 +107,14 @@ export default function PosPage() {
 
   const filterSingleBranch =
     branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
-  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+  const inScopeBranch = useCallback(
+    (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId,
+    [filterSingleBranch, activeBranchId]
+  );
 
   const activeProducts = useMemo(
     () => products.filter((p) => !p.archived && inScopeBranch(p.branchId)),
-    [products, filterSingleBranch, activeBranchId]
+    [products, inScopeBranch]
   );
 
   const activeOpenShift = useMemo(

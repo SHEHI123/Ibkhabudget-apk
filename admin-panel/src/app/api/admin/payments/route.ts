@@ -161,9 +161,20 @@ export async function POST(req: Request) {
   const renewsAtMs = nowMs + days * 86400_000;
   const graceEndsAtMs = nowMs + (days + 5) * 86400_000;
 
+  const existingSubQuery = await guard.db
+    .collection("subscriptions")
+    .where("userId", "==", targetUserId)
+    .limit(1)
+    .get();
+
+  const targetSubRef = !existingSubQuery.empty
+    ? existingSubQuery.docs[0].ref
+    : guard.db.collection("subscriptions").doc(targetUserId);
+
   const paymentRef = guard.db.collection("subscription_payments").doc();
   await paymentRef.set({
     userId: targetUserId,
+    subscriptionId: targetSubRef.id,
     planCode,
     billingCycle,
     amountMinor,
@@ -176,19 +187,9 @@ export async function POST(req: Request) {
     notes: notes || "Recorded manually by Admin",
     verifiedByAdminId: guard.admin.id,
     verifiedAt: nowIso,
-    createdAt: nowMs,
+    createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp()
   });
-
-  const existingSubQuery = await guard.db
-    .collection("subscriptions")
-    .where("userId", "==", targetUserId)
-    .limit(1)
-    .get();
-
-  const targetSubRef = !existingSubQuery.empty
-    ? existingSubQuery.docs[0].ref
-    : guard.db.collection("subscriptions").doc(targetUserId);
 
   const subPayload = {
     userId: targetUserId,

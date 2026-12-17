@@ -1392,9 +1392,9 @@ fun SubscriptionCheckoutScreen(
                                     virtualAccountNumber = pv.accountNumber,
                                     virtualBankName = pv.bankName,
                                     virtualAccountName = pv.accountName,
-                                    accountExpiresAt = pv.expireDate
+                                    accountExpiresAt = pv.expireDate,
+                                    enqueuePaymentSync = false
                                 )
-                                viewModel.triggerManualSync()
 
                                 val checkoutTarget = pv.checkoutUrl
                                 if (checkoutTarget.startsWith("https://") || checkoutTarget.startsWith("http://")) {
@@ -1414,16 +1414,6 @@ fun SubscriptionCheckoutScreen(
                                     serverMessage = "Transfer ${FinanceEngine.formatMoney(pv.amountMinor, "NGN")} to the PayVessel account below, then tap Verify Payment."
                                 }
                             } else {
-                                viewModel.authRepo.initiateSubscriptionCheckout(
-                                    userId = uid,
-                                    businessId = biz?.id,
-                                    planCode = planCode,
-                                    billingCycle = billingCycle,
-                                    amountMinor = amountMinor,
-                                    provider = "PAYVESSEL",
-                                    reference = newRef
-                                )
-                                viewModel.triggerManualSync()
                                 serverMessage = initResult.error ?: "Could not start PayVessel checkout. Please try again."
                             }
                         } finally {

@@ -925,15 +925,17 @@ class AuthBusinessRepository(
         virtualAccountNumber: String? = null,
         virtualBankName: String? = null,
         virtualAccountName: String? = null,
-        accountExpiresAt: String? = null
+        accountExpiresAt: String? = null,
+        enqueuePaymentSync: Boolean = true
     ): SubscriptionPaymentEntity {
         val existingSub = govDao.getSubscriptionForUser(userId)
         val subId = existingSub?.id ?: userId
         val now = System.currentTimeMillis()
         val durationDays = if (billingCycle == "ANNUAL") 365L else 30L
         val normalizedProvider = if (provider.equals("MANUAL", ignoreCase = true)) "MANUAL" else "PAYVESSEL"
+        val canonicalPaymentId = "pay_${reference.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)}"
         val payment = SubscriptionPaymentEntity(
-            id = SecurityUtils.newUuid(),
+            id = canonicalPaymentId,
             userId = userId,
             subscriptionId = subId,
             planCode = planCode,
@@ -959,27 +961,29 @@ class AuthBusinessRepository(
                     )
                 )
             }
-            enqueue(
-                businessId = businessId ?: userId,
-                tableName = "subscription_payments",
-                recordId = payment.id,
-                operation = "UPSERT",
-                payloadJson = buildJsonObject {
-                    put("userId", userId)
-                    put("subscriptionId", subId)
-                    put("planCode", planCode)
-                    put("billingCycle", billingCycle)
-                    put("amountMinor", amountMinor)
-                    put("provider", normalizedProvider)
-                    put("reference", reference)
-                    if (!trackingReference.isNullOrBlank()) put("trackingReference", trackingReference)
-                    if (!virtualAccountNumber.isNullOrBlank()) put("virtualAccountNumber", virtualAccountNumber)
-                    if (!virtualBankName.isNullOrBlank()) put("virtualBankName", virtualBankName)
-                    if (!virtualAccountName.isNullOrBlank()) put("virtualAccountName", virtualAccountName)
-                    if (!accountExpiresAt.isNullOrBlank()) put("accountExpiresAt", accountExpiresAt)
-                    put("verificationStatus", "PENDING_WEBHOOK")
-                }.toString()
-            )
+            if (enqueuePaymentSync) {
+                enqueue(
+                    businessId = businessId ?: userId,
+                    tableName = "subscription_payments",
+                    recordId = payment.id,
+                    operation = "UPSERT",
+                    payloadJson = buildJsonObject {
+                        put("userId", userId)
+                        put("subscriptionId", subId)
+                        put("planCode", planCode)
+                        put("billingCycle", billingCycle)
+                        put("amountMinor", amountMinor)
+                        put("provider", normalizedProvider)
+                        put("reference", reference)
+                        if (!trackingReference.isNullOrBlank()) put("trackingReference", trackingReference)
+                        if (!virtualAccountNumber.isNullOrBlank()) put("virtualAccountNumber", virtualAccountNumber)
+                        if (!virtualBankName.isNullOrBlank()) put("virtualBankName", virtualBankName)
+                        if (!virtualAccountName.isNullOrBlank()) put("virtualAccountName", virtualAccountName)
+                        if (!accountExpiresAt.isNullOrBlank()) put("accountExpiresAt", accountExpiresAt)
+                        put("verificationStatus", "PENDING_WEBHOOK")
+                    }.toString()
+                )
+            }
             if (businessId != null) {
                 val notif = NotificationEntity(
                     id = SecurityUtils.newUuid(),

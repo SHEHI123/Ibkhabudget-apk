@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -118,13 +118,16 @@ export default function InventoryPage() {
 
   const filterSingleBranch =
     branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
-  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+  const inScopeBranch = useCallback(
+    (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId,
+    [filterSingleBranch, activeBranchId]
+  );
 
   // Quota always checks all non-archived products across the business
   const activeProducts = useMemo(() => products.filter((p) => !p.archived), [products]);
   const branchScopedActiveProducts = useMemo(
     () => activeProducts.filter((p) => inScopeBranch(p.branchId)),
-    [activeProducts, filterSingleBranch, activeBranchId]
+    [activeProducts, inScopeBranch]
   );
   const lowStockCount = useMemo(
     () =>
@@ -160,7 +163,7 @@ export default function InventoryPage() {
         p.categoryName.toLowerCase().includes(q)
       );
     });
-  }, [products, showArchived, categoryFilter, search, filterSingleBranch, activeBranchId]);
+  }, [products, showArchived, categoryFilter, search, inScopeBranch]);
 
   const parsedCsv = useMemo(() => (csvText.trim() ? parseProductCsv(csvText) : { rows: [], errors: [] }), [csvText]);
 

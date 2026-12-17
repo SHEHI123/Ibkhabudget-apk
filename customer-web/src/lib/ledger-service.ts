@@ -454,10 +454,16 @@ export async function updateExpenseRecord(
       return [];
     }
   })();
-  const nextHistory = [
+  const nextHistory: Array<Record<string, unknown>> = [
     ...prevHistory,
     { at: Date.now(), previousAmountMinor: expense.amountMinor, previousTitle: expense.title }
   ];
+  let editHistoryJson = JSON.stringify(nextHistory);
+  while (editHistoryJson.length > 4000 && nextHistory.length > 0) {
+    nextHistory.shift();
+    editHistoryJson = JSON.stringify(nextHistory);
+  }
+  if (editHistoryJson.length > 4000) editHistoryJson = "[]";
   await updateDoc(doc(db, "expenses", expense.id), {
     title: (updates.title.trim() || expense.title).slice(0, 160),
     categoryName: (updates.categoryName.trim() || expense.categoryName).slice(0, 120),
@@ -465,7 +471,7 @@ export async function updateExpenseRecord(
     description: updates.description.trim().slice(0, 500),
     paymentMethod: updates.paymentMethod.slice(0, 40),
     transactionDate: Math.max(0, Math.round(updates.transactionDate)),
-    editHistoryJson: JSON.stringify(nextHistory).slice(0, 4000),
+    editHistoryJson,
     updatedAt: serverTimestamp()
   });
 }

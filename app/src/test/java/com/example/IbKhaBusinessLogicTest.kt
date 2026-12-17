@@ -711,4 +711,13 @@ class IbKhaBusinessLogicTest {
         assertEquals("2348012345678", com.example.core.export.ReportExporter.normalizeWhatsAppDigits("+234-801-234-5678"))
         assertEquals("", com.example.core.export.ReportExporter.normalizeWhatsAppDigits("   "))
     }
+
+    @Test
+    fun `main viewmodel initializes all state flows before init block collects`() {
+        val app = ApplicationProvider.getApplicationContext<IbKhaBudgetApp>()
+        val vm = com.example.ui.viewmodel.MainViewModel.Factory(app, "test-user-vm-init")
+            .create(com.example.ui.viewmodel.MainViewModel::class.java)
+        assertEquals("test-user-vm-init", vm.userId)
+        assertEquals(false, vm.branchFilterAll.value)
+    }
 }

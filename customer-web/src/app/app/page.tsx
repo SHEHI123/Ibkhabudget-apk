@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -74,7 +74,10 @@ export default function DashboardPage() {
   }, [range, customStart, customEnd]);
 
   const filterSingleBranch = branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
-  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+  const inScopeBranch = useCallback(
+    (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId,
+    [filterSingleBranch, activeBranchId]
+  );
   const activeBranchName =
     branches.find((b) => b.id === activeBranchId)?.name || "Main Branch";
   const openShift = cashShifts.find(
@@ -123,8 +126,7 @@ export default function DashboardPage() {
     supplierPayments,
     startMs,
     endMs,
-    filterSingleBranch,
-    activeBranchId
+    inScopeBranch
   ]);
 
   // Last 7 days bar chart data
@@ -159,7 +161,7 @@ export default function DashboardPage() {
       });
     }
     return out;
-  }, [sales, expenses, filterSingleBranch, activeBranchId]);
+  }, [sales, expenses, inScopeBranch]);
 
   const maxChart = Math.max(
     1,

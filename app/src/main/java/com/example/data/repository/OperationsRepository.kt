@@ -1758,7 +1758,7 @@ class OperationsRepository(
     ): Result<CashShiftEntity> {
         val existing = govDao.getCashShift(shiftId, businessId)
             ?: return Result.failure(IllegalStateException("Cash shift not found"))
-        val expected = (existing.openingFloatMinor + cashSalesMinor - cashExpensesMinor).coerceAtLeast(0L)
+        val expected = existing.openingFloatMinor + cashSalesMinor - cashExpensesMinor
         val counted = countedCashMinor.coerceAtLeast(0L)
         val variance = counted - expected
         val now = System.currentTimeMillis()
