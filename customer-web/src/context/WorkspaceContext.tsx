@@ -755,12 +755,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (branches.length === 0) return;
-    if (activeGrant?.branchId && branches.some((b) => b.id === activeGrant.branchId)) {
-      if (activeBranchId !== activeGrant.branchId) setActiveBranchId(activeGrant.branchId);
-      return;
-    }
     if (!branches.some((b) => b.id === activeBranchId)) {
-      const def = branches.find((b) => b.defaultBranch) ?? branches[0];
+      const def = (activeGrant?.branchId && branches.find((b) => b.id === activeGrant.branchId)) || (branches.find((b) => b.defaultBranch) ?? branches[0]);
       if (def) setActiveBranchId(def.id);
     }
   }, [branches, activeBranchId, activeGrant, setActiveBranchId]);
