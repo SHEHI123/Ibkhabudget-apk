@@ -530,7 +530,7 @@ export default function InventoryPage() {
       <div className="grid gap-3 sm:grid-cols-4">
         <div className="rounded-2xl border border-brand-border bg-white p-4 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
           <p className="text-xs text-brand-muted">Active SKUs</p>
-          <p className="mt-1 font-display text-xl font-bold">{activeProducts.length}</p>
+          <p className="mt-1 font-display text-xl font-bold">{branchScopedActiveProducts.length}</p>
         </div>
         <div className="rounded-2xl border border-brand-border bg-white p-4 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
           <p className="text-xs text-brand-muted">Stock Cost Value</p>

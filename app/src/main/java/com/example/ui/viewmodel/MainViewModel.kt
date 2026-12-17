@@ -143,7 +143,8 @@ data class PayVesselAccountUi(
 data class PayVesselReturnPayload(
     val reference: String,
     val status: String,
-    val planCode: String? = null
+    val planCode: String? = null,
+    val billingCycle: String? = null
 )
 
 data class MultiShopBusinessRow(
@@ -374,10 +375,12 @@ class MainViewModel(
         if (ref.isNullOrBlank()) return
         val status = uri.getQueryParameter("payvessel_status")?.trim()?.lowercase() ?: "paid"
         val planCode = uri.getQueryParameter("planCode")?.trim()?.uppercase()
+        val billingCycle = uri.getQueryParameter("billingCycle")?.trim()?.uppercase()
         _pendingPayVesselReturn.value = PayVesselReturnPayload(
             reference = ref,
             status = status,
-            planCode = planCode
+            planCode = planCode,
+            billingCycle = billingCycle
         )
     }
 
@@ -1136,7 +1139,8 @@ class MainViewModel(
         val cardTotalMinor = shiftSales.filter { it.paymentMethod == "CARD" || it.paymentMethod == "SPLIT" }.sumOf { it.amountPaidMinor }
         val cashExpensesMinor = allBusinessExpenses.value.filter {
             it.transactionDate >= shift.openedAt &&
-                (shift.branchId.isBlank() || it.branchId.isBlank() || it.branchId == shift.branchId)
+                (shift.branchId.isBlank() || it.branchId.isBlank() || it.branchId == shift.branchId) &&
+                it.paymentMethod != "TRANSFER" && it.paymentMethod != "CARD"
         }.sumOf { it.amountMinor }
 
         viewModelScope.launch {

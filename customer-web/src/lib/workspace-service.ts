@@ -102,7 +102,7 @@ export async function upsertUserAndEnsureFreeSubscription(
     const data = userSnap.data();
     suspended = Boolean(data.suspended);
     await updateDoc(userRef, {
-      fullName: String(data.fullName || displayName).slice(0, 120),
+      fullName: String(overrideName?.trim() || data.fullName || displayName).slice(0, 120),
       phone: String(data.phone || phone).slice(0, 40),
       ...(data.avatarUri || photoUrl
         ? { avatarUri: String(data.avatarUri || photoUrl).slice(0, 500) }

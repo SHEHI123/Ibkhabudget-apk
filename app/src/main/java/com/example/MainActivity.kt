@@ -337,7 +337,7 @@ private fun IbKhaBudgetRoot(
             navController.navigate(
                 AppRoute.SubscriptionCheckout(
                     planCode = ret.planCode ?: "STARTER",
-                    billingCycle = "MONTHLY"
+                    billingCycle = ret.billingCycle ?: "MONTHLY"
                 )
             )
         }

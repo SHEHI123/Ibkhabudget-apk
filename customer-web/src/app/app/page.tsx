@@ -394,12 +394,15 @@ export default function DashboardPage() {
             </Link>
           </div>
           <div className="mt-4 space-y-2.5">
-            {sales.length === 0 ? (
+            {sales.filter((s) => inScopeBranch(s.branchId)).length === 0 ? (
               <p className="text-sm text-brand-muted dark:text-brand-darkMuted">
                 No sales recorded yet. Open POS Checkout to complete your first sale.
               </p>
             ) : (
-              sales.slice(0, 6).map((sale) => (
+              sales
+                .filter((s) => inScopeBranch(s.branchId))
+                .slice(0, 6)
+                .map((sale) => (
                 <div
                   key={sale.id}
                   className="flex items-center justify-between rounded-xl border border-brand-border/70 bg-brand-bg/60 px-3.5 py-2.5 dark:border-brand-darkBorder dark:bg-brand-darkBg"
@@ -445,13 +448,13 @@ export default function DashboardPage() {
             )}
           </div>
           <div className="mt-4 space-y-2.5">
-            {products.filter((p) => !p.archived && p.quantity <= p.minStockLevel).length === 0 ? (
+            {products.filter((p) => inScopeBranch(p.branchId) && !p.archived && p.quantity <= p.minStockLevel).length === 0 ? (
               <p className="text-sm text-brand-muted dark:text-brand-darkMuted">
                 All active products are healthy and above minimum stock levels.
               </p>
             ) : (
               products
-                .filter((p) => !p.archived && p.quantity <= p.minStockLevel)
+                .filter((p) => inScopeBranch(p.branchId) && !p.archived && p.quantity <= p.minStockLevel)
                 .slice(0, 6)
                 .map((p) => (
                   <div
