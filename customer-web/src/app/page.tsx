@@ -356,7 +356,7 @@ export default function HomePage() {
 
         {/* Quick Capabilities Highlight Strip */}
         <section className="border-b border-brand-border bg-white/90 py-5 dark:border-brand-darkBorder dark:bg-brand-darkSurface/90">
-          <div className="mx-auto grid max-w-7xl grid-cols-2 gap-4 px-4 sm:px-6 lg:grid-cols-4">
+          <div className="mx-auto grid max-w-7xl grid-cols-1 sm:grid-cols-2 gap-4 px-4 sm:px-6 lg:grid-cols-4">
             {[
               { value: "Up to 10 Shops", label: "Run independent brands under one login" },
               { value: "4 Intelligence Tiers", label: "Core P&L, Debt Aging, Margins & Branch BI" },

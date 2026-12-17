@@ -175,7 +175,7 @@ export function HeroInteractiveCard({ site }: { site: HomepageConfig }) {
         ))}
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-3">
+      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
         {current.cards.map((card) => {
           const Icon = card.icon;
           return (
