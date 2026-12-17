@@ -32,10 +32,12 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -73,6 +75,7 @@ import com.example.R
 import com.example.core.finance.FinanceEngine
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
+import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.SaleEntity
@@ -109,6 +112,13 @@ fun DashboardScreen(
     recentExpenses: List<ExpenseEntity>,
     currentRoleCode: String = "OWNER",
     activeOperatorName: String? = null,
+    branches: List<BranchEntity> = emptyList(),
+    activeBranchId: String? = null,
+    branchFilterAll: Boolean = false,
+    canViewAllBranches: Boolean = false,
+    activeCashShiftOperator: String? = null,
+    onSwitchBranch: (String) -> Unit = {},
+    onToggleAllBranches: (Boolean) -> Unit = {},
     onEndOperatorShift: (() -> Unit)? = null,
     onSelectFilter: (DateRangeFilter) -> Unit,
     onSelectCustomRange: (Long, Long) -> Unit = { _, _ -> },
@@ -213,6 +223,78 @@ fun DashboardScreen(
                                 Text("End Shift", color = OnEmeraldContainer, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (branches.size > 1) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = branchFilterAll,
+                        onClick = {
+                            if (canViewAllBranches) onToggleAllBranches(!branchFilterAll)
+                            else onNavigate(AppRoute.Subscriptions)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (canViewAllBranches) Icons.Default.Storefront else Icons.Default.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(if (canViewAllBranches) "All Branches" else "All Branches (Biz+)")
+                        },
+                        modifier = Modifier.testTag("dashboard_all_branches_chip")
+                    )
+                    branches.forEach { branch ->
+                        val isSelected = !branchFilterAll && activeBranchId == branch.id
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSwitchBranch(branch.id) },
+                            label = { Text(branch.name) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = EmeraldContainer,
+                                selectedLabelColor = OnEmeraldContainer
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!activeCashShiftOperator.isNullOrBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(AppRoute.Pos) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cash Drawer Open • $activeCashShiftOperator",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "POS & Z-Report →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

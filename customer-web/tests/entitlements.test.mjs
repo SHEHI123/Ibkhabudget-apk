@@ -125,4 +125,141 @@ test("overdue paid plan past 5-day grace automatically downgrades effective limi
   assert.equal(ent.limits.maxBranches, 1);
   assert.equal(ent.limits.maxStaff, 2);
   assert.equal(ent.limits.monthlyExportLimit, 5);
+  assert.equal(ent.capabilities.featureBulkImport, false);
+  assert.equal(ent.capabilities.featureQuotes, false);
+  assert.equal(ent.capabilities.featureWholesale, false);
+  assert.equal(ent.capabilities.featureStarterReports, false);
+});
+
+test("all 9 plan capabilities unlock incrementally by tier and respect dynamic overrides", () => {
+  const free = resolveEffectiveEntitlements(null, [], BASE_NOW);
+  assert.deepEqual(free.capabilities, {
+    featureBulkImport: false,
+    featureQuotes: false,
+    featureWholesale: false,
+    featureStarterReports: false,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false
+  });
+
+  const starter = resolveEffectiveEntitlements(
+    {
+      id: "u_s",
+      userId: "u_s",
+      planCode: "STARTER",
+      billingCycle: "MONTHLY",
+      status: "ACTIVE",
+      startedAt: BASE_NOW - DAY_MS,
+      renewsAt: BASE_NOW + 29 * DAY_MS,
+      updatedAt: BASE_NOW
+    },
+    [],
+    BASE_NOW
+  );
+  assert.deepEqual(starter.capabilities, {
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false
+  });
+
+  const pro = resolveEffectiveEntitlements(
+    {
+      id: "u_p",
+      userId: "u_p",
+      planCode: "PROFESSIONAL",
+      billingCycle: "MONTHLY",
+      status: "ACTIVE",
+      startedAt: BASE_NOW - DAY_MS,
+      renewsAt: BASE_NOW + 29 * DAY_MS,
+      updatedAt: BASE_NOW
+    },
+    [],
+    BASE_NOW
+  );
+  assert.deepEqual(pro.capabilities, {
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: false,
+    featureAuditExport: false
+  });
+
+  const bizPlus = resolveEffectiveEntitlements(
+    {
+      id: "u_b",
+      userId: "u_b",
+      planCode: "BUSINESS_PLUS",
+      billingCycle: "ANNUAL",
+      status: "ACTIVE",
+      startedAt: BASE_NOW - DAY_MS,
+      renewsAt: BASE_NOW + 300 * DAY_MS,
+      updatedAt: BASE_NOW
+    },
+    [],
+    BASE_NOW
+  );
+  assert.deepEqual(bizPlus.capabilities, {
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: true,
+    featureAuditExport: true
+  });
+
+  const customStarterOverride = resolveEffectiveEntitlements(
+    {
+      id: "u_s",
+      userId: "u_s",
+      planCode: "STARTER",
+      billingCycle: "MONTHLY",
+      status: "ACTIVE",
+      startedAt: BASE_NOW - DAY_MS,
+      renewsAt: BASE_NOW + 20 * DAY_MS,
+      updatedAt: BASE_NOW
+    },
+    [
+      {
+        code: "STARTER",
+        name: "Starter Promo",
+        monthlyPriceMinor: 200_000,
+        annualPriceMinor: 2_000_000,
+        maxProducts: 600,
+        maxBusinesses: 1,
+        maxBranches: 2,
+        maxStaff: 6,
+        monthlyExportLimit: 60,
+        featureBulkImport: true,
+        featureQuotes: true,
+        featureWholesale: true,
+        featureStarterReports: true,
+        featureCashShifts: true,
+        featureAutoReorder: false,
+        featureDeepAnalytics: false,
+        featureBranchTransfers: false,
+        featureAuditExport: false,
+        featuresSummary: "Promo",
+        updatedAt: BASE_NOW
+      }
+    ],
+    BASE_NOW
+  );
+  assert.equal(customStarterOverride.capabilities.featureCashShifts, true);
+  assert.equal(customStarterOverride.limits.maxProducts, 600);
 });

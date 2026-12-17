@@ -51,6 +51,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     branches,
     activeBranchId,
     setActiveBranchId,
+    branchFilterMode,
+    setBranchFilterMode,
     currentRoleCode,
     activeOperator,
     activeOperatorName,
@@ -336,7 +338,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <select
                     aria-label="Active branch"
                     value={activeBranchId}
-                    onChange={(e) => setActiveBranchId(e.target.value)}
+                    onChange={(e) => {
+                      setActiveBranchId(e.target.value);
+                      if (branchFilterMode === "ALL") {
+                        setBranchFilterMode("ACTIVE");
+                      }
+                    }}
                     className={`min-w-0 max-w-[115px] truncate rounded-xl border border-brand-border bg-brand-bg px-2 py-1.5 text-[11px] font-semibold outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg sm:max-w-[170px] sm:px-2.5 sm:text-xs ${
                       branches.length === 1 ? "hidden sm:block" : "block"
                     }`}
@@ -347,6 +354,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       </option>
                     ))}
                   </select>
+                )}
+                {branches.length > 1 && entitlements.capabilities.featureBranchTransfers && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBranchFilterMode(branchFilterMode === "ALL" ? "ACTIVE" : "ALL")
+                    }
+                    className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition ${
+                      branchFilterMode === "ALL"
+                        ? "bg-brand-emerald text-white"
+                        : "border border-brand-border bg-white text-brand-muted hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+                    }`}
+                    title="Toggle between viewing all branches together or only the selected branch"
+                  >
+                    {branchFilterMode === "ALL" ? "All Branches" : "Single Branch"}
+                  </button>
                 )}
                 <span className="hidden items-center gap-1 rounded-xl border border-brand-border bg-brand-surfaceTint px-2.5 py-1 text-[11px] font-bold text-brand-deep dark:border-brand-darkBorder dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight md:inline-flex">
                   <ShieldCheck className="h-3 w-3" />

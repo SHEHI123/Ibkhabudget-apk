@@ -2,9 +2,11 @@ package com.example.data.remote
 
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
+import com.example.data.local.entity.BranchTransferEntity
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.BusinessMemberEntity
 import com.example.data.local.entity.BusinessSettingsEntity
+import com.example.data.local.entity.CashShiftEntity
 import com.example.data.local.entity.CashTransactionEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerDebtEntity
@@ -16,6 +18,7 @@ import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.PurchaseEntity
 import com.example.data.local.entity.PurchaseItemEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.SaleItemEntity
@@ -68,6 +71,7 @@ internal object FirestoreMappers {
             else -> "plan_${code.lowercase()}"
         }
         val defaults = com.example.core.security.SubscriptionEntitlements.defaultPlanQuotas(code)
+        val capDefaults = com.example.core.security.SubscriptionEntitlements.defaultPlanCapabilities(code)
         return SubscriptionPlanEntity(
             id = id,
             code = code,
@@ -79,6 +83,15 @@ internal object FirestoreMappers {
             maxBranches = doc.intVal("maxBranches", defaults.maxBranches),
             maxStaff = doc.intVal("maxStaff", defaults.maxStaff),
             monthlyExportLimit = doc.intVal("monthlyExportLimit", defaults.monthlyExportLimit),
+            featureBulkImport = doc.boolVal("featureBulkImport", capDefaults.featureBulkImport),
+            featureQuotes = doc.boolVal("featureQuotes", capDefaults.featureQuotes),
+            featureWholesale = doc.boolVal("featureWholesale", capDefaults.featureWholesale),
+            featureStarterReports = doc.boolVal("featureStarterReports", capDefaults.featureStarterReports),
+            featureCashShifts = doc.boolVal("featureCashShifts", capDefaults.featureCashShifts),
+            featureAutoReorder = doc.boolVal("featureAutoReorder", capDefaults.featureAutoReorder),
+            featureDeepAnalytics = doc.boolVal("featureDeepAnalytics", capDefaults.featureDeepAnalytics),
+            featureBranchTransfers = doc.boolVal("featureBranchTransfers", capDefaults.featureBranchTransfers),
+            featureAuditExport = doc.boolVal("featureAuditExport", capDefaults.featureAuditExport),
             featuresSummary = doc.str("featuresSummary")
         )
     }
@@ -518,6 +531,78 @@ internal object FirestoreMappers {
             entityId = doc.str("entityId"),
             details = doc.str("details"),
             createdAt = doc.tsMillis("createdAt") ?: now,
+            syncStatus = "SYNCED"
+        )
+    }
+
+    fun toBranchTransfer(doc: DocumentSnapshot): BranchTransferEntity {
+        val now = System.currentTimeMillis()
+        return BranchTransferEntity(
+            id = doc.id,
+            businessId = doc.str("businessId"),
+            fromBranchId = doc.str("fromBranchId"),
+            fromBranchName = doc.str("fromBranchName"),
+            toBranchId = doc.str("toBranchId"),
+            toBranchName = doc.str("toBranchName"),
+            productId = doc.str("productId"),
+            productName = doc.str("productName"),
+            quantity = doc.doubleVal("quantity"),
+            notes = doc.str("notes"),
+            performedBy = doc.str("performedBy", "Staff"),
+            createdAt = doc.tsMillis("createdAt") ?: now,
+            syncStatus = "SYNCED"
+        )
+    }
+
+    fun toCashShift(doc: DocumentSnapshot): CashShiftEntity {
+        val now = System.currentTimeMillis()
+        return CashShiftEntity(
+            id = doc.id,
+            businessId = doc.str("businessId"),
+            branchId = doc.str("branchId"),
+            operatorName = doc.str("operatorName").ifBlank { doc.str("cashierName", "Staff") },
+            status = doc.str("status", "OPEN"),
+            openingFloatMinor = doc.longVal("openingFloatMinor"),
+            expectedCashMinor = doc.longVal("expectedCashMinor"),
+            countedCashMinor = doc.longVal("countedCashMinor"),
+            varianceMinor = doc.longVal("varianceMinor"),
+            transferTotalMinor = if (doc.contains("transferTotalMinor")) doc.longVal("transferTotalMinor") else doc.longVal("transferSalesMinor"),
+            cardTotalMinor = if (doc.contains("cardTotalMinor")) doc.longVal("cardTotalMinor") else doc.longVal("cardSalesMinor"),
+            cashSalesMinor = doc.longVal("cashSalesMinor"),
+            cashExpensesMinor = if (doc.contains("cashExpensesMinor")) doc.longVal("cashExpensesMinor") else doc.longVal("cashOutflowsMinor"),
+            notes = doc.str("notes"),
+            openedAt = doc.tsMillis("openedAt") ?: doc.tsMillis("createdAt") ?: now,
+            closedAt = doc.tsMillis("closedAt"),
+            createdAt = doc.tsMillis("createdAt") ?: now,
+            updatedAt = doc.tsMillis("updatedAt") ?: now,
+            syncStatus = "SYNCED"
+        )
+    }
+
+    fun toQuote(doc: DocumentSnapshot): QuoteEntity {
+        val now = System.currentTimeMillis()
+        val rawStatus = doc.str("status", "SENT")
+        val normalizedStatus = if (rawStatus == "OPEN") "SENT" else rawStatus
+        return QuoteEntity(
+            id = doc.id,
+            businessId = doc.str("businessId"),
+            branchId = doc.str("branchId"),
+            quoteNumber = doc.str("quoteNumber", "QT-${doc.id.take(6).uppercase()}"),
+            customerId = doc.strOrNull("customerId"),
+            customerName = doc.str("customerName", "Walk-in Customer"),
+            customerPhone = doc.str("customerPhone"),
+            itemsSummaryJson = doc.str("itemsSummaryJson").ifBlank { doc.str("itemsJson", "[]") },
+            subtotalMinor = doc.longVal("subtotalMinor"),
+            discountMinor = doc.longVal("discountMinor"),
+            taxMinor = doc.longVal("taxMinor"),
+            totalMinor = doc.longVal("totalMinor"),
+            validUntil = doc.tsMillis("validUntil") ?: (now + 7L * 86_400_000L),
+            status = normalizedStatus,
+            convertedSaleId = doc.strOrNull("convertedSaleId"),
+            notes = doc.str("notes"),
+            createdBy = doc.str("createdBy").ifBlank { doc.str("createdByName", "Staff") },
+            createdAt = doc.tsMillis("createdAt") ?: now,
+            updatedAt = doc.tsMillis("updatedAt") ?: now,
             syncStatus = "SYNCED"
         )
     }

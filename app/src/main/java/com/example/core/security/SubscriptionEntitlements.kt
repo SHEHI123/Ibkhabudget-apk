@@ -13,6 +13,18 @@ data class PlanQuotas(
     val monthlyExportLimit: Int // < 0 means unlimited
 )
 
+data class PlanCapabilities(
+    val featureBulkImport: Boolean = false,
+    val featureQuotes: Boolean = false,
+    val featureWholesale: Boolean = false,
+    val featureStarterReports: Boolean = false,
+    val featureCashShifts: Boolean = false,
+    val featureAutoReorder: Boolean = false,
+    val featureDeepAnalytics: Boolean = false,
+    val featureBranchTransfers: Boolean = false,
+    val featureAuditExport: Boolean = false
+)
+
 data class EffectiveEntitlements(
     val rawPlanCode: String,
     val effectivePlanCode: String,
@@ -25,12 +37,62 @@ data class EffectiveEntitlements(
     val daysUntilRenewal: Int?,
     val graceDaysRemaining: Int?,
     val graceEndsAt: Long?,
-    val limits: PlanQuotas
+    val limits: PlanQuotas,
+    val capabilities: PlanCapabilities
 )
 
 object SubscriptionEntitlements {
     const val DEFAULT_GRACE_PERIOD_DAYS = 5
     private const val DAY_MS = 86_400_000L
+
+    fun defaultPlanCapabilities(planCode: String): PlanCapabilities =
+        when (planCode.trim().uppercase()) {
+            "STARTER" -> PlanCapabilities(
+                featureBulkImport = true,
+                featureQuotes = true,
+                featureWholesale = true,
+                featureStarterReports = true
+            )
+            "PROFESSIONAL" -> PlanCapabilities(
+                featureBulkImport = true,
+                featureQuotes = true,
+                featureWholesale = true,
+                featureStarterReports = true,
+                featureCashShifts = true,
+                featureAutoReorder = true,
+                featureDeepAnalytics = true
+            )
+            "BUSINESS_PLUS" -> PlanCapabilities(
+                featureBulkImport = true,
+                featureQuotes = true,
+                featureWholesale = true,
+                featureStarterReports = true,
+                featureCashShifts = true,
+                featureAutoReorder = true,
+                featureDeepAnalytics = true,
+                featureBranchTransfers = true,
+                featureAuditExport = true
+            )
+            else -> PlanCapabilities()
+        }
+
+    fun resolvePlanCapabilities(
+        planCode: String,
+        plan: SubscriptionPlanEntity? = null
+    ): PlanCapabilities {
+        if (plan == null) return defaultPlanCapabilities(planCode)
+        return PlanCapabilities(
+            featureBulkImport = plan.featureBulkImport,
+            featureQuotes = plan.featureQuotes,
+            featureWholesale = plan.featureWholesale,
+            featureStarterReports = plan.featureStarterReports,
+            featureCashShifts = plan.featureCashShifts,
+            featureAutoReorder = plan.featureAutoReorder,
+            featureDeepAnalytics = plan.featureDeepAnalytics,
+            featureBranchTransfers = plan.featureBranchTransfers,
+            featureAuditExport = plan.featureAuditExport
+        )
+    }
 
     fun defaultPlans(): List<SubscriptionPlanEntity> = listOf(
         SubscriptionPlanEntity(
@@ -44,7 +106,16 @@ object SubscriptionEntitlements {
             maxBranches = 1,
             maxStaff = 2,
             monthlyExportLimit = 5,
-            featuresSummary = "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports"
+            featureBulkImport = false,
+            featureQuotes = false,
+            featureWholesale = false,
+            featureStarterReports = false,
+            featureCashShifts = false,
+            featureAutoReorder = false,
+            featureDeepAnalytics = false,
+            featureBranchTransfers = false,
+            featureAuditExport = false,
+            featuresSummary = "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 exports/mo & core P&L"
         ),
         SubscriptionPlanEntity(
             id = "plan_starter",
@@ -57,7 +128,16 @@ object SubscriptionEntitlements {
             maxBranches = 2,
             maxStaff = 5,
             monthlyExportLimit = 50,
-            featuresSummary = "Up to 500 products, 1 shop, 2 branches, 5 staff, 50 monthly PDF/Excel exports, cloud sync"
+            featureBulkImport = true,
+            featureQuotes = true,
+            featureWholesale = true,
+            featureStarterReports = true,
+            featureCashShifts = false,
+            featureAutoReorder = false,
+            featureDeepAnalytics = false,
+            featureBranchTransfers = false,
+            featureAuditExport = false,
+            featuresSummary = "500 products, 2 branches, 5 staff, 50 exports, CSV import, Proforma Quotes, Wholesale & Tax/Aging reports"
         ),
         SubscriptionPlanEntity(
             id = "plan_pro",
@@ -70,7 +150,16 @@ object SubscriptionEntitlements {
             maxBranches = 5,
             maxStaff = 20,
             monthlyExportLimit = -1,
-            featuresSummary = "Unlimited products, 3 shops, 5 branches, 20 staff, unlimited exports, barcode scanner & analytics"
+            featureBulkImport = true,
+            featureQuotes = true,
+            featureWholesale = true,
+            featureStarterReports = true,
+            featureCashShifts = true,
+            featureAutoReorder = true,
+            featureDeepAnalytics = true,
+            featureBranchTransfers = false,
+            featureAuditExport = false,
+            featuresSummary = "Unlimited products & exports, 3 shops, 5 branches, 20 staff, Cash Shifts Z-Report, Auto Reorder & Deep Analytics"
         ),
         SubscriptionPlanEntity(
             id = "plan_biz_plus",
@@ -83,7 +172,16 @@ object SubscriptionEntitlements {
             maxBranches = -1,
             maxStaff = -1,
             monthlyExportLimit = -1,
-            featuresSummary = "Unlimited products, 10 shops, unlimited branches & staff, unlimited exports & priority support"
+            featureBulkImport = true,
+            featureQuotes = true,
+            featureWholesale = true,
+            featureStarterReports = true,
+            featureCashShifts = true,
+            featureAutoReorder = true,
+            featureDeepAnalytics = true,
+            featureBranchTransfers = true,
+            featureAuditExport = true,
+            featuresSummary = "10 shops, unlimited branches & staff, Branch Transfers, Multi-Shop Executive Rollup & Accountant Audit Pack"
         )
     )
 
@@ -189,6 +287,17 @@ object SubscriptionEntitlements {
         val effectivePlanCode = if (downgradedToFree) "FREE" else rawPlanCode
 
         val (effectivePlan, limits) = resolvePlanQuotas(effectivePlanCode, plans)
+        val capabilities = PlanCapabilities(
+            featureBulkImport = effectivePlan.featureBulkImport,
+            featureQuotes = effectivePlan.featureQuotes,
+            featureWholesale = effectivePlan.featureWholesale,
+            featureStarterReports = effectivePlan.featureStarterReports,
+            featureCashShifts = effectivePlan.featureCashShifts,
+            featureAutoReorder = effectivePlan.featureAutoReorder,
+            featureDeepAnalytics = effectivePlan.featureDeepAnalytics,
+            featureBranchTransfers = effectivePlan.featureBranchTransfers,
+            featureAuditExport = effectivePlan.featureAuditExport
+        )
 
         val daysUntilRenewal = if (isPaidRaw && subscription != null) {
             ceil((renewsAt - nowMs).toDouble() / DAY_MS.toDouble()).toInt()
@@ -210,7 +319,8 @@ object SubscriptionEntitlements {
             daysUntilRenewal = daysUntilRenewal,
             graceDaysRemaining = graceDaysRemaining,
             graceEndsAt = if (isPaidRaw) graceEndsAt else null,
-            limits = limits
+            limits = limits,
+            capabilities = capabilities
         )
     }
 }

@@ -12,9 +12,11 @@ import com.example.data.local.dao.GovernanceSyncDao
 import com.example.data.local.dao.InventorySalesDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
+import com.example.data.local.entity.BranchTransferEntity
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.BusinessMemberEntity
 import com.example.data.local.entity.BusinessSettingsEntity
+import com.example.data.local.entity.CashShiftEntity
 import com.example.data.local.entity.CashTransactionEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerDebtEntity
@@ -27,6 +29,7 @@ import com.example.data.local.entity.PermissionEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.PurchaseEntity
 import com.example.data.local.entity.PurchaseItemEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.RoleEntity
 import com.example.data.local.entity.SaleEntity
@@ -70,11 +73,14 @@ import com.example.data.local.entity.UserEntity
         SubscriptionPaymentEntity::class,
         NotificationEntity::class,
         AuditLogEntity::class,
+        BranchTransferEntity::class,
+        CashShiftEntity::class,
+        QuoteEntity::class,
         SyncQueueEntity::class,
         ReturnEntity::class,
         BusinessSettingsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class IbKhaDatabase : RoomDatabase() {
@@ -95,6 +101,99 @@ abstract class IbKhaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureBulkImport INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureQuotes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureWholesale INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureStarterReports INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureCashShifts INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureAutoReorder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureDeepAnalytics INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureBranchTransfers INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subscription_plans ADD COLUMN featureAuditExport INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS branch_transfers (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        businessId TEXT NOT NULL,
+                        fromBranchId TEXT NOT NULL,
+                        fromBranchName TEXT NOT NULL,
+                        toBranchId TEXT NOT NULL,
+                        toBranchName TEXT NOT NULL,
+                        productId TEXT NOT NULL,
+                        productName TEXT NOT NULL,
+                        quantity REAL NOT NULL,
+                        notes TEXT NOT NULL,
+                        performedBy TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_branch_transfers_businessId ON branch_transfers (businessId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_branch_transfers_createdAt ON branch_transfers (createdAt)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cash_shifts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        businessId TEXT NOT NULL,
+                        branchId TEXT NOT NULL,
+                        operatorName TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        openingFloatMinor INTEGER NOT NULL,
+                        expectedCashMinor INTEGER NOT NULL,
+                        countedCashMinor INTEGER NOT NULL,
+                        varianceMinor INTEGER NOT NULL,
+                        transferTotalMinor INTEGER NOT NULL,
+                        cardTotalMinor INTEGER NOT NULL,
+                        cashSalesMinor INTEGER NOT NULL,
+                        cashExpensesMinor INTEGER NOT NULL,
+                        notes TEXT NOT NULL,
+                        openedAt INTEGER NOT NULL,
+                        closedAt INTEGER,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cash_shifts_businessId ON cash_shifts (businessId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cash_shifts_openedAt ON cash_shifts (openedAt)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS quotes (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        businessId TEXT NOT NULL,
+                        branchId TEXT NOT NULL,
+                        quoteNumber TEXT NOT NULL,
+                        customerId TEXT,
+                        customerName TEXT NOT NULL,
+                        customerPhone TEXT NOT NULL,
+                        itemsSummaryJson TEXT NOT NULL,
+                        subtotalMinor INTEGER NOT NULL,
+                        discountMinor INTEGER NOT NULL,
+                        taxMinor INTEGER NOT NULL,
+                        totalMinor INTEGER NOT NULL,
+                        validUntil INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        convertedSaleId TEXT,
+                        notes TEXT NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quotes_businessId ON quotes (businessId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quotes_createdAt ON quotes (createdAt)")
+            }
+        }
+
         fun getInstance(context: Context): IbKhaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -102,7 +201,7 @@ abstract class IbKhaDatabase : RoomDatabase() {
                     IbKhaDatabase::class.java,
                     "ibkhabudget.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

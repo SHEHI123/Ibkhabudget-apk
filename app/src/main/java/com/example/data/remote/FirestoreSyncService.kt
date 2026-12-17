@@ -222,6 +222,7 @@ class FirestoreSyncService(
         "cash_transactions",
         "returns",
         "audit_logs",
+        "branch_transfers",
         "subscription_payments"
     )
 
@@ -548,6 +549,9 @@ class FirestoreSyncService(
             val returns = pullForBusinesses("returns", accessibleBusinessIds)
             val notifications = pullForBusinesses("notifications", accessibleBusinessIds)
             val audits = pullForBusinesses("audit_logs", accessibleBusinessIds)
+            val branchTransfers = pullForBusinesses("branch_transfers", accessibleBusinessIds)
+            val cashShifts = pullForBusinesses("cash_shifts", accessibleBusinessIds)
+            val quotes = pullForBusinesses("quotes", accessibleBusinessIds)
 
             val pendingBiz = govDao.getPendingRecordIdsForTable("businesses").toSet()
             val pendingBranches = govDao.getPendingRecordIdsForTable("branches").toSet()
@@ -561,6 +565,8 @@ class FirestoreSyncService(
             val pendingPurchases = govDao.getPendingRecordIdsForTable("purchases").toSet()
             val pendingDebts = govDao.getPendingRecordIdsForTable("customer_debts").toSet()
             val pendingExpenses = govDao.getPendingRecordIdsForTable("expenses").toSet()
+            val pendingShifts = govDao.getPendingRecordIdsForTable("cash_shifts").toSet()
+            val pendingQuotes = govDao.getPendingRecordIdsForTable("quotes").toSet()
 
             db.withTransaction {
                 bizDocs.forEach { d ->
@@ -678,6 +684,22 @@ class FirestoreSyncService(
                 audits.forEach { d ->
                     govDao.insertAuditLog(FirestoreMappers.toAuditLog(d))
                     restored++
+                }
+                branchTransfers.forEach { d ->
+                    govDao.insertBranchTransfer(FirestoreMappers.toBranchTransfer(d))
+                    restored++
+                }
+                cashShifts.forEach { d ->
+                    if (d.id !in pendingShifts) {
+                        govDao.insertCashShift(FirestoreMappers.toCashShift(d))
+                        restored++
+                    }
+                }
+                quotes.forEach { d ->
+                    if (d.id !in pendingQuotes) {
+                        govDao.insertQuote(FirestoreMappers.toQuote(d))
+                        restored++
+                    }
                 }
             }
             Result.success(restored)
@@ -1117,6 +1139,62 @@ class FirestoreSyncService(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            "branch_transfers" -> mapOf(
+                "ownerUserId" to ownerUserId,
+                "businessId" to bid,
+                "fromBranchId" to json.str("fromBranchId").take(128),
+                "fromBranchName" to json.strNonBlank("fromBranchName", "Source Branch").take(120),
+                "toBranchId" to json.str("toBranchId").take(128),
+                "toBranchName" to json.strNonBlank("toBranchName", "Destination Branch").take(120),
+                "productId" to json.str("productId").take(128),
+                "productName" to json.strNonBlank("productName", "Product").take(160),
+                "quantity" to json.doubleVal("quantity", 0.0).coerceAtLeast(0.0),
+                "notes" to json.str("notes").take(400),
+                "performedBy" to json.strNonBlank("performedBy", "Staff").take(120),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            "cash_shifts" -> mapOf(
+                "ownerUserId" to ownerUserId,
+                "businessId" to bid,
+                "branchId" to json.str("branchId").take(128),
+                "operatorName" to json.strNonBlank("operatorName", "Staff").take(120),
+                "status" to json.strNonBlank("status", "OPEN").take(30),
+                "openingFloatMinor" to json.longVal("openingFloatMinor", 0L).coerceAtLeast(0L),
+                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L).coerceAtLeast(0L),
+                "countedCashMinor" to json.longVal("countedCashMinor", 0L).coerceAtLeast(0L),
+                "varianceMinor" to json.longVal("varianceMinor", 0L),
+                "transferTotalMinor" to json.longVal("transferTotalMinor", 0L).coerceAtLeast(0L),
+                "cardTotalMinor" to json.longVal("cardTotalMinor", 0L).coerceAtLeast(0L),
+                "cashSalesMinor" to json.longVal("cashSalesMinor", 0L).coerceAtLeast(0L),
+                "cashExpensesMinor" to json.longVal("cashExpensesMinor", 0L).coerceAtLeast(0L),
+                "notes" to json.str("notes").take(500),
+                "openedAt" to json.longVal("openedAt", System.currentTimeMillis()).coerceAtLeast(0L),
+                "closedAt" to json.longOrNull("closedAt"),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            "quotes" -> mapOf(
+                "ownerUserId" to ownerUserId,
+                "businessId" to bid,
+                "branchId" to json.str("branchId").take(128),
+                "quoteNumber" to json.strNonBlank("quoteNumber", "QT").take(80),
+                "customerId" to json.strOrNull("customerId")?.take(128),
+                "customerName" to json.strNonBlank("customerName", "Walk-in Customer").take(120),
+                "customerPhone" to json.str("customerPhone").take(40),
+                "itemsSummaryJson" to json.str("itemsSummaryJson", "[]").take(16000),
+                "subtotalMinor" to json.longVal("subtotalMinor", 0L).coerceAtLeast(0L),
+                "discountMinor" to json.longVal("discountMinor", 0L).coerceAtLeast(0L),
+                "taxMinor" to json.longVal("taxMinor", 0L).coerceAtLeast(0L),
+                "totalMinor" to json.longVal("totalMinor", 0L).coerceAtLeast(0L),
+                "validUntil" to json.longVal("validUntil", System.currentTimeMillis() + 7L * 86_400_000L).coerceAtLeast(0L),
+                "status" to json.strNonBlank("status", "DRAFT").take(30),
+                "convertedSaleId" to json.strOrNull("convertedSaleId")?.take(128),
+                "notes" to json.str("notes").take(500),
+                "createdBy" to json.strNonBlank("createdBy", "Staff").take(120),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             else -> return null
         }
 
@@ -1255,6 +1333,25 @@ class FirestoreSyncService(
             )
             "notifications" -> mapOf(
                 "read" to json.boolVal("read", false),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            "cash_shifts" -> mapOf(
+                "status" to json.strNonBlank("status", "CLOSED").take(30),
+                "expectedCashMinor" to json.longVal("expectedCashMinor", 0L).coerceAtLeast(0L),
+                "countedCashMinor" to json.longVal("countedCashMinor", 0L).coerceAtLeast(0L),
+                "varianceMinor" to json.longVal("varianceMinor", 0L),
+                "transferTotalMinor" to json.longVal("transferTotalMinor", 0L).coerceAtLeast(0L),
+                "cardTotalMinor" to json.longVal("cardTotalMinor", 0L).coerceAtLeast(0L),
+                "cashSalesMinor" to json.longVal("cashSalesMinor", 0L).coerceAtLeast(0L),
+                "cashExpensesMinor" to json.longVal("cashExpensesMinor", 0L).coerceAtLeast(0L),
+                "notes" to json.str("notes").take(500),
+                "closedAt" to json.longOrNull("closedAt"),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            "quotes" -> mapOf(
+                "status" to json.strNonBlank("status", "DRAFT").take(30),
+                "convertedSaleId" to json.strOrNull("convertedSaleId")?.take(128),
+                "notes" to json.str("notes").take(500),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             else -> return null // Immutable ledger collections (stock_movements, sale_items, audit_logs, etc.)

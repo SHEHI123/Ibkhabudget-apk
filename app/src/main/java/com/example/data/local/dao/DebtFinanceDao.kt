@@ -122,6 +122,9 @@ interface DebtFinanceDao {
     @Query("SELECT * FROM expenses WHERE businessId = :businessId ORDER BY transactionDate DESC")
     fun observeExpenses(businessId: String): Flow<List<ExpenseEntity>>
 
+    @Query("SELECT * FROM expenses WHERE businessId = :businessId ORDER BY transactionDate DESC")
+    suspend fun getExpensesOnce(businessId: String): List<ExpenseEntity>
+
     @Query("SELECT * FROM expenses WHERE id = :expenseId AND businessId = :businessId LIMIT 1")
     fun observeExpenseById(expenseId: String, businessId: String): Flow<ExpenseEntity?>
 

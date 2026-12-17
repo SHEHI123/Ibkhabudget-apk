@@ -504,7 +504,20 @@ export default function BillingPage() {
         {subscriptionPlans.map((plan) => {
           const priceMinor =
             cycle === "ANNUAL" ? plan.annualPriceMinor : plan.monthlyPriceMinor;
-          const quotas = resolvePlanQuotas(plan.code, subscriptionPlans).quotas;
+          const resolvedPlan = resolvePlanQuotas(plan.code, subscriptionPlans);
+          const quotas = resolvedPlan.quotas;
+          const planCaps = resolvedPlan.capabilities;
+          const capabilityBullets = [
+            planCaps.featureBulkImport ? "Bulk CSV product import" : null,
+            planCaps.featureQuotes ? "Proforma quotes & 1-click convert" : null,
+            planCaps.featureWholesale ? "Wholesale tier pricing in POS" : null,
+            planCaps.featureStarterReports ? "Expense, debt aging & VAT reports" : null,
+            planCaps.featureCashShifts ? "Cashier cash shifts & Z-Reports" : null,
+            planCaps.featureAutoReorder ? "1-click low-stock auto-reorder" : null,
+            planCaps.featureDeepAnalytics ? "Margin leaderboard & dead stock AI" : null,
+            planCaps.featureBranchTransfers ? "Multi-branch P&L, transfers & rollup" : null,
+            planCaps.featureAuditExport ? "1-click accountant audit workbook" : null
+          ].filter((x): x is string => Boolean(x));
           const isEffectiveCurrent = plan.code === currentPlanCode;
           const isRenewTarget =
             plan.code === entitlements.rawPlanCode &&
@@ -578,6 +591,12 @@ export default function BillingPage() {
                       ? "Unlimited PDF & Excel exports"
                       : `${quotas.monthlyExportLimit} monthly PDF/Excel exports`}
                   </li>
+                  {capabilityBullets.map((capLabel) => (
+                    <li key={capLabel} className="flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-brand-emerald" />
+                      {capLabel}
+                    </li>
+                  ))}
                 </ul>
               </div>
 

@@ -13,9 +13,11 @@ import {
   History,
   LayoutGrid,
   List,
+  Lock,
   PackagePlus,
   Search,
   Trash2,
+  Upload,
   X
 } from "lucide-react";
 import { ProductThumb, StatusPill } from "@/components/BrandMark";
@@ -28,14 +30,17 @@ import {
   formatDateTime,
   formatMoney,
   minorToEditableString,
-  parseMajorToMinor
+  parseMajorToMinor,
+  parseProductCsv
 } from "@/lib/finance";
 import { Product } from "@/lib/types";
 import {
   adjustProductStock,
+  bulkImportProductsRecord,
   createCategoryRecord,
   createProductRecord,
   deleteCategoryRecord,
+  transferStockBetweenBranchesRecord,
   updateProductRecord
 } from "@/lib/workspace-service";
 
@@ -51,11 +56,13 @@ export default function InventoryPage() {
     hasPermission,
     activeBusiness,
     activeBranchId,
+    branchFilterMode,
     branches,
     businessSettings,
     products,
     categories,
     stockMovements,
+    branchTransfers,
     entitlements,
     consumeExportQuota,
     notify
@@ -64,6 +71,7 @@ export default function InventoryPage() {
   const currency = activeBusiness?.currencyCode ?? "NGN";
   const planCode = entitlements.effectivePlanCode;
   const maxProductsAllowed = entitlements.limits.maxProducts;
+  const caps = entitlements.capabilities;
 
   const [tab, setTab] = useState<TabMode>("PRODUCTS");
   const [viewMode, setViewMode] = useState<"TABLE" | "GRID">("TABLE");
@@ -95,34 +103,53 @@ export default function InventoryPage() {
   const [adjustDirection, setAdjustDirection] = useState<"ADD" | "REMOVE">("ADD");
   const [adjustReason, setAdjustReason] = useState("");
   const [destBranch, setDestBranch] = useState("");
+  const [destBranchId, setDestBranchId] = useState("");
   const [savingAdjust, setSavingAdjust] = useState(false);
+
+  // Bulk CSV Import Modal (Starter+)
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [importingCsv, setImportingCsv] = useState(false);
 
   // Category Form
   const [catName, setCatName] = useState("");
   const [catDesc, setCatDesc] = useState("");
   const [savingCat, setSavingCat] = useState(false);
 
+  const filterSingleBranch =
+    branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
+  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+
+  // Quota always checks all non-archived products across the business
   const activeProducts = useMemo(() => products.filter((p) => !p.archived), [products]);
+  const branchScopedActiveProducts = useMemo(
+    () => activeProducts.filter((p) => inScopeBranch(p.branchId)),
+    [activeProducts, filterSingleBranch, activeBranchId]
+  );
   const lowStockCount = useMemo(
-    () => activeProducts.filter((p) => p.quantity > 0 && p.quantity <= p.minStockLevel).length,
-    [activeProducts]
+    () =>
+      branchScopedActiveProducts.filter(
+        (p) => p.quantity > 0 && p.quantity <= p.minStockLevel
+      ).length,
+    [branchScopedActiveProducts]
   );
   const outStockCount = useMemo(
-    () => activeProducts.filter((p) => p.quantity <= 0).length,
-    [activeProducts]
+    () => branchScopedActiveProducts.filter((p) => p.quantity <= 0).length,
+    [branchScopedActiveProducts]
   );
   const stockValuationMinor = useMemo(
     () =>
-      activeProducts.reduce(
+      branchScopedActiveProducts.reduce(
         (acc, p) => acc + Math.max(0, p.quantity) * p.purchasePriceMinor,
         0
       ),
-    [activeProducts]
+    [branchScopedActiveProducts]
   );
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
+      if (!inScopeBranch(p.branchId)) return false;
       if (Boolean(p.archived) !== showArchived) return false;
       if (categoryFilter !== "ALL" && p.categoryName !== categoryFilter) return false;
       if (!q) return true;
@@ -133,7 +160,9 @@ export default function InventoryPage() {
         p.categoryName.toLowerCase().includes(q)
       );
     });
-  }, [products, showArchived, categoryFilter, search]);
+  }, [products, showArchived, categoryFilter, search, filterSingleBranch, activeBranchId]);
+
+  const parsedCsv = useMemo(() => (csvText.trim() ? parseProductCsv(csvText) : { rows: [], errors: [] }), [csvText]);
 
   const actorName = activeOperatorName;
 
@@ -257,35 +286,94 @@ export default function InventoryPage() {
       notify("Enter a positive quantity.", "error");
       return;
     }
-    const delta =
-      movementType === "RESTOCK"
-        ? rawQty
-        : movementType === "DAMAGE" || movementType === "EXPIRED" || movementType === "TRANSFER"
-          ? -rawQty
-          : adjustDirection === "ADD"
-            ? rawQty
-            : -rawQty;
 
     setSavingAdjust(true);
     try {
-      await adjustProductStock(db, {
-        product: adjustTarget,
-        movementType,
-        quantityDelta: delta,
-        reason: adjustReason,
-        performedBy: actorName,
-        allowNegativeStock: businessSettings?.allowNegativeStock ?? false,
-        destinationBranchName: movementType === "TRANSFER" ? destBranch : undefined
-      });
-      notify("Stock quantity adjusted and logged.", "success");
+      if (movementType === "TRANSFER" && caps.featureBranchTransfers && branches.length > 1) {
+        const targetBranchObj = branches.find((b) => b.id === destBranchId);
+        if (!targetBranchObj) {
+          throw new Error("Select a valid destination branch.");
+        }
+        const fromBranchObj = branches.find((b) => b.id === adjustTarget.branchId) ?? branches[0];
+        await transferStockBetweenBranchesRecord(db, {
+          sourceProduct: adjustTarget,
+          allBusinessProducts: products,
+          fromBranchId: fromBranchObj?.id || activeBranchId,
+          fromBranchName: fromBranchObj?.name || "Main Branch",
+          toBranchId: targetBranchObj.id,
+          toBranchName: targetBranchObj.name,
+          quantity: rawQty,
+          notes: adjustReason,
+          performedBy: actorName,
+          allowNegativeStock: businessSettings?.allowNegativeStock ?? false
+        });
+        notify(`Transferred ${rawQty} ${adjustTarget.unit} to ${targetBranchObj.name}.`, "success");
+      } else {
+        if (movementType === "TRANSFER" && !caps.featureBranchTransfers) {
+          throw new Error("Branch-to-branch stock transfers require Business Plus plan.");
+        }
+        const delta =
+          movementType === "RESTOCK"
+            ? rawQty
+            : movementType === "DAMAGE" || movementType === "EXPIRED" || movementType === "TRANSFER"
+              ? -rawQty
+              : adjustDirection === "ADD"
+                ? rawQty
+                : -rawQty;
+
+        await adjustProductStock(db, {
+          product: adjustTarget,
+          movementType,
+          quantityDelta: delta,
+          reason: adjustReason,
+          performedBy: actorName,
+          allowNegativeStock: businessSettings?.allowNegativeStock ?? false,
+          destinationBranchName: movementType === "TRANSFER" ? destBranch : undefined
+        });
+        notify("Stock quantity adjusted and logged.", "success");
+      }
       setAdjustTarget(null);
       setAdjustQty("");
       setAdjustReason("");
       setDestBranch("");
+      setDestBranchId("");
     } catch (err) {
       notify(friendlyFirebaseError(err), "error");
     } finally {
       setSavingAdjust(false);
+    }
+  }
+
+  async function handleBulkCsvImport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!db || !activeBusiness) return;
+    if (!caps.featureBulkImport) {
+      notify("Bulk CSV import requires Starter plan or higher.", "error");
+      return;
+    }
+    if (parsedCsv.rows.length === 0) {
+      notify("Paste or upload valid CSV rows first.", "error");
+      return;
+    }
+    setImportingCsv(true);
+    try {
+      const count = await bulkImportProductsRecord(db, {
+        ownerUserId: tenantOwnerId,
+        businessId: activeBusiness.id,
+        branchId: activeBranchId,
+        rows: parsedCsv.rows,
+        performedBy: actorName,
+        maxProductsAllowed,
+        activeProductCount: activeProducts.length,
+        planCode
+      });
+      notify(`Imported ${count} product(s) from CSV.`, "success");
+      setCsvModalOpen(false);
+      setCsvText("");
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setImportingCsv(false);
     }
   }
 
@@ -394,6 +482,18 @@ export default function InventoryPage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-brand-emerald" /> Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() => setCsvModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+          >
+            {!caps.featureBulkImport ? (
+              <Lock className="h-3.5 w-3.5 text-amber-500" />
+            ) : (
+              <Upload className="h-3.5 w-3.5 text-brand-emerald" />
+            )}
+            Bulk CSV Import
           </button>
           <button
             type="button"
@@ -768,26 +868,64 @@ export default function InventoryPage() {
       )}
 
       {tab === "MOVEMENTS" && (
-        <div className="overflow-hidden rounded-2xl border border-brand-border bg-white shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-          <div className="flex items-center gap-2 border-b border-brand-border px-4 py-3 dark:border-brand-darkBorder">
-            <History className="h-4 w-4 text-brand-emerald" />
-            <h2 className="font-display text-sm font-bold">Stock Movement Ledger</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-brand-border bg-brand-bg text-xs uppercase text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkBg">
-                <tr>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Product</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3 text-right">Delta</th>
-                  <th className="px-4 py-3 text-right">After</th>
-                  <th className="px-4 py-3">Reason</th>
-                  <th className="px-4 py-3">By</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-brand-border dark:divide-brand-darkBorder">
-                {stockMovements.slice(0, 120).map((m) => (
+        <div className="space-y-5">
+          {branchTransfers.length > 0 && (
+            <div className="overflow-hidden rounded-2xl border border-brand-border bg-white shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+              <div className="flex items-center gap-2 border-b border-brand-border px-4 py-3 dark:border-brand-darkBorder">
+                <ArrowLeftRight className="h-4 w-4 text-brand-emerald" />
+                <h2 className="font-display text-sm font-bold">
+                  Inter-Branch Transfers ({branchTransfers.length})
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-brand-border bg-brand-bg uppercase text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkBg">
+                    <tr>
+                      <th className="px-4 py-2.5">Date</th>
+                      <th className="px-4 py-2.5">Product</th>
+                      <th className="px-4 py-2.5">Route</th>
+                      <th className="px-4 py-2.5 text-right">Qty</th>
+                      <th className="px-4 py-2.5">By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-brand-border dark:divide-brand-darkBorder">
+                    {branchTransfers.slice(0, 25).map((t) => (
+                      <tr key={t.id}>
+                        <td className="px-4 py-2.5 text-brand-muted">{formatDateTime(t.createdAt)}</td>
+                        <td className="px-4 py-2.5 font-semibold">{t.productName}</td>
+                        <td className="px-4 py-2.5">
+                          {t.fromBranchName} → {t.toBranchName}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-bold">{t.quantity}</td>
+                        <td className="px-4 py-2.5">{t.performedBy}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-hidden rounded-2xl border border-brand-border bg-white shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+            <div className="flex items-center gap-2 border-b border-brand-border px-4 py-3 dark:border-brand-darkBorder">
+              <History className="h-4 w-4 text-brand-emerald" />
+              <h2 className="font-display text-sm font-bold">Stock Movement Ledger</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-brand-border bg-brand-bg text-xs uppercase text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkBg">
+                  <tr>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Product</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3 text-right">Delta</th>
+                    <th className="px-4 py-3 text-right">After</th>
+                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3">By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-brand-border dark:divide-brand-darkBorder">
+                  {stockMovements.slice(0, 120).map((m) => (
                   <tr key={m.id}>
                     <td className="px-4 py-2.5 text-xs text-brand-muted">
                       {formatDateTime(m.createdAt)}
@@ -820,6 +958,7 @@ export default function InventoryPage() {
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}
@@ -1052,20 +1191,47 @@ export default function InventoryPage() {
               )}
               {movementType === "TRANSFER" && (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Destination Branch</label>
-                  <input
-                    type="text"
-                    value={destBranch}
-                    onChange={(e) => setDestBranch(e.target.value)}
-                    list="branch-suggestions"
-                    placeholder="Branch name"
-                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                  />
-                  <datalist id="branch-suggestions">
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.name} />
-                    ))}
-                  </datalist>
+                  {!caps.featureBranchTransfers ? (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                      <p className="font-bold">Business Plus Required</p>
+                      <p className="mt-0.5">
+                        Atomic inter-branch stock transfers require Business Plus.{" "}
+                        <Link href="/app/billing" className="font-bold underline">
+                          Upgrade now
+                        </Link>
+                      </p>
+                    </div>
+                  ) : branches.length > 1 ? (
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">Destination Branch *</label>
+                      <select
+                        required
+                        value={destBranchId}
+                        onChange={(e) => setDestBranchId(e.target.value)}
+                        className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                      >
+                        <option value="">Select destination branch</option>
+                        {branches
+                          .filter((b) => b.id !== adjustTarget.branchId)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">Destination Branch</label>
+                      <input
+                        type="text"
+                        value={destBranch}
+                        onChange={(e) => setDestBranch(e.target.value)}
+                        placeholder="Add a second branch in Branches & Staff first"
+                        className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
               <div>
@@ -1101,12 +1267,135 @@ export default function InventoryPage() {
               </button>
               <button
                 type="submit"
-                disabled={savingAdjust}
+                disabled={savingAdjust || (movementType === "TRANSFER" && !caps.featureBranchTransfers)}
                 className="rounded-xl bg-brand-emerald px-5 py-2 text-xs font-bold text-white disabled:opacity-60"
               >
-                {savingAdjust ? "Saving..." : "Apply Adjustment"}
+                {savingAdjust
+                  ? "Saving..."
+                  : movementType === "TRANSFER" && branches.length > 1
+                    ? "Transfer Stock"
+                    : "Apply Adjustment"}
               </button>
             </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bulk CSV Import Modal (Starter+) */}
+      {csvModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <form
+            onSubmit={handleBulkCsvImport}
+            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface"
+          >
+            <div className="flex items-center justify-between pb-3">
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                <Upload className="h-5 w-5 text-brand-emerald" /> Bulk CSV Product Import
+              </h2>
+              <button type="button" onClick={() => setCsvModalOpen(false)} aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {!caps.featureBulkImport ? (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <p className="font-bold">Starter Plan &amp; Higher Feature</p>
+                <p className="mt-1">
+                  Import dozens or hundreds of products at once via CSV on Starter, Professional, or
+                  Business Plus. Your current plan ({planCode}) allows manual item entry only.
+                </p>
+                <Link
+                  href="/app/billing"
+                  className="mt-3 inline-flex rounded-lg bg-brand-deep px-4 py-2 font-bold text-white"
+                >
+                  Upgrade to Starter
+                </Link>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-brand-bg p-3 text-xs dark:bg-brand-darkBg">
+                  <span>
+                    Columns: <code>name,category,sku,barcode,cost,selling,wholesale,qty,min,unit</code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sample =
+                        "name,category,sku,barcode,cost,selling,wholesale,qty,min,unit\nPeak Milk 400g,Groceries,MILK-400,,1800,2300,2150,40,10,tin\nGolden Penny Pasta,Groceries,PASTA-500,,850,1150,1050,60,15,pack";
+                      const blob = new Blob([sample], { type: "text/csv;charset=utf-8" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "ibkha_products_template.csv";
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}
+                    className="rounded-lg bg-brand-surfaceTint px-2.5 py-1 font-bold text-brand-deep dark:bg-brand-darkSurfaceVariant dark:text-brand-emeraldLight"
+                  >
+                    Download Template CSV
+                  </button>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Upload .csv File</label>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      file.text().then((txt) => setCsvText(txt));
+                    }}
+                    className="w-full text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Or Paste CSV Rows</label>
+                  <textarea
+                    rows={6}
+                    value={csvText}
+                    onChange={(e) => setCsvText(e.target.value)}
+                    placeholder="name,category,sku,barcode,cost,selling,wholesale,qty,min,unit&#10;Milo 500g,Beverages,MILO-500,,3200,3900,3700,25,5,tin"
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg p-3 font-mono text-xs outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+
+                {csvText.trim() && (
+                  <div className="rounded-xl border border-brand-border p-3 text-xs dark:border-brand-darkBorder">
+                    <p className="font-bold">
+                      Ready to import:{" "}
+                      <span className="text-brand-emerald">{parsedCsv.rows.length} product(s)</span>
+                      {maxProductsAllowed > 0 && (
+                        <span className="ml-2 text-brand-muted">
+                          (Plan cap: {activeProducts.length + parsedCsv.rows.length} / {maxProductsAllowed})
+                        </span>
+                      )}
+                    </p>
+                    {parsedCsv.errors.length > 0 && (
+                      <p className="mt-1 text-red-600">{parsedCsv.errors.slice(0, 3).join(" • ")}</p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setCsvModalOpen(false)}
+                    className="rounded-xl border border-brand-border px-4 py-2 text-xs font-semibold dark:border-brand-darkBorder"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={importingCsv || parsedCsv.rows.length === 0}
+                    className="rounded-xl bg-brand-emerald px-5 py-2 text-xs font-bold text-white disabled:opacity-60"
+                  >
+                    {importingCsv ? "Importing..." : `Import ${parsedCsv.rows.length} Products`}
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
         </div>
       )}

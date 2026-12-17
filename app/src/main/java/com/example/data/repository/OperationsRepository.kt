@@ -5,6 +5,8 @@ import com.example.core.finance.FinanceEngine
 import com.example.core.security.SecurityUtils
 import com.example.data.local.IbKhaDatabase
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BranchTransferEntity
+import com.example.data.local.entity.CashShiftEntity
 import com.example.data.local.entity.CashTransactionEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerDebtEntity
@@ -15,6 +17,7 @@ import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.PurchaseEntity
 import com.example.data.local.entity.PurchaseItemEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.SaleItemEntity
@@ -27,6 +30,19 @@ import com.example.data.local.entity.ExpenseCategoryEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+data class BulkCsvProductRow(
+    val name: String,
+    val categoryName: String = "General",
+    val sku: String = "",
+    val barcode: String = "",
+    val purchasePriceMinor: Long = 0L,
+    val sellingPriceMinor: Long = 0L,
+    val wholesalePriceMinor: Long = 0L,
+    val quantity: Double = 0.0,
+    val minStockLevel: Double = 5.0,
+    val unit: String = "pcs"
+)
 
 data class CartLineRequest(
     val productId: String,
@@ -1407,6 +1423,502 @@ class OperationsRepository(
         put("details", a.details)
     }.toString()
 
+    // --- WORKFLOWS: BULK CSV IMPORT, BRANCH TRANSFERS, CASH SHIFTS, PROFORMA QUOTES ---
+
+    suspend fun bulkImportProducts(
+        userId: String,
+        businessId: String,
+        branchId: String,
+        rows: List<BulkCsvProductRow>,
+        performedBy: String
+    ): Result<Int> {
+        val validRows = rows.filter { it.name.isNotBlank() }
+        if (validRows.isEmpty()) return Result.failure(IllegalArgumentException("No valid product rows to import"))
+
+        val ownerUserId = authDao.getBusiness(businessId)?.ownerUserId?.takeIf { it.isNotBlank() } ?: userId
+        val sub = govDao.getSubscriptionForUser(ownerUserId)
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        if (!ent.capabilities.featureBulkImport) {
+            return Result.failure(IllegalStateException("Bulk CSV Import requires Starter plan or higher."))
+        }
+        val maxProducts = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(ent.limits.maxProducts)
+        val currentCount = invDao.countActiveProducts(businessId)
+        if (currentCount + validRows.size > maxProducts) {
+            val remaining = (maxProducts - currentCount).coerceAtLeast(0)
+            return Result.failure(
+                IllegalStateException("CSV has ${validRows.size} products but only $remaining product slot(s) remain on ${ent.effectivePlan.name} ($maxProducts max).")
+            )
+        }
+
+        val existingSkus = invDao.getActiveProductsOnce(businessId).map { it.sku.uppercase() }.toMutableSet()
+        val now = System.currentTimeMillis()
+        var imported = 0
+
+        db.withTransaction {
+            validRows.forEach { row ->
+                var candidateSku = row.sku.trim().ifBlank { SecurityUtils.generateSku() }.uppercase()
+                while (candidateSku in existingSkus) {
+                    candidateSku = "${candidateSku.take(12)}-${SecurityUtils.newUuid().take(4).uppercase()}"
+                }
+                existingSkus.add(candidateSku)
+
+                val product = ProductEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = branchId,
+                    categoryName = row.categoryName.trim().ifBlank { "General" },
+                    name = row.name.trim(),
+                    sku = candidateSku,
+                    barcode = row.barcode.trim(),
+                    purchasePriceMinor = row.purchasePriceMinor.coerceAtLeast(0L),
+                    sellingPriceMinor = row.sellingPriceMinor.coerceAtLeast(0L),
+                    wholesalePriceMinor = row.wholesalePriceMinor.coerceAtLeast(0L),
+                    quantity = row.quantity.coerceAtLeast(0.0),
+                    minStockLevel = row.minStockLevel.coerceAtLeast(0.0),
+                    unit = row.unit.trim().ifBlank { "pcs" },
+                    createdAt = now,
+                    updatedAt = now
+                )
+                invDao.insertProduct(product)
+                enqueueSync(businessId, "products", product.id, "UPSERT", productJson(product))
+                if (product.quantity > 0.0) {
+                    val openingMove = StockMovementEntity(
+                        id = SecurityUtils.newUuid(),
+                        businessId = businessId,
+                        branchId = branchId,
+                        productId = product.id,
+                        productName = product.name,
+                        movementType = "OPENING_STOCK",
+                        quantityDelta = product.quantity,
+                        quantityAfter = product.quantity,
+                        unitCostMinor = product.purchasePriceMinor,
+                        reason = "CSV bulk import",
+                        performedBy = performedBy,
+                        createdAt = now
+                    )
+                    invDao.insertStockMovement(openingMove)
+                    enqueueSync(businessId, "stock_movements", openingMove.id, "UPSERT", stockMovementJson(openingMove))
+                }
+                imported++
+            }
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = performedBy,
+                actorRole = "STAFF",
+                action = "BULK_CSV_IMPORT",
+                entityType = "products",
+                entityId = businessId,
+                details = "Imported $imported product(s) from CSV",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+        }
+        onScheduleSync()
+        return Result.success(imported)
+    }
+
+    suspend fun transferStockBetweenBranches(
+        userId: String,
+        businessId: String,
+        fromBranchId: String,
+        fromBranchName: String,
+        toBranchId: String,
+        toBranchName: String,
+        productId: String,
+        quantity: Double,
+        notes: String,
+        performedBy: String
+    ): Result<BranchTransferEntity> {
+        if (fromBranchId.isBlank() || toBranchId.isBlank() || fromBranchId == toBranchId) {
+            return Result.failure(IllegalArgumentException("Select two different branches for transfer"))
+        }
+        if (quantity <= 0.0) {
+            return Result.failure(IllegalArgumentException("Transfer quantity must be greater than zero"))
+        }
+        val ownerUserId = authDao.getBusiness(businessId)?.ownerUserId?.takeIf { it.isNotBlank() } ?: userId
+        val sub = govDao.getSubscriptionForUser(ownerUserId)
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        if (!ent.capabilities.featureBranchTransfers) {
+            return Result.failure(IllegalStateException("Inter-branch stock transfers require Business Plus plan."))
+        }
+
+        val source = invDao.getProductById(productId, businessId)
+            ?: return Result.failure(IllegalStateException("Source product not found"))
+        if (source.quantity < quantity) {
+            return Result.failure(IllegalStateException("Insufficient stock (${source.quantity} ${source.unit} available in ${fromBranchName.ifBlank { "source branch" }})"))
+        }
+
+        val now = System.currentTimeMillis()
+        val transferId = SecurityUtils.newUuid()
+        val allProducts = invDao.getActiveProductsOnce(businessId)
+        val sourceSkuBase = source.sku.substringBefore("-BR-")
+        val existingDest = allProducts.firstOrNull { p ->
+            p.id != source.id &&
+                p.branchId == toBranchId &&
+                (p.name.equals(source.name, ignoreCase = true) ||
+                    p.sku.substringBefore("-BR-").equals(sourceSkuBase, ignoreCase = true))
+        }
+
+        val transfer = BranchTransferEntity(
+            id = transferId,
+            businessId = businessId,
+            fromBranchId = fromBranchId,
+            fromBranchName = fromBranchName.ifBlank { "Source Branch" },
+            toBranchId = toBranchId,
+            toBranchName = toBranchName.ifBlank { "Destination Branch" },
+            productId = source.id,
+            productName = source.name,
+            quantity = quantity,
+            notes = notes.trim(),
+            performedBy = performedBy,
+            createdAt = now
+        )
+
+        db.withTransaction {
+            val updatedSource = source.copy(
+                quantity = (source.quantity - quantity).coerceAtLeast(0.0),
+                updatedAt = now,
+                syncStatus = "PENDING"
+            )
+            invDao.updateProduct(updatedSource)
+            enqueueSync(businessId, "products", updatedSource.id, "UPSERT", productJson(updatedSource))
+
+            val outMove = StockMovementEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                branchId = fromBranchId,
+                productId = source.id,
+                productName = source.name,
+                movementType = "TRANSFER_OUT",
+                quantityDelta = -quantity,
+                quantityAfter = updatedSource.quantity,
+                unitCostMinor = source.purchasePriceMinor,
+                reason = "Transfer to $toBranchName${if (notes.isNotBlank()) ": $notes" else ""}",
+                referenceId = transferId,
+                performedBy = performedBy,
+                createdAt = now
+            )
+            invDao.insertStockMovement(outMove)
+            enqueueSync(businessId, "stock_movements", outMove.id, "UPSERT", stockMovementJson(outMove))
+
+            val destProduct = if (existingDest != null) {
+                val updatedDest = existingDest.copy(
+                    quantity = existingDest.quantity + quantity,
+                    updatedAt = now,
+                    syncStatus = "PENDING"
+                )
+                invDao.updateProduct(updatedDest)
+                updatedDest
+            } else {
+                val existingSkus = allProducts.map { it.sku.uppercase() }.toSet()
+                var destSku = "${sourceSkuBase.take(24)}-BR-${toBranchId.take(4).uppercase()}"
+                var counter = 1
+                while (destSku.uppercase() in existingSkus) {
+                    destSku = "${sourceSkuBase.take(20)}-BR-${toBranchId.take(3).uppercase()}$counter"
+                    counter++
+                }
+                val createdDest = ProductEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = toBranchId,
+                    categoryId = source.categoryId,
+                    categoryName = source.categoryName,
+                    name = source.name,
+                    sku = destSku,
+                    barcode = source.barcode,
+                    imageUri = source.imageUri,
+                    purchasePriceMinor = source.purchasePriceMinor,
+                    sellingPriceMinor = source.sellingPriceMinor,
+                    wholesalePriceMinor = source.wholesalePriceMinor,
+                    quantity = quantity,
+                    minStockLevel = source.minStockLevel,
+                    unit = source.unit,
+                    expiryDate = source.expiryDate,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                invDao.insertProduct(createdDest)
+                createdDest
+            }
+            enqueueSync(businessId, "products", destProduct.id, "UPSERT", productJson(destProduct))
+
+            val inMove = StockMovementEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                branchId = toBranchId,
+                productId = destProduct.id,
+                productName = destProduct.name,
+                movementType = "TRANSFER_IN",
+                quantityDelta = quantity,
+                quantityAfter = destProduct.quantity,
+                unitCostMinor = destProduct.purchasePriceMinor,
+                reason = "Received from $fromBranchName${if (notes.isNotBlank()) ": $notes" else ""}",
+                referenceId = transferId,
+                performedBy = performedBy,
+                createdAt = now
+            )
+            invDao.insertStockMovement(inMove)
+            enqueueSync(businessId, "stock_movements", inMove.id, "UPSERT", stockMovementJson(inMove))
+
+            govDao.insertBranchTransfer(transfer)
+            enqueueSync(businessId, "branch_transfers", transfer.id, "UPSERT", buildJsonObject {
+                put("businessId", transfer.businessId)
+                put("fromBranchId", transfer.fromBranchId)
+                put("fromBranchName", transfer.fromBranchName)
+                put("toBranchId", transfer.toBranchId)
+                put("toBranchName", transfer.toBranchName)
+                put("productId", transfer.productId)
+                put("productName", transfer.productName)
+                put("quantity", transfer.quantity)
+                put("notes", transfer.notes)
+                put("performedBy", transfer.performedBy)
+            }.toString())
+
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = performedBy,
+                actorRole = "STAFF",
+                action = "BRANCH_TRANSFER",
+                entityType = "branch_transfers",
+                entityId = transfer.id,
+                details = "${source.name} x$quantity: $fromBranchName -> $toBranchName",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+        }
+        onScheduleSync()
+        return Result.success(transfer)
+    }
+
+    suspend fun openCashShift(
+        userId: String,
+        businessId: String,
+        branchId: String,
+        operatorName: String,
+        openingFloatMinor: Long,
+        notes: String = ""
+    ): Result<CashShiftEntity> {
+        val ownerUserId = authDao.getBusiness(businessId)?.ownerUserId?.takeIf { it.isNotBlank() } ?: userId
+        val sub = govDao.getSubscriptionForUser(ownerUserId)
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        if (!ent.capabilities.featureCashShifts) {
+            return Result.failure(IllegalStateException("Cash Drawer Shifts & Z-Reports require Professional plan or higher."))
+        }
+        val now = System.currentTimeMillis()
+        val shift = CashShiftEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            branchId = branchId,
+            operatorName = operatorName.ifBlank { "Staff" },
+            status = "OPEN",
+            openingFloatMinor = openingFloatMinor.coerceAtLeast(0L),
+            notes = notes.trim(),
+            openedAt = now,
+            createdAt = now,
+            updatedAt = now
+        )
+        db.withTransaction {
+            govDao.insertCashShift(shift)
+            enqueueSync(businessId, "cash_shifts", shift.id, "UPSERT", cashShiftJson(shift))
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = shift.operatorName,
+                actorRole = "STAFF",
+                action = "CASH_SHIFT_OPENED",
+                entityType = "cash_shifts",
+                entityId = shift.id,
+                details = "Opening float ${shift.openingFloatMinor} minor",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+        }
+        onScheduleSync()
+        return Result.success(shift)
+    }
+
+    suspend fun closeCashShift(
+        businessId: String,
+        shiftId: String,
+        countedCashMinor: Long,
+        cashSalesMinor: Long,
+        cashExpensesMinor: Long,
+        transferTotalMinor: Long,
+        cardTotalMinor: Long,
+        notes: String,
+        closedBy: String
+    ): Result<CashShiftEntity> {
+        val existing = govDao.getCashShift(shiftId, businessId)
+            ?: return Result.failure(IllegalStateException("Cash shift not found"))
+        val expected = (existing.openingFloatMinor + cashSalesMinor - cashExpensesMinor).coerceAtLeast(0L)
+        val counted = countedCashMinor.coerceAtLeast(0L)
+        val variance = counted - expected
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = "CLOSED",
+            expectedCashMinor = expected,
+            countedCashMinor = counted,
+            varianceMinor = variance,
+            transferTotalMinor = transferTotalMinor.coerceAtLeast(0L),
+            cardTotalMinor = cardTotalMinor.coerceAtLeast(0L),
+            cashSalesMinor = cashSalesMinor.coerceAtLeast(0L),
+            cashExpensesMinor = cashExpensesMinor.coerceAtLeast(0L),
+            notes = notes.trim(),
+            closedAt = now,
+            updatedAt = now,
+            syncStatus = "PENDING"
+        )
+        db.withTransaction {
+            govDao.updateCashShift(updated)
+            enqueueSync(businessId, "cash_shifts", updated.id, "UPSERT", cashShiftJson(updated))
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = closedBy,
+                actorRole = "STAFF",
+                action = "CASH_SHIFT_CLOSED",
+                entityType = "cash_shifts",
+                entityId = updated.id,
+                details = "Expected $expected, Counted $counted, Variance $variance",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+        }
+        onScheduleSync()
+        return Result.success(updated)
+    }
+
+    suspend fun saveQuote(
+        userId: String,
+        businessId: String,
+        branchId: String,
+        customerId: String?,
+        customerName: String,
+        customerPhone: String,
+        itemsSummaryJson: String,
+        subtotalMinor: Long,
+        discountMinor: Long,
+        taxMinor: Long,
+        totalMinor: Long,
+        validDays: Int,
+        notes: String,
+        createdBy: String
+    ): Result<QuoteEntity> {
+        val ownerUserId = authDao.getBusiness(businessId)?.ownerUserId?.takeIf { it.isNotBlank() } ?: userId
+        val sub = govDao.getSubscriptionForUser(ownerUserId)
+        val plans = govDao.getSubscriptionPlansOnce()
+        val ent = com.example.core.security.SubscriptionEntitlements.resolveEffectiveEntitlements(sub, plans)
+        if (!ent.capabilities.featureQuotes) {
+            return Result.failure(IllegalStateException("Proforma Quotes require Starter plan or higher."))
+        }
+        val now = System.currentTimeMillis()
+        val quote = QuoteEntity(
+            id = SecurityUtils.newUuid(),
+            businessId = businessId,
+            branchId = branchId,
+            quoteNumber = SecurityUtils.generateInvoiceNumber("QT"),
+            customerId = customerId,
+            customerName = customerName.ifBlank { "Walk-in Customer" },
+            customerPhone = customerPhone.trim(),
+            itemsSummaryJson = itemsSummaryJson,
+            subtotalMinor = subtotalMinor.coerceAtLeast(0L),
+            discountMinor = discountMinor.coerceAtLeast(0L),
+            taxMinor = taxMinor.coerceAtLeast(0L),
+            totalMinor = totalMinor.coerceAtLeast(0L),
+            validUntil = now + validDays.coerceIn(1, 90) * 86_400_000L,
+            status = "SENT",
+            notes = notes.trim(),
+            createdBy = createdBy.ifBlank { "Staff" },
+            createdAt = now,
+            updatedAt = now
+        )
+        db.withTransaction {
+            govDao.insertQuote(quote)
+            enqueueSync(businessId, "quotes", quote.id, "UPSERT", quoteJson(quote))
+            val audit = AuditLogEntity(
+                id = SecurityUtils.newUuid(),
+                businessId = businessId,
+                actorName = quote.createdBy,
+                actorRole = "STAFF",
+                action = "QUOTE_CREATED",
+                entityType = "quotes",
+                entityId = quote.id,
+                details = "${quote.quoteNumber} for ${quote.customerName} • ${quote.totalMinor} minor",
+                createdAt = now
+            )
+            govDao.insertAuditLog(audit)
+            enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+        }
+        onScheduleSync()
+        return Result.success(quote)
+    }
+
+    suspend fun markQuoteConverted(
+        businessId: String,
+        quoteId: String,
+        convertedSaleId: String
+    ) {
+        val existing = govDao.getQuote(quoteId, businessId) ?: return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = "CONVERTED",
+            convertedSaleId = convertedSaleId,
+            updatedAt = now,
+            syncStatus = "PENDING"
+        )
+        db.withTransaction {
+            govDao.updateQuote(updated)
+            enqueueSync(businessId, "quotes", updated.id, "UPSERT", quoteJson(updated))
+        }
+        onScheduleSync()
+    }
+
+    private fun cashShiftJson(s: CashShiftEntity): String = buildJsonObject {
+        put("businessId", s.businessId)
+        put("branchId", s.branchId)
+        put("operatorName", s.operatorName)
+        put("status", s.status)
+        put("openingFloatMinor", s.openingFloatMinor)
+        put("expectedCashMinor", s.expectedCashMinor)
+        put("countedCashMinor", s.countedCashMinor)
+        put("varianceMinor", s.varianceMinor)
+        put("transferTotalMinor", s.transferTotalMinor)
+        put("cardTotalMinor", s.cardTotalMinor)
+        put("cashSalesMinor", s.cashSalesMinor)
+        put("cashExpensesMinor", s.cashExpensesMinor)
+        put("notes", s.notes)
+        put("openedAt", s.openedAt)
+        s.closedAt?.let { put("closedAt", it) }
+    }.toString()
+
+    private fun quoteJson(q: QuoteEntity): String = buildJsonObject {
+        put("businessId", q.businessId)
+        put("branchId", q.branchId)
+        put("quoteNumber", q.quoteNumber)
+        if (!q.customerId.isNullOrBlank()) put("customerId", q.customerId)
+        put("customerName", q.customerName)
+        put("customerPhone", q.customerPhone)
+        put("itemsSummaryJson", q.itemsSummaryJson)
+        put("subtotalMinor", q.subtotalMinor)
+        put("discountMinor", q.discountMinor)
+        put("taxMinor", q.taxMinor)
+        put("totalMinor", q.totalMinor)
+        put("validUntil", q.validUntil)
+        put("status", q.status)
+        if (!q.convertedSaleId.isNullOrBlank()) put("convertedSaleId", q.convertedSaleId)
+        put("notes", q.notes)
+        put("createdBy", q.createdBy)
+    }.toString()
+
     // --- OBSERVATION STREAMS ---
     fun observeCategories(businessId: String): Flow<List<CategoryEntity>> = invDao.observeCategories(businessId)
     fun observeActiveProducts(businessId: String): Flow<List<ProductEntity>> = invDao.observeActiveProducts(businessId)
@@ -1433,4 +1945,7 @@ class OperationsRepository(
     fun observeExpense(expenseId: String, businessId: String): Flow<ExpenseEntity?> = debtDao.observeExpenseById(expenseId, businessId)
     fun observeExpenseCategories(businessId: String): Flow<List<ExpenseCategoryEntity>> = debtDao.observeExpenseCategories(businessId)
     fun observeCashTransactions(businessId: String): Flow<List<CashTransactionEntity>> = debtDao.observeCashTransactions(businessId)
+    fun observeBranchTransfers(businessId: String): Flow<List<BranchTransferEntity>> = govDao.observeBranchTransfers(businessId)
+    fun observeCashShifts(businessId: String): Flow<List<CashShiftEntity>> = govDao.observeCashShifts(businessId)
+    fun observeQuotes(businessId: String): Flow<List<QuoteEntity>> = govDao.observeQuotes(businessId)
 }

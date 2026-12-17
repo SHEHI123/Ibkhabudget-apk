@@ -428,7 +428,67 @@ service cloud.firestore {
         (!('maxBranches' in d) || d.maxBranches is int) &&
         (!('maxStaff' in d) || d.maxStaff is int) &&
         (!('monthlyExportLimit' in d) || d.monthlyExportLimit is int) &&
+        (!('featureBulkImport' in d) || d.featureBulkImport is bool) &&
+        (!('featureQuotes' in d) || d.featureQuotes is bool) &&
+        (!('featureWholesale' in d) || d.featureWholesale is bool) &&
+        (!('featureStarterReports' in d) || d.featureStarterReports is bool) &&
+        (!('featureCashShifts' in d) || d.featureCashShifts is bool) &&
+        (!('featureAutoReorder' in d) || d.featureAutoReorder is bool) &&
+        (!('featureDeepAnalytics' in d) || d.featureDeepAnalytics is bool) &&
+        (!('featureBranchTransfers' in d) || d.featureBranchTransfers is bool) &&
+        (!('featureAuditExport' in d) || d.featureAuditExport is bool) &&
         d.featuresSummary is string && d.featuresSummary.size() <= 500 &&
+        isValidTs(d.createdAt) && isValidTs(d.updatedAt);
+    }
+
+    function isValidBranchTransfer(d) {
+      return isValidId(d.ownerUserId) && isValidId(d.businessId) &&
+        isValidId(d.fromBranchId) &&
+        d.fromBranchName is string && d.fromBranchName.size() >= 1 && d.fromBranchName.size() <= 120 &&
+        isValidId(d.toBranchId) &&
+        d.toBranchName is string && d.toBranchName.size() >= 1 && d.toBranchName.size() <= 120 &&
+        isValidId(d.productId) &&
+        d.productName is string && d.productName.size() >= 1 && d.productName.size() <= 160 &&
+        isNonNegNum(d.quantity) && d.quantity > 0 &&
+        d.notes is string && d.notes.size() <= 500 &&
+        d.performedBy is string && d.performedBy.size() <= 120 &&
+        isValidTs(d.createdAt) && isValidTs(d.updatedAt);
+    }
+
+    function isValidCashShift(d) {
+      return isValidId(d.ownerUserId) && isValidId(d.businessId) &&
+        d.branchId is string && d.branchId.size() <= 128 &&
+        d.operatorName is string && d.operatorName.size() >= 1 && d.operatorName.size() <= 120 &&
+        d.status in ['OPEN', 'CLOSED'] &&
+        isNonNegInt(d.openingFloatMinor) &&
+        d.expectedCashMinor is int &&
+        isNonNegInt(d.countedCashMinor) &&
+        d.varianceMinor is int &&
+        isNonNegInt(d.transferTotalMinor) &&
+        isNonNegInt(d.cardTotalMinor) &&
+        isNonNegInt(d.cashSalesMinor) &&
+        isNonNegInt(d.cashExpensesMinor) &&
+        d.notes is string && d.notes.size() <= 500 &&
+        isNonNegInt(d.openedAt) &&
+        (!('closedAt' in d) || d.closedAt is int) &&
+        isValidTs(d.createdAt) && isValidTs(d.updatedAt);
+    }
+
+    function isValidQuote(d) {
+      return isValidId(d.ownerUserId) && isValidId(d.businessId) &&
+        d.branchId is string && d.branchId.size() <= 128 &&
+        d.quoteNumber is string && d.quoteNumber.size() >= 1 && d.quoteNumber.size() <= 80 &&
+        (!('customerId' in d) || isValidId(d.customerId)) &&
+        d.customerName is string && d.customerName.size() >= 1 && d.customerName.size() <= 120 &&
+        d.customerPhone is string && d.customerPhone.size() <= 40 &&
+        d.itemsSummaryJson is string && d.itemsSummaryJson.size() >= 2 && d.itemsSummaryJson.size() <= 15000 &&
+        isNonNegInt(d.subtotalMinor) && isNonNegInt(d.discountMinor) &&
+        isNonNegInt(d.taxMinor) && isNonNegInt(d.totalMinor) &&
+        isNonNegInt(d.validUntil) &&
+        d.status in ['DRAFT', 'SENT', 'CONVERTED', 'EXPIRED'] &&
+        (!('convertedSaleId' in d) || isValidId(d.convertedSaleId)) &&
+        d.notes is string && d.notes.size() <= 500 &&
+        d.createdBy is string && d.createdBy.size() <= 120 &&
         isValidTs(d.createdAt) && isValidTs(d.updatedAt);
     }
 
@@ -1207,6 +1267,85 @@ service cloud.firestore {
         incoming().keys().hasOnly(['ownerUserId', 'businessId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'details', 'createdAt', 'updatedAt']) &&
         isValidAuditLog(incoming());
       allow update, delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /branch_transfers/{transferId} {
+      allow get: if isSignedIn() && isValidId(transferId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(transferId) &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'INVENTORY_MANAGER']) &&
+        incoming().keys().hasAll(['ownerUserId', 'businessId', 'fromBranchId', 'fromBranchName', 'toBranchId', 'toBranchName', 'productId', 'productName', 'quantity', 'notes', 'performedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'fromBranchId', 'fromBranchName', 'toBranchId', 'toBranchName', 'productId', 'productName', 'quantity', 'notes', 'performedBy', 'createdAt', 'updatedAt']) &&
+        isValidBranchTransfer(incoming());
+      allow update, delete: if isAdmin() && isValidId(transferId);
+    }
+
+    match /cash_shifts/{shiftId} {
+      allow get: if isSignedIn() && isValidId(shiftId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(shiftId) &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
+        incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'operatorName', 'status', 'openingFloatMinor', 'expectedCashMinor', 'countedCashMinor', 'varianceMinor', 'transferTotalMinor', 'cardTotalMinor', 'cashSalesMinor', 'cashExpensesMinor', 'notes', 'openedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'operatorName', 'status', 'openingFloatMinor', 'expectedCashMinor', 'countedCashMinor', 'varianceMinor', 'transferTotalMinor', 'cardTotalMinor', 'cashSalesMinor', 'cashExpensesMinor', 'notes', 'openedAt', 'closedAt', 'createdAt', 'updatedAt']) &&
+        isValidCashShift(incoming());
+      allow update: if isSignedIn() && isValidId(shiftId) && isValidCashShift(incoming()) && (
+        isAdmin() || (
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT'])) &&
+          incoming().ownerUserId == existing().ownerUserId &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expectedCashMinor', 'countedCashMinor', 'varianceMinor', 'transferTotalMinor', 'cardTotalMinor', 'cashSalesMinor', 'cashExpensesMinor', 'notes', 'closedAt', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(shiftId);
+    }
+
+    match /quotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (
+        existing().ownerUserId == request.auth.uid ||
+        hasStaffGrant(existing().businessId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUserId == request.auth.uid ||
+        hasStaffGrant(resource.data.businessId) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(quoteId) &&
+        canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT']) &&
+        incoming().keys().hasAll(['ownerUserId', 'businessId', 'branchId', 'quoteNumber', 'customerName', 'customerPhone', 'itemsSummaryJson', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'validUntil', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'branchId', 'quoteNumber', 'customerId', 'customerName', 'customerPhone', 'itemsSummaryJson', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'validUntil', 'status', 'convertedSaleId', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidQuote(incoming());
+      allow update: if isSignedIn() && isValidId(quoteId) && isValidQuote(incoming()) && (
+        isAdmin() || (
+          (existing().ownerUserId == request.auth.uid || isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT'])) &&
+          incoming().ownerUserId == existing().ownerUserId &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'customerPhone', 'itemsSummaryJson', 'subtotalMinor', 'discountMinor', 'taxMinor', 'totalMinor', 'validUntil', 'status', 'convertedSaleId', 'notes', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(quoteId) && (
+        existing().ownerUserId == request.auth.uid ||
+        isStaffWithRole(existing().businessId, ['OWNER', 'ADMIN', 'MANAGER']) ||
+        isAdmin()
+      );
     }
 
     // --- Subscriptions, Plans, Tickets & Announcements ---

@@ -3,9 +3,11 @@ import {
   AdminAnnouncement,
   AuditLog,
   Branch,
+  BranchTransfer,
   Business,
   BusinessMember,
   BusinessSettings,
+  CashShift,
   CashTransaction,
   Category,
   Customer,
@@ -19,6 +21,7 @@ import {
   Purchase,
   PurchaseItem,
   PurchaseStatus,
+  QuoteRecord,
   ReturnRecord,
   Sale,
   SaleItem,
@@ -81,8 +84,17 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     maxBranches: 1,
     maxStaff: 2,
     monthlyExportLimit: 5,
+    featureBulkImport: false,
+    featureQuotes: false,
+    featureWholesale: false,
+    featureStarterReports: false,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
+      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, accurate core POS & P&L"
   },
   {
     code: "STARTER",
@@ -94,8 +106,17 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     maxBranches: 2,
     maxStaff: 5,
     monthlyExportLimit: 50,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Up to 500 products, 2 branches, 5 staff, 50 monthly PDF/Excel reports, debt management, cloud sync"
+      "500 products, 2 branches, 5 staff, 50 exports/mo, Bulk CSV import, Proforma Quotes, Wholesale pricing, Debt Aging & Expense/VAT reports"
   },
   {
     code: "PROFESSIONAL",
@@ -107,8 +128,17 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     maxBranches: 5,
     maxStaff: 20,
     monthlyExportLimit: -1,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Unlimited products & exports, 3 shops, 5 branches, 20 staff roles, barcode scanner, supplier ledger"
+      "Unlimited products & exports, 3 shops, 5 branches, 20 staff, Cash Shift Z-Reports, Auto-Reorder, Margin/Dead-Stock & Staff analytics"
   },
   {
     code: "BUSINESS_PLUS",
@@ -120,8 +150,17 @@ export const DEFAULT_PLANS: SubscriptionPlan[] = [
     maxBranches: -1,
     maxStaff: -1,
     monthlyExportLimit: -1,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: true,
+    featureAuditExport: true,
     featuresSummary:
-      "Up to 10 shops, unlimited branches & staff, unlimited exports, advanced permissions, priority support"
+      "Up to 10 shops, unlimited branches/staff/exports, Per-Branch Stock Transfers, Branch P&L Comparison, Multi-Shop Executive & Audit Pack"
   }
 ];
 
@@ -558,6 +597,78 @@ export function mapAuditLog(snap: QueryDocumentSnapshot): AuditLog {
   };
 }
 
+export function mapBranchTransfer(snap: QueryDocumentSnapshot): BranchTransfer {
+  const d = snap.data();
+  return {
+    id: snap.id,
+    ownerUserId: str(d, "ownerUserId"),
+    businessId: str(d, "businessId"),
+    fromBranchId: str(d, "fromBranchId"),
+    fromBranchName: str(d, "fromBranchName", "Main Branch"),
+    toBranchId: str(d, "toBranchId"),
+    toBranchName: str(d, "toBranchName", "Branch"),
+    productId: str(d, "productId"),
+    productName: str(d, "productName"),
+    quantity: num(d, "quantity"),
+    notes: str(d, "notes"),
+    performedBy: str(d, "performedBy", "Staff"),
+    createdAt: tsMillis(d.createdAt)
+  };
+}
+
+export function mapCashShift(snap: QueryDocumentSnapshot): CashShift {
+  const d = snap.data();
+  return {
+    id: snap.id,
+    ownerUserId: str(d, "ownerUserId"),
+    businessId: str(d, "businessId"),
+    branchId: str(d, "branchId"),
+    operatorName: str(d, "operatorName") || str(d, "cashierName", "Staff"),
+    status: str(d, "status", "OPEN") === "CLOSED" ? "CLOSED" : "OPEN",
+    openingFloatMinor: num(d, "openingFloatMinor"),
+    expectedCashMinor: num(d, "expectedCashMinor"),
+    countedCashMinor: num(d, "countedCashMinor"),
+    varianceMinor: num(d, "varianceMinor"),
+    transferTotalMinor: num(d, "transferTotalMinor") || num(d, "transferSalesMinor"),
+    cardTotalMinor: num(d, "cardTotalMinor") || num(d, "cardSalesMinor"),
+    cashSalesMinor: num(d, "cashSalesMinor"),
+    cashExpensesMinor: num(d, "cashExpensesMinor") || num(d, "cashOutflowsMinor"),
+    notes: str(d, "notes"),
+    openedAt: num(d, "openedAt", Date.now()),
+    closedAt: typeof d.closedAt === "number" ? d.closedAt : null,
+    createdAt: tsMillis(d.createdAt),
+    updatedAt: tsMillis(d.updatedAt)
+  };
+}
+
+export function mapQuote(snap: QueryDocumentSnapshot): QuoteRecord {
+  const d = snap.data();
+  const rawStatus = str(d, "status", "SENT");
+  const normalizedStatus = (rawStatus === "OPEN" ? "SENT" : rawStatus) as QuoteRecord["status"];
+  return {
+    id: snap.id,
+    ownerUserId: str(d, "ownerUserId"),
+    businessId: str(d, "businessId"),
+    branchId: str(d, "branchId"),
+    quoteNumber: str(d, "quoteNumber"),
+    customerId: strOrNull(d, "customerId"),
+    customerName: str(d, "customerName", "Walk-in Customer"),
+    customerPhone: str(d, "customerPhone"),
+    itemsSummaryJson: str(d, "itemsSummaryJson") || str(d, "itemsJson", "[]"),
+    subtotalMinor: num(d, "subtotalMinor"),
+    discountMinor: num(d, "discountMinor"),
+    taxMinor: num(d, "taxMinor"),
+    totalMinor: num(d, "totalMinor"),
+    validUntil: num(d, "validUntil", Date.now() + 7 * 86_400_000),
+    status: normalizedStatus,
+    convertedSaleId: strOrNull(d, "convertedSaleId"),
+    notes: str(d, "notes"),
+    createdBy: str(d, "createdBy") || str(d, "createdByName", "Staff"),
+    createdAt: tsMillis(d.createdAt),
+    updatedAt: tsMillis(d.updatedAt)
+  };
+}
+
 export function mapSubscriptionPlan(snap: QueryDocumentSnapshot): SubscriptionPlan {
   const d = snap.data();
   const code = str(d, "code", snap.id).toUpperCase();
@@ -572,6 +683,23 @@ export function mapSubscriptionPlan(snap: QueryDocumentSnapshot): SubscriptionPl
     maxBranches: num(d, "maxBranches", fallback.maxBranches),
     maxStaff: num(d, "maxStaff", fallback.maxStaff),
     monthlyExportLimit: num(d, "monthlyExportLimit", fallback.monthlyExportLimit),
+    featureBulkImport: bool(d, "featureBulkImport", Boolean(fallback.featureBulkImport)),
+    featureQuotes: bool(d, "featureQuotes", Boolean(fallback.featureQuotes)),
+    featureWholesale: bool(d, "featureWholesale", Boolean(fallback.featureWholesale)),
+    featureStarterReports: bool(
+      d,
+      "featureStarterReports",
+      Boolean(fallback.featureStarterReports)
+    ),
+    featureCashShifts: bool(d, "featureCashShifts", Boolean(fallback.featureCashShifts)),
+    featureAutoReorder: bool(d, "featureAutoReorder", Boolean(fallback.featureAutoReorder)),
+    featureDeepAnalytics: bool(d, "featureDeepAnalytics", Boolean(fallback.featureDeepAnalytics)),
+    featureBranchTransfers: bool(
+      d,
+      "featureBranchTransfers",
+      Boolean(fallback.featureBranchTransfers)
+    ),
+    featureAuditExport: bool(d, "featureAuditExport", Boolean(fallback.featureAuditExport)),
     featuresSummary: str(d, "featuresSummary", fallback.featuresSummary)
   };
 }

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.IbKhaBudgetApp
 import com.example.core.auth.GoogleAuthHelper
+import com.example.core.export.QuotePdfLine
 import com.example.core.finance.FinanceEngine
 import com.example.core.finance.FinancialSummary
 import com.example.core.firebase.FirebaseErrorHandler
@@ -22,9 +23,11 @@ import com.example.core.security.SubscriptionEntitlements
 import com.example.data.local.AppPreferences
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
+import com.example.data.local.entity.BranchTransferEntity
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.BusinessMemberEntity
 import com.example.data.local.entity.BusinessSettingsEntity
+import com.example.data.local.entity.CashShiftEntity
 import com.example.data.local.entity.CashTransactionEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerDebtEntity
@@ -35,6 +38,7 @@ import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.PurchaseEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.SaleItemEntity
 import com.example.data.local.entity.SalePaymentEntity
@@ -45,11 +49,19 @@ import com.example.data.local.entity.SubscriptionPlanEntity
 import com.example.data.local.entity.SupplierEntity
 import com.example.data.local.entity.SupplierPaymentEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.repository.BulkCsvProductRow
 import com.example.data.repository.CartLineRequest
 import com.example.data.repository.PurchaseLineRequest
 import com.example.worker.SyncWorker
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -132,6 +144,18 @@ data class PayVesselReturnPayload(
     val reference: String,
     val status: String,
     val planCode: String? = null
+)
+
+data class MultiShopBusinessRow(
+    val businessId: String,
+    val businessName: String,
+    val currencyCode: String,
+    val salesCount: Int,
+    val revenueMinor: Long,
+    val cogsMinor: Long,
+    val expensesMinor: Long,
+    val netProfitMinor: Long,
+    val stockValueMinor: Long
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -316,6 +340,7 @@ class MainViewModel(
         viewModelScope.launch {
             preferences.map { it.activeBusinessId }.distinctUntilChanged().collect {
                 _activeOperator.value = null
+                _rawBranchFilterAll.value = false
             }
         }
     }
@@ -344,10 +369,13 @@ class MainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val _rawBranchFilterAll = MutableStateFlow(false)
+    private val activeBranchIdFlow: Flow<String?> = preferences.map { it.activeBranchId }.distinctUntilChanged()
+
     val branches: StateFlow<List<BranchEntity>> = forActiveBusiness { authRepo.observeBranches(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val products: StateFlow<List<ProductEntity>> = forActiveBusiness { opsRepo.observeActiveProducts(it) }
+    val allBusinessProducts: StateFlow<List<ProductEntity>> = forActiveBusiness { opsRepo.observeActiveProducts(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allProductsIncludingArchived: StateFlow<List<ProductEntity>> = forActiveBusiness { opsRepo.observeAllProducts(it) }
@@ -356,10 +384,10 @@ class MainViewModel(
     val categories: StateFlow<List<CategoryEntity>> = forActiveBusiness { opsRepo.observeCategories(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val stockMovements: StateFlow<List<StockMovementEntity>> = forActiveBusiness { opsRepo.observeStockMovements(it) }
+    val allBusinessStockMovements: StateFlow<List<StockMovementEntity>> = forActiveBusiness { opsRepo.observeStockMovements(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val sales: StateFlow<List<SaleEntity>> = forActiveBusiness { opsRepo.observeSales(it) }
+    val allBusinessSales: StateFlow<List<SaleEntity>> = forActiveBusiness { opsRepo.observeSales(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allSaleItems: StateFlow<List<SaleItemEntity>> = forActiveBusiness { opsRepo.observeAllSaleItems(it) }
@@ -368,7 +396,7 @@ class MainViewModel(
     val salePayments: StateFlow<List<SalePaymentEntity>> = forActiveBusiness { opsRepo.observeAllSalePayments(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val purchases: StateFlow<List<PurchaseEntity>> = forActiveBusiness { opsRepo.observePurchases(it) }
+    val allBusinessPurchases: StateFlow<List<PurchaseEntity>> = forActiveBusiness { opsRepo.observePurchases(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val customers: StateFlow<List<CustomerEntity>> = forActiveBusiness { opsRepo.observeCustomers(it) }
@@ -386,13 +414,22 @@ class MainViewModel(
     val supplierPayments: StateFlow<List<SupplierPaymentEntity>> = forActiveBusiness { opsRepo.observeSupplierPayments(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val expenses: StateFlow<List<ExpenseEntity>> = forActiveBusiness { opsRepo.observeExpenses(it) }
+    val allBusinessExpenses: StateFlow<List<ExpenseEntity>> = forActiveBusiness { opsRepo.observeExpenses(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val expenseCategories: StateFlow<List<ExpenseCategoryEntity>> = forActiveBusiness { opsRepo.observeExpenseCategories(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val cashTransactions: StateFlow<List<CashTransactionEntity>> = forActiveBusiness { opsRepo.observeCashTransactions(it) }
+    val allBusinessCashTransactions: StateFlow<List<CashTransactionEntity>> = forActiveBusiness { opsRepo.observeCashTransactions(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val branchTransfers: StateFlow<List<BranchTransferEntity>> = forActiveBusiness { opsRepo.observeBranchTransfers(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBusinessCashShifts: StateFlow<List<CashShiftEntity>> = forActiveBusiness { opsRepo.observeCashShifts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBusinessQuotes: StateFlow<List<QuoteEntity>> = forActiveBusiness { opsRepo.observeQuotes(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val staffMembers: StateFlow<List<BusinessMemberEntity>> = forActiveBusiness { authRepo.observeMembers(it) }
@@ -539,6 +576,39 @@ class MainViewModel(
         SharingStarted.Eagerly,
         SubscriptionEntitlements.resolveEffectiveEntitlements(null, emptyList())
     )
+
+    val branchFilterAll: StateFlow<Boolean> = combine(
+        _rawBranchFilterAll,
+        effectiveEntitlements
+    ) { rawAll, ent ->
+        rawAll && ent.capabilities.featureBranchTransfers
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private fun <T> branchScoped(
+        source: StateFlow<List<T>>,
+        branchIdSelector: (T) -> String?
+    ): StateFlow<List<T>> = combine(
+        source,
+        branches,
+        activeBranchIdFlow,
+        branchFilterAll
+    ) { list, branchList, activeBranchId, showAll ->
+        val filterSingle = !showAll && branchList.size > 1 && !activeBranchId.isNullOrBlank()
+        if (!filterSingle) list
+        else list.filter { item ->
+            val bid = branchIdSelector(item)
+            bid.isNullOrBlank() || bid == activeBranchId
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductEntity>> = branchScoped(allBusinessProducts) { it.branchId }
+    val stockMovements: StateFlow<List<StockMovementEntity>> = branchScoped(allBusinessStockMovements) { it.branchId }
+    val sales: StateFlow<List<SaleEntity>> = branchScoped(allBusinessSales) { it.branchId }
+    val purchases: StateFlow<List<PurchaseEntity>> = branchScoped(allBusinessPurchases) { it.branchId }
+    val expenses: StateFlow<List<ExpenseEntity>> = branchScoped(allBusinessExpenses) { it.branchId }
+    val cashTransactions: StateFlow<List<CashTransactionEntity>> = branchScoped(allBusinessCashTransactions) { it.branchId }
+    val cashShifts: StateFlow<List<CashShiftEntity>> = branchScoped(allBusinessCashShifts) { it.branchId }
+    val quotes: StateFlow<List<QuoteEntity>> = branchScoped(allBusinessQuotes) { it.branchId }
 
     val subscriptionPayments: StateFlow<List<SubscriptionPaymentEntity>> = authRepo.observeSubscriptionPayments(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -770,6 +840,24 @@ class MainViewModel(
         _selectedFilter.value = DateRangeFilter.CUSTOM
     }
 
+    fun setBranchFilterAll(all: Boolean) {
+        if (all && !effectiveEntitlements.value.capabilities.featureBranchTransfers) {
+            _uiMessage.value = "All Branches consolidated filter requires Business Plus plan."
+            return
+        }
+        _rawBranchFilterAll.value = all
+    }
+
+    fun switchBranch(branchId: String) {
+        val bizId = activeBusiness.value?.id ?: return
+        viewModelScope.launch {
+            authRepo.switchBranch(bizId, branchId)
+            _rawBranchFilterAll.value = false
+            val branchName = branches.value.firstOrNull { it.id == branchId }?.name ?: "Branch"
+            _uiMessage.value = "Switched to $branchName"
+        }
+    }
+
     fun markPinUnlocked() {
         _pinUnlocked.value = true
     }
@@ -909,6 +997,308 @@ class MainViewModel(
             }
         }
     }
+
+    fun parseQuoteLines(itemsSummaryJson: String): List<QuotePdfLine> {
+        return runCatching {
+            Json.parseToJsonElement(itemsSummaryJson).jsonArray.mapNotNull { el ->
+                val obj = el.jsonObject
+                val name = obj["productName"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val qty = obj["quantity"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 1.0
+                val unitPrice = obj["unitSellingPriceMinor"]?.jsonPrimitive?.content?.toLongOrNull()
+                    ?: obj["unitPriceMinor"]?.jsonPrimitive?.content?.toLongOrNull()
+                    ?: 0L
+                val lineTotal = obj["lineTotalMinor"]?.jsonPrimitive?.content?.toLongOrNull()
+                    ?: FinanceEngine.computeLineTotalMinor(unitPrice, qty)
+                QuotePdfLine(
+                    productName = name,
+                    quantity = qty,
+                    unitSellingPriceMinor = unitPrice,
+                    lineTotalMinor = lineTotal
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun bulkImportCsv(csvText: String, onDone: (Int) -> Unit) {
+        val biz = activeBusiness.value ?: return
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        val parsed = FinanceEngine.parseProductCsv(csvText)
+        if (parsed.rows.isEmpty()) {
+            _uiMessage.value = parsed.errors.firstOrNull() ?: "No valid CSV product rows found."
+            return
+        }
+        val repoRows = parsed.rows.map { r ->
+            BulkCsvProductRow(
+                name = r.name,
+                categoryName = r.categoryName,
+                sku = r.sku,
+                barcode = r.barcode,
+                purchasePriceMinor = r.purchasePriceMinor,
+                sellingPriceMinor = r.sellingPriceMinor,
+                wholesalePriceMinor = r.wholesalePriceMinor,
+                quantity = r.quantity,
+                minStockLevel = r.minStockLevel,
+                unit = r.unit
+            )
+        }
+        viewModelScope.launch {
+            opsRepo.bulkImportProducts(
+                userId = userId,
+                businessId = biz.id,
+                branchId = branchId,
+                rows = repoRows,
+                performedBy = activeOperatorName.value
+            ).onSuccess { imported ->
+                SyncWorker.enqueueImmediateSync(app)
+                val warn = if (parsed.errors.isNotEmpty()) " (${parsed.errors.size} skipped)" else ""
+                _uiMessage.value = "Imported $imported product(s) from CSV$warn"
+                onDone(imported)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "CSV import failed"
+            }
+        }
+    }
+
+    fun transferStockBetweenBranches(
+        fromBranchId: String,
+        toBranchId: String,
+        productId: String,
+        quantity: Double,
+        notes: String,
+        onDone: () -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val fromName = branches.value.firstOrNull { it.id == fromBranchId }?.name ?: "Source Branch"
+        val toName = branches.value.firstOrNull { it.id == toBranchId }?.name ?: "Destination Branch"
+        viewModelScope.launch {
+            opsRepo.transferStockBetweenBranches(
+                userId = userId,
+                businessId = biz.id,
+                fromBranchId = fromBranchId,
+                fromBranchName = fromName,
+                toBranchId = toBranchId,
+                toBranchName = toName,
+                productId = productId,
+                quantity = quantity,
+                notes = notes,
+                performedBy = activeOperatorName.value
+            ).onSuccess { transfer ->
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Transferred ${transfer.quantity} x ${transfer.productName} to $toName"
+                onDone()
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Transfer failed"
+            }
+        }
+    }
+
+    fun openCashShift(
+        openingFloatMinor: Long,
+        notes: String,
+        onDone: () -> Unit = {}
+    ) {
+        val biz = activeBusiness.value ?: return
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        viewModelScope.launch {
+            opsRepo.openCashShift(
+                userId = userId,
+                businessId = biz.id,
+                branchId = branchId,
+                operatorName = activeOperatorName.value,
+                openingFloatMinor = openingFloatMinor,
+                notes = notes
+            ).onSuccess {
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Cash shift opened with float ${FinanceEngine.formatMoney(openingFloatMinor, biz.currencyCode)}"
+                onDone()
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not open cash shift"
+            }
+        }
+    }
+
+    fun closeCashShift(
+        shift: CashShiftEntity,
+        countedCashMinor: Long,
+        notes: String,
+        onClosed: (CashShiftEntity) -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val shiftSales = allBusinessSales.value.filter {
+            it.status != "REVERSED" &&
+                it.createdAt >= shift.openedAt &&
+                (shift.branchId.isBlank() || it.branchId.isBlank() || it.branchId == shift.branchId)
+        }
+        val cashSalesMinor = shiftSales.filter {
+            it.paymentMethod != "TRANSFER" && it.paymentMethod != "CARD" && it.paymentMethod != "CREDIT"
+        }.sumOf { it.amountPaidMinor }
+        val transferTotalMinor = shiftSales.filter { it.paymentMethod == "TRANSFER" }.sumOf { it.amountPaidMinor }
+        val cardTotalMinor = shiftSales.filter { it.paymentMethod == "CARD" || it.paymentMethod == "SPLIT" }.sumOf { it.amountPaidMinor }
+        val cashExpensesMinor = allBusinessExpenses.value.filter {
+            it.transactionDate >= shift.openedAt &&
+                (shift.branchId.isBlank() || it.branchId.isBlank() || it.branchId == shift.branchId)
+        }.sumOf { it.amountMinor }
+
+        viewModelScope.launch {
+            opsRepo.closeCashShift(
+                businessId = biz.id,
+                shiftId = shift.id,
+                countedCashMinor = countedCashMinor,
+                cashSalesMinor = cashSalesMinor,
+                cashExpensesMinor = cashExpensesMinor,
+                transferTotalMinor = transferTotalMinor,
+                cardTotalMinor = cardTotalMinor,
+                notes = notes,
+                closedBy = activeOperatorName.value
+            ).onSuccess { closed ->
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Cash shift closed & Z-Report saved"
+                onClosed(closed)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not close cash shift"
+            }
+        }
+    }
+
+    fun saveQuoteFromCart(
+        discountMinor: Long,
+        customerId: String?,
+        customerName: String,
+        customerPhone: String,
+        validDays: Int,
+        notes: String,
+        onSuccess: (QuoteEntity) -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val cartSnapshot = _cart.value
+        if (cartSnapshot.isEmpty()) {
+            _uiMessage.value = "Add items to cart before saving a quote."
+            return
+        }
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        val subtotalMinor = cartSnapshot.sumOf { it.lineTotalMinor }
+        val safeDiscount = discountMinor.coerceIn(0L, subtotalMinor)
+        val taxable = (subtotalMinor - safeDiscount).coerceAtLeast(0L)
+        val taxMinor = if (biz.taxEnabled) FinanceEngine.computeTaxMinor(taxable, biz.taxRatePercent) else 0L
+        val totalMinor = taxable + taxMinor
+        val itemsJson = buildJsonArray {
+            cartSnapshot.forEach { item ->
+                add(buildJsonObject {
+                    put("productId", item.product.id)
+                    put("productName", item.product.name)
+                    put("quantity", item.quantity)
+                    put("unitSellingPriceMinor", item.unitPriceMinor)
+                    put("lineTotalMinor", item.lineTotalMinor)
+                })
+            }
+        }.toString()
+
+        viewModelScope.launch {
+            opsRepo.saveQuote(
+                userId = userId,
+                businessId = biz.id,
+                branchId = branchId,
+                customerId = customerId,
+                customerName = customerName,
+                customerPhone = customerPhone,
+                itemsSummaryJson = itemsJson,
+                subtotalMinor = subtotalMinor,
+                discountMinor = safeDiscount,
+                taxMinor = taxMinor,
+                totalMinor = totalMinor,
+                validDays = validDays,
+                notes = notes,
+                createdBy = activeOperatorName.value
+            ).onSuccess { quote ->
+                clearCart()
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Saved proforma quote #${quote.quoteNumber}"
+                onSuccess(quote)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not save quote"
+            }
+        }
+    }
+
+    fun convertQuoteToSale(
+        quote: QuoteEntity,
+        paymentMethod: String = "CASH",
+        amountPaidMinor: Long = quote.totalMinor,
+        onSuccess: (SaleEntity) -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val items = runCatching {
+            Json.parseToJsonElement(quote.itemsSummaryJson).jsonArray.mapNotNull { el ->
+                val obj = el.jsonObject
+                val pid = obj["productId"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val qty = obj["quantity"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                val price = obj["unitSellingPriceMinor"]?.jsonPrimitive?.content?.toLongOrNull()
+                    ?: obj["unitPriceMinor"]?.jsonPrimitive?.content?.toLongOrNull()
+                    ?: return@mapNotNull null
+                CartLineRequest(pid, qty, price)
+            }
+        }.getOrElse { emptyList() }
+        if (items.isEmpty()) {
+            _uiMessage.value = "Quote items could not be resolved for checkout."
+            return
+        }
+        val branchId = quote.branchId.ifBlank { preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: "" }
+        viewModelScope.launch {
+            opsRepo.completeSale(
+                businessId = biz.id,
+                branchId = branchId,
+                lines = items,
+                discountMinor = quote.discountMinor,
+                taxRatePercent = if (biz.taxEnabled) biz.taxRatePercent else 0.0,
+                customerId = quote.customerId,
+                customerName = quote.customerName,
+                paymentMethod = paymentMethod,
+                amountPaidMinor = amountPaidMinor,
+                dueDateMillis = if (amountPaidMinor < quote.totalMinor) System.currentTimeMillis() + 7L * 86_400_000L else null,
+                notes = "Converted from Quote #${quote.quoteNumber}",
+                cashierName = activeOperatorName.value
+            ).onSuccess { sale ->
+                opsRepo.markQuoteConverted(biz.id, quote.id, sale.id)
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Quote #${quote.quoteNumber} converted to Sale #${sale.invoiceNumber}"
+                onSuccess(sale)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not convert quote"
+            }
+        }
+    }
+
+    suspend fun loadMultiShopSummary(startMs: Long, endMs: Long): List<MultiShopBusinessRow> =
+        withContext(Dispatchers.IO) {
+            val invDao = app.container.database.inventorySalesDao()
+            val debtDao = app.container.database.debtFinanceDao()
+            val owned = userBusinesses.value.filter { it.ownerUserId == userId }
+            owned.map { biz ->
+                val bizSales = invDao.getSalesOnce(biz.id).filter {
+                    it.status != "REVERSED" && it.createdAt in startMs..endMs
+                }
+                val bizExpenses = debtDao.getExpensesOnce(biz.id)
+                    .filter { it.transactionDate in startMs..endMs }
+                    .sumOf { it.amountMinor }
+                val bizProducts = invDao.getActiveProductsOnce(biz.id)
+                val revenue = bizSales.sumOf { it.totalMinor }
+                val cogs = bizSales.sumOf { it.totalCostMinor }
+                val stockVal = bizProducts.sumOf {
+                    FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity.coerceAtLeast(0.0))
+                }
+                MultiShopBusinessRow(
+                    businessId = biz.id,
+                    businessName = biz.name,
+                    currencyCode = biz.currencyCode,
+                    salesCount = bizSales.size,
+                    revenueMinor = revenue,
+                    cogsMinor = cogs,
+                    expensesMinor = bizExpenses,
+                    netProfitMinor = revenue - cogs - bizExpenses,
+                    stockValueMinor = stockVal
+                )
+            }
+        }
 
     fun triggerManualSync() {
         viewModelScope.launch {

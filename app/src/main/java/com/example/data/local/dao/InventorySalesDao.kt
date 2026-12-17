@@ -51,6 +51,9 @@ interface InventorySalesDao {
     @Query("SELECT COUNT(*) FROM products WHERE businessId = :businessId AND isArchived = 0")
     suspend fun countActiveProducts(businessId: String): Int
 
+    @Query("SELECT * FROM products WHERE businessId = :businessId AND isArchived = 0")
+    suspend fun getActiveProductsOnce(businessId: String): List<ProductEntity>
+
     @Query("UPDATE products SET quantity = :newQuantity, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :productId AND businessId = :businessId")
     suspend fun updateProductQuantity(productId: String, businessId: String, newQuantity: Double, updatedAt: Long)
 
@@ -79,6 +82,9 @@ interface InventorySalesDao {
 
     @Query("SELECT * FROM sales WHERE businessId = :businessId ORDER BY createdAt DESC")
     fun observeSales(businessId: String): Flow<List<SaleEntity>>
+
+    @Query("SELECT * FROM sales WHERE businessId = :businessId ORDER BY createdAt DESC")
+    suspend fun getSalesOnce(businessId: String): List<SaleEntity>
 
     @Query("SELECT * FROM sales WHERE id = :saleId AND businessId = :businessId LIMIT 1")
     suspend fun getSaleById(saleId: String, businessId: String): SaleEntity?

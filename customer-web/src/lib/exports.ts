@@ -1,7 +1,7 @@
 import { strToU8, zipSync } from "fflate";
 import { jsPDF } from "jspdf";
 import { formatDateOnly, formatDateTime, formatMoney } from "./finance";
-import { Business, Sale, SaleItem, SubscriptionPayment } from "./types";
+import { Business, CashShift, parseQuoteItems, QuoteRecord, Sale, SaleItem, SubscriptionPayment } from "./types";
 
 function xmlEscape(raw: string): string {
   return raw
@@ -598,4 +598,348 @@ export function exportSubscriptionReceiptPdf(params: {
     { align: "center" }
   );
   doc.save(`IBKHABUDGET_Receipt_${payment.reference}.pdf`);
+}
+
+export interface MultiSheetSpec {
+  sheetTitle: string;
+  subtitle: string;
+  headers: string[];
+  rows: string[][];
+  numericColumns?: number[];
+}
+
+export function exportMultiSheetExcelXlsx(params: {
+  fileNamePrefix: string;
+  businessName: string;
+  sheets: MultiSheetSpec[];
+}): void {
+  const safeSheets = params.sheets.length > 0 ? params.sheets : [];
+  if (safeSheets.length === 0) return;
+
+  const usedNames = new Set<string>();
+  const normalized = safeSheets.map((s, idx) => {
+    let base = s.sheetTitle.replace(/[\\/?*\[\]:]/g, " ").trim().slice(0, 28) || `Sheet${idx + 1}`;
+    while (usedNames.has(base)) {
+      base = `${base.slice(0, 25)}_${idx + 1}`;
+    }
+    usedNames.add(base);
+    return { ...s, safeName: base, sheetIndex: idx + 1 };
+  });
+
+  const buildWorksheetXml = (spec: MultiSheetSpec): string => {
+    const numericSet = new Set(spec.numericColumns ?? []);
+    const sheetRows: string[][] = [
+      [params.businessName || "IBKHABUDGET"],
+      [spec.subtitle || spec.sheetTitle],
+      [`Generated: ${formatDateTime(Date.now())}`],
+      [],
+      spec.headers,
+      ...spec.rows
+    ];
+    const colCount = Math.max(1, spec.headers.length);
+    const widths = Array.from({ length: colCount }, (_, c) => {
+      const maxLen = Math.max(
+        spec.headers[c]?.length ?? 10,
+        ...spec.rows.map((r) => (r[c] ?? "").length)
+      );
+      return Math.min(44, Math.max(12, maxLen + 4));
+    });
+    const colsXml = widths
+      .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+      .join("");
+    const rowsXml = sheetRows
+      .map((cells, rIdx) => {
+        const rowNum = rIdx + 1;
+        const cellXml = cells
+          .map((rawVal, cIdx) => {
+            const val = rawVal ?? "";
+            const ref = `${colLetter(cIdx)}${rowNum}`;
+            if (rIdx === 0) return `<c r="${ref}" s="1" t="inlineStr"><is><t>${xmlEscape(val)}</t></is></c>`;
+            if (rIdx === 1 || rIdx === 2) return `<c r="${ref}" s="2" t="inlineStr"><is><t>${xmlEscape(val)}</t></is></c>`;
+            if (rIdx === 4) return `<c r="${ref}" s="3" t="inlineStr"><is><t>${xmlEscape(val)}</t></is></c>`;
+            if (rIdx > 4 && numericSet.has(cIdx)) {
+              const cleanNum = Number(val.replace(/,/g, "").trim());
+              if (val.trim() !== "" && Number.isFinite(cleanNum)) {
+                return `<c r="${ref}" s="4"><v>${cleanNum}</v></c>`;
+              }
+            }
+            return `<c r="${ref}" s="0" t="inlineStr"><is><t>${xmlEscape(val)}</t></is></c>`;
+          })
+          .join("");
+        return `<row r="${rowNum}">${cellXml}</row>`;
+      })
+      .join("");
+    return (
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`
+    );
+  };
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="4">
+    <font><sz val="11"/><color rgb="FF18231D"/><name val="Calibri"/></font>
+    <font><b/><sz val="14"/><color rgb="FF123C2D"/><name val="Calibri"/></font>
+    <font><sz val="10"/><color rgb="FF55665D"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF123C2D"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border><bottom style="thin"><color rgb="FFD3DFD8"/></bottom></border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="5">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="3" fillId="2" borderId="0" xfId="0"/>
+    <xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0"><alignment horizontal="right"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const overrideSheets = normalized
+    .map(
+      (s) =>
+        `  <Override PartName="/xl/worksheets/sheet${s.sheetIndex}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join("\n");
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+${overrideSheets}
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const sheetsDecl = normalized
+    .map((s) => `<sheet name="${xmlEscape(s.safeName)}" sheetId="${s.sheetIndex}" r:id="rId${s.sheetIndex}"/>`)
+    .join("");
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>${sheetsDecl}</sheets>
+</workbook>`;
+
+  const stylesRelId = `rId${normalized.length + 1}`;
+  const sheetRels = normalized
+    .map(
+      (s) =>
+        `  <Relationship Id="rId${s.sheetIndex}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${s.sheetIndex}.xml"/>`
+    )
+    .join("\n");
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+${sheetRels}
+  <Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const zipEntries: Record<string, Uint8Array> = {
+    "[Content_Types].xml": strToU8(contentTypesXml),
+    "_rels/.rels": strToU8(rootRelsXml),
+    "xl/workbook.xml": strToU8(workbookXml),
+    "xl/_rels/workbook.xml.rels": strToU8(workbookRelsXml),
+    "xl/styles.xml": strToU8(stylesXml)
+  };
+  for (const s of normalized) {
+    zipEntries[`xl/worksheets/sheet${s.sheetIndex}.xml`] = strToU8(buildWorksheetXml(s));
+  }
+
+  const zipped = zipSync(zipEntries);
+  const blob = new Blob([new Uint8Array(zipped)], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
+  const stamp = new Date().toISOString().slice(0, 10);
+  triggerBlobDownload(blob, `${params.fileNamePrefix}_${stamp}.xlsx`);
+}
+
+export function exportQuotePdf(params: {
+  business: Business | null;
+  quote: QuoteRecord;
+  receiptFooter: string;
+}): void {
+  const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 44;
+  const contentWidth = pageWidth - margin * 2;
+  const currency = params.business?.currencyCode ?? "NGN";
+
+  doc.setFillColor(18, 60, 45);
+  doc.rect(0, 0, pageWidth, 108, "F");
+  doc.setFillColor(22, 163, 106);
+  doc.rect(0, 104, pageWidth, 4, "F");
+
+  const hasLogo = tryDrawDataLogo(doc, params.business?.logoUri, margin, 22, 54);
+  const brandX = hasLogo ? margin + 66 : margin;
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(20);
+  doc.text(params.business?.name || "IBKHABUDGET", brandX, 42);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(209, 250, 229);
+  const contact = [params.business?.phone, params.business?.email].filter(Boolean).join(" • ");
+  if (contact) doc.text(contact, brandX, 62);
+  if (params.business?.address) doc.text(params.business.address.slice(0, 75), brandX, 78);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.text("PROFORMA INVOICE", pageWidth - margin, 42, { align: "right" });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.text(`#${params.quote.quoteNumber}`, pageWidth - margin, 60, { align: "right" });
+  doc.text(`Valid Until: ${formatDateOnly(params.quote.validUntil)}`, pageWidth - margin, 76, {
+    align: "right"
+  });
+
+  let y = 136;
+  doc.setFillColor(244, 247, 245);
+  doc.roundedRect(margin, y, contentWidth, 54, 8, 8, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(24, 35, 29);
+  doc.text(`Prepared For: ${params.quote.customerName}`, margin + 14, y + 20);
+  doc.setFont("helvetica", "normal");
+  doc.text(
+    `Prepared By: ${params.quote.createdBy} • Date: ${formatDateOnly(params.quote.createdAt)} • Status: ${params.quote.status}`,
+    margin + 14,
+    y + 38
+  );
+  y += 74;
+
+  doc.setFillColor(18, 60, 45);
+  doc.rect(margin, y, contentWidth, 24, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.text("ITEM", margin + 10, y + 15);
+  doc.text("QTY", margin + contentWidth * 0.56, y + 15, { align: "right" });
+  doc.text("UNIT PRICE", margin + contentWidth * 0.77, y + 15, { align: "right" });
+  doc.text("TOTAL", pageWidth - margin - 10, y + 15, { align: "right" });
+  y += 26;
+
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(24, 35, 29);
+  const parsedItems = parseQuoteItems(params.quote.itemsSummaryJson);
+  parsedItems.forEach((it) => {
+    const unitPrice = it.unitSellingPriceMinor ?? it.unitPriceMinor;
+    doc.text(it.productName.slice(0, 38), margin + 10, y + 14);
+    doc.text(String(it.quantity), margin + contentWidth * 0.56, y + 14, { align: "right" });
+    doc.text(formatMoney(unitPrice, currency), margin + contentWidth * 0.77, y + 14, {
+      align: "right"
+    });
+    doc.text(formatMoney(it.lineTotalMinor, currency), pageWidth - margin - 10, y + 14, {
+      align: "right"
+    });
+    doc.setDrawColor(231, 239, 234);
+    doc.line(margin, y + 22, pageWidth - margin, y + 22);
+    y += 24;
+  });
+
+  y += 14;
+  const totals: Array<[string, string, boolean]> = [
+    ["Subtotal", formatMoney(params.quote.subtotalMinor, currency), false],
+    ...(params.quote.discountMinor > 0
+      ? ([["Discount", `-${formatMoney(params.quote.discountMinor, currency)}`, false]] as Array<
+          [string, string, boolean]
+        >)
+      : []),
+    ...(params.quote.taxMinor > 0
+      ? ([["Tax / VAT", formatMoney(params.quote.taxMinor, currency), false]] as Array<
+          [string, string, boolean]
+        >)
+      : []),
+    ["Quoted Total", formatMoney(params.quote.totalMinor, currency), true]
+  ];
+  totals.forEach(([label, val, bold]) => {
+    doc.setFont("helvetica", bold ? "bold" : "normal");
+    doc.setFontSize(bold ? 12 : 10);
+    doc.setTextColor(bold ? 18 : 85, bold ? 60 : 102, bold ? 45 : 93);
+    doc.text(label, pageWidth - margin - 160, y);
+    doc.text(val, pageWidth - margin - 10, y, { align: "right" });
+    y += bold ? 20 : 16;
+  });
+
+  y += 20;
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(9.5);
+  doc.setTextColor(85, 102, 93);
+  doc.text(
+    params.quote.notes
+      ? `Note: ${params.quote.notes.slice(0, 90)}`
+      : params.receiptFooter || "Quotation only — subject to stock availability.",
+    pageWidth / 2,
+    y,
+    { align: "center" }
+  );
+
+  doc.save(`Proforma_${params.quote.quoteNumber}.pdf`);
+}
+
+export function buildWhatsAppQuoteUrl(params: {
+  business: Business | null;
+  quote: QuoteRecord;
+  receiptFooter: string;
+}): string {
+  const cur = params.business?.currencyCode ?? "NGN";
+  const parsedItems = parseQuoteItems(params.quote.itemsSummaryJson);
+  const lines = [
+    `*PROFORMA QUOTE — ${params.business?.name || "IBKHABUDGET"}*`,
+    `Quote: *#${params.quote.quoteNumber}*`,
+    `Customer: ${params.quote.customerName}`,
+    `Valid Until: ${formatDateOnly(params.quote.validUntil)}`,
+    `--------------------------------`,
+    ...parsedItems.map(
+      (i) => `${i.productName} x${i.quantity} = ${formatMoney(i.lineTotalMinor, cur)}`
+    ),
+    `--------------------------------`,
+    `Quoted Total: *${formatMoney(params.quote.totalMinor, cur)}*`,
+    params.quote.notes || params.receiptFooter || "Reply to confirm this order!"
+  ];
+  return `https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+export function exportCashShiftZReportPdf(params: {
+  business: Business | null;
+  branchName: string;
+  shift: CashShift;
+}): void {
+  const s = params.shift;
+  const cur = params.business?.currencyCode ?? "NGN";
+  exportTablePdf({
+    business: params.business,
+    title: `Cash Shift Z-Report`,
+    subtitle: `Branch: ${params.branchName} • Cashier: ${s.operatorName} • ${formatDateTime(s.openedAt)} → ${s.closedAt ? formatDateTime(s.closedAt) : "OPEN"}`,
+    headers: ["Reconciliation Line", "Amount"],
+    rows: [
+      ["Opening Float", formatMoney(s.openingFloatMinor, cur)],
+      ["Cash Sales Collected", formatMoney(s.cashSalesMinor, cur)],
+      ["Bank Transfer Collected", formatMoney(s.transferTotalMinor, cur)],
+      ["Card / Split Collected", formatMoney(s.cardTotalMinor, cur)],
+      ["Expenses / Cash Paid Out", `-${formatMoney(s.cashExpensesMinor, cur)}`],
+      ["Expected Drawer Cash", formatMoney(s.expectedCashMinor, cur)],
+      ["Counted Physical Cash", formatMoney(s.countedCashMinor, cur)],
+      ["Over / Short Variance", formatMoney(s.varianceMinor, cur)]
+    ],
+    summaryHighlights: [
+      ["Expected Cash", formatMoney(s.expectedCashMinor, cur)],
+      ["Counted Cash", formatMoney(s.countedCashMinor, cur)],
+      ["Variance", formatMoney(s.varianceMinor, cur)],
+      ["Status", s.status]
+    ],
+    rightAlignedColumns: [1]
+  });
 }

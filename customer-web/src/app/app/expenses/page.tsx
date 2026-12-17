@@ -40,6 +40,7 @@ export default function ExpensesPage() {
     hasPermission,
     activeBusiness,
     activeBranchId,
+    branchFilterMode,
     expenses,
     expenseCategories,
     consumeExportQuota,
@@ -61,6 +62,14 @@ export default function ExpensesPage() {
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const branchScopedExpenses = useMemo(
+    () =>
+      branchFilterMode === "ALL" || !activeBranchId
+        ? expenses
+        : expenses.filter((e) => !e.branchId || e.branchId === activeBranchId),
+    [expenses, branchFilterMode, activeBranchId]
+  );
+
   const availableCategories = useMemo(() => {
     const names = new Set<string>([
       "Rent",
@@ -69,14 +78,14 @@ export default function ExpensesPage() {
       "Transport",
       "Supplies",
       ...expenseCategories.map((c) => c.name),
-      ...expenses.map((e) => e.categoryName)
+      ...branchScopedExpenses.map((e) => e.categoryName)
     ]);
     return Array.from(names).filter(Boolean);
-  }, [expenseCategories, expenses]);
+  }, [expenseCategories, branchScopedExpenses]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return expenses.filter((e) => {
+    return branchScopedExpenses.filter((e) => {
       if (categoryFilter !== "ALL" && e.categoryName !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -85,7 +94,7 @@ export default function ExpensesPage() {
         e.description.toLowerCase().includes(q)
       );
     });
-  }, [expenses, search, categoryFilter]);
+  }, [branchScopedExpenses, search, categoryFilter]);
 
   const totalMinor = useMemo(
     () => filtered.reduce((acc, e) => acc + e.amountMinor, 0),

@@ -463,6 +463,10 @@ class AuthBusinessRepository(
         prefs.setActiveBusiness(businessId, branch?.id)
     }
 
+    suspend fun switchBranch(businessId: String, branchId: String) {
+        prefs.setActiveBusiness(businessId, branchId)
+    }
+
     suspend fun updateBusinessSettings(
         business: BusinessEntity,
         settings: BusinessSettingsEntity

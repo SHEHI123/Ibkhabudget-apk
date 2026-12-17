@@ -22,8 +22,29 @@ interface PlanRecord {
   max_branches: number;
   max_staff: number;
   monthly_export_limit: number;
+  feature_bulk_import: boolean;
+  feature_quotes: boolean;
+  feature_wholesale: boolean;
+  feature_starter_reports: boolean;
+  feature_cash_shifts: boolean;
+  feature_auto_reorder: boolean;
+  feature_deep_analytics: boolean;
+  feature_branch_transfers: boolean;
+  feature_audit_export: boolean;
   features_summary: string;
 }
+
+const CAPABILITY_FIELDS: Array<{ key: keyof Pick<PlanRecord, "feature_bulk_import" | "feature_quotes" | "feature_wholesale" | "feature_starter_reports" | "feature_cash_shifts" | "feature_auto_reorder" | "feature_deep_analytics" | "feature_branch_transfers" | "feature_audit_export">; bodyKey: string; label: string }> = [
+  { key: "feature_bulk_import", bodyKey: "featureBulkImport", label: "CSV Bulk Import" },
+  { key: "feature_quotes", bodyKey: "featureQuotes", label: "Proforma Quotes" },
+  { key: "feature_wholesale", bodyKey: "featureWholesale", label: "Wholesale Mode" },
+  { key: "feature_starter_reports", bodyKey: "featureStarterReports", label: "Tax & Debt Aging" },
+  { key: "feature_cash_shifts", bodyKey: "featureCashShifts", label: "Cash Shift Z-Report" },
+  { key: "feature_auto_reorder", bodyKey: "featureAutoReorder", label: "Auto Low-Stock PO" },
+  { key: "feature_deep_analytics", bodyKey: "featureDeepAnalytics", label: "Margin & Staff Intel" },
+  { key: "feature_branch_transfers", bodyKey: "featureBranchTransfers", label: "Branch Transfers" },
+  { key: "feature_audit_export", bodyKey: "featureAuditExport", label: "Audit Pack & Multi-Shop" }
+];
 
 interface SubRecord {
   id: string;
@@ -118,6 +139,15 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
           maxBranches: editingPlan.max_branches,
           maxStaff: editingPlan.max_staff,
           monthlyExportLimit: editingPlan.monthly_export_limit,
+          featureBulkImport: editingPlan.feature_bulk_import,
+          featureQuotes: editingPlan.feature_quotes,
+          featureWholesale: editingPlan.feature_wholesale,
+          featureStarterReports: editingPlan.feature_starter_reports,
+          featureCashShifts: editingPlan.feature_cash_shifts,
+          featureAutoReorder: editingPlan.feature_auto_reorder,
+          featureDeepAnalytics: editingPlan.feature_deep_analytics,
+          featureBranchTransfers: editingPlan.feature_branch_transfers,
+          featureAuditExport: editingPlan.feature_audit_export,
           featuresSummary: editingPlan.features_summary
         }
       });
@@ -248,6 +278,21 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
                   <span className="col-span-2">
                     Monthly Exports: <strong>{fmtLimit(p.monthly_export_limit)}</strong>
                   </span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-1">
+                  {CAPABILITY_FIELDS.filter((c) => p[c.key]).map((c) => (
+                    <span
+                      key={c.key}
+                      className="rounded-md bg-[#E7F5EE] px-2 py-0.5 text-[10px] font-semibold text-[#123C2D]"
+                    >
+                      {c.label}
+                    </span>
+                  ))}
+                  {CAPABILITY_FIELDS.every((c) => !p[c.key]) && (
+                    <span className="rounded-md bg-[#F4F7F5] px-2 py-0.5 text-[10px] font-medium text-[#5A6B62]">
+                      Core Ledger Only
+                    </span>
+                  )}
                 </div>
                 <p className="mt-2 text-xs text-[#5A6B62]">{p.features_summary}</p>
               </div>
@@ -388,6 +433,27 @@ export function SubscriptionsSection({ token, admin }: { token: string; admin: A
               }
               className="mt-1 w-full rounded-xl border border-[#CBD8D1] px-3 py-2 text-sm"
             />
+          </div>
+          <div>
+            <p className="mb-2 text-xs font-semibold text-[#5A6B62]">Tier Feature Capabilities</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {CAPABILITY_FIELDS.map((cap) => (
+                <label
+                  key={cap.key}
+                  className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#E2EAE5] bg-[#F4F7F5] px-3 py-2 text-xs font-medium text-[#18231D]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingPlan[cap.key])}
+                    onChange={(e) =>
+                      setEditingPlan({ ...editingPlan, [cap.key]: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-[#16A36A]"
+                  />
+                  <span>{cap.label}</span>
+                </label>
+              ))}
+            </div>
           </div>
           <div className="flex gap-2">
             <button

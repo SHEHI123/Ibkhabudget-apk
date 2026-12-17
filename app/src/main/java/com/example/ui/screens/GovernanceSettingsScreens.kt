@@ -1163,6 +1163,18 @@ fun SubscriptionsScreen(
                         if (plan.featuresSummary.isNotBlank()) {
                             Text(plan.featuresSummary, style = MaterialTheme.typography.bodyMedium)
                         }
+                        val caps = SubscriptionEntitlements.resolvePlanCapabilities(plan.code, plan)
+                        val capLabels = buildList {
+                            if (caps.featureBulkImport) add("CSV Bulk Import")
+                            if (caps.featureQuotes) add("Proforma Quotes")
+                            if (caps.featureWholesale) add("Wholesale Pricing")
+                            if (caps.featureStarterReports) add("Aging, VAT & Expense Reports")
+                            if (caps.featureCashShifts) add("Cash Shifts & Z-Reports")
+                            if (caps.featureAutoReorder) add("Auto-Reorder Low Stock")
+                            if (caps.featureDeepAnalytics) add("Deep Product & Staff Analytics")
+                            if (caps.featureBranchTransfers) add("Branch Transfers & All-Branch View")
+                            if (caps.featureAuditExport) add("Multi-Shop Rollup & Audit Pack")
+                        }
                         Text(
                             "Products: ${SubscriptionEntitlements.formatQuotaValue(plan.maxProducts)} • " +
                                 "Shops: ${SubscriptionEntitlements.formatQuotaValue(plan.maxBusinesses)} • " +
@@ -1172,6 +1184,14 @@ fun SubscriptionsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (capLabels.isNotEmpty()) {
+                            Text(
+                                text = "Includes: ${capLabels.joinToString(" • ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                         if (isCurrentlyHealthyOnPlan) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Verified, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))

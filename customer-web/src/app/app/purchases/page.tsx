@@ -4,9 +4,11 @@ import React, { useMemo, useState } from "react";
 import {
   FileSpreadsheet,
   FileText,
+  Lock,
   Plus,
   Search,
   ShoppingBag,
+  Sparkles,
   Trash2,
   X
 } from "lucide-react";
@@ -40,15 +42,18 @@ export default function PurchasesPage() {
     hasPermission,
     activeBusiness,
     activeBranchId,
+    branchFilterMode,
     purchases,
     purchaseItems,
     suppliers,
     products,
+    entitlements,
     consumeExportQuota,
     notify
   } = useWorkspace();
 
   const currency = activeBusiness?.currencyCode ?? "NGN";
+  const caps = entitlements.capabilities;
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [selectedPurchase, setSelectedPurchase] = useState<Purchase | null>(null);
@@ -64,11 +69,32 @@ export default function PurchasesPage() {
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const activeProducts = useMemo(() => products.filter((p) => !p.archived), [products]);
+  const activeProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          !p.archived &&
+          (branchFilterMode === "ALL" || !activeBranchId || !p.branchId || p.branchId === activeBranchId)
+      ),
+    [products, branchFilterMode, activeBranchId]
+  );
+
+  const lowStockProducts = useMemo(
+    () => activeProducts.filter((p) => p.quantity <= p.minStockLevel),
+    [activeProducts]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return purchases.filter((p) => {
+      if (
+        branchFilterMode === "ACTIVE" &&
+        activeBranchId &&
+        p.branchId &&
+        p.branchId !== activeBranchId
+      ) {
+        return false;
+      }
       if (statusFilter !== "ALL" && p.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -77,7 +103,7 @@ export default function PurchasesPage() {
         p.recordedBy.toLowerCase().includes(q)
       );
     });
-  }, [purchases, search, statusFilter]);
+  }, [purchases, branchFilterMode, activeBranchId, search, statusFilter]);
 
   const selectedItems = useMemo(
     () =>
@@ -109,6 +135,34 @@ export default function PurchasesPage() {
         { product: prod, quantity: 1, unitPurchasePriceMinor: prod.purchasePriceMinor }
       ];
     });
+  }
+
+  function handleAutoReorder() {
+    if (!caps.featureAutoReorder) {
+      notify(
+        "1-Click Low-Stock Auto-Reorder requires Professional plan or higher. Upgrade in Plans & Billing.",
+        "info"
+      );
+      return;
+    }
+    if (lowStockProducts.length === 0) {
+      notify("All active products are healthy above minimum stock thresholds.", "success");
+      return;
+    }
+    setLines(
+      lowStockProducts.map((p) => ({
+        product: p,
+        quantity: Math.max(1, p.minStockLevel * 2 - Math.max(0, p.quantity)),
+        unitPurchasePriceMinor: p.purchasePriceMinor
+      }))
+    );
+    setSelectedProdId(activeProducts[0]?.id ?? "");
+    setNotes("Auto low-stock replenishment");
+    setCreateOpen(true);
+    notify(
+      `Pre-filled ${lowStockProducts.length} low-stock item(s) for restock.`,
+      "info"
+    );
   }
 
   async function handleSavePo(e: React.FormEvent) {
@@ -147,7 +201,7 @@ export default function PurchasesPage() {
   if (!hasPermission("PURCHASES")) {
     return (
       <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-        <p className="font-display text-base font-bold">Purchases & Restocking Restricted</p>
+        <p className="font-display text-base font-bold">Purchases &amp; Restocking Restricted</p>
         <p className="mt-1 text-xs">
           Your current role ({currentRoleCode}) does not include purchase order access.
         </p>
@@ -159,7 +213,7 @@ export default function PurchasesPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold">Purchases & Stock Restocking</h1>
+          <h1 className="font-display text-2xl font-bold">Purchases &amp; Stock Restocking</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
             {filtered.length} purchase order(s) • Total{" "}
             {formatMoney(
@@ -226,6 +280,22 @@ export default function PurchasesPage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-brand-border bg-white px-3 py-2 text-xs font-semibold dark:border-brand-darkBorder dark:bg-brand-darkSurface"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-brand-emerald" /> Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={handleAutoReorder}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold ${
+              caps.featureAutoReorder
+                ? "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                : "border-brand-border bg-white text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+            }`}
+          >
+            {caps.featureAutoReorder ? (
+              <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+            ) : (
+              <Lock className="h-3.5 w-3.5 text-amber-500" />
+            )}
+            Auto-Reorder Low Stock ({lowStockProducts.length})
           </button>
           <button
             type="button"

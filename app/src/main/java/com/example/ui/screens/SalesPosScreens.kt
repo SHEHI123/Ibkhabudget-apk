@@ -24,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
@@ -107,16 +110,31 @@ fun PosScreen(
     viewModel: MainViewModel,
     onNavigate: (AppRoute) -> Unit
 ) {
+    val context = LocalContext.current
     val products by viewModel.products.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val cart by viewModel.cart.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val cashShifts by viewModel.cashShifts.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val scannedCode by viewModel.scannedBarcode.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
 
+    val openShift = remember(cashShifts) { cashShifts.firstOrNull { it.status == "OPEN" } }
+    val activeBranchName = remember(branches, prefs.activeBranchId) {
+        branches.firstOrNull { it.id == prefs.activeBranchId }?.name ?: "Main Branch"
+    }
+
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
+    var showShiftDialog by remember { mutableStateOf(false) }
+    var showShiftUpgradeDialog by remember { mutableStateOf(false) }
+    var floatText by remember { mutableStateOf("0") }
+    var countedCashText by remember { mutableStateOf("") }
+    var shiftNotesText by remember { mutableStateOf("") }
 
     LaunchedEffect(scannedCode) {
         if (!scannedCode.isNullOrBlank()) {
@@ -187,13 +205,69 @@ fun PosScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Point of Sale", style = MaterialTheme.typography.headlineSmall)
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { onNavigate(AppRoute.SalesHistory) }) {
-                        Icon(Icons.Default.History, contentDescription = "Sales history")
+                        Icon(Icons.Default.History, contentDescription = "Sales & Quotes history")
                     }
                     IconButton(onClick = { onNavigate(AppRoute.BarcodeScanner("POS")) }) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan barcode")
                     }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (openShift != null) EmeraldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clickable {
+                        if (!entitlements.capabilities.featureCashShifts) {
+                            showShiftUpgradeDialog = true
+                        } else {
+                            floatText = "0"
+                            countedCashText = ""
+                            shiftNotesText = ""
+                            showShiftDialog = true
+                        }
+                    }
+                    .testTag("pos_cash_shift_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = if (entitlements.capabilities.featureCashShifts) Icons.Default.AccountBalanceWallet else Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = if (openShift != null) OnEmeraldContainer else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                !entitlements.capabilities.featureCashShifts -> "Cash Drawer Shift & Z-Report (Pro+)"
+                                openShift != null -> "Shift Open • ${openShift.operatorName} • Float ${FinanceEngine.formatMoney(openShift.openingFloatMinor, currency)}"
+                                else -> "No Open Cash Shift • Tap to Open Drawer"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (openShift != null) OnEmeraldContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = when {
+                            !entitlements.capabilities.featureCashShifts -> "Upgrade"
+                            openShift != null -> "Close Shift"
+                            else -> "Open Shift"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (openShift != null) OnEmeraldContainer else MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
@@ -291,6 +365,93 @@ fun PosScreen(
             }
         }
     }
+
+    if (showShiftDialog) {
+        val currentOpen = openShift
+        AlertDialog(
+            onDismissRequest = { showShiftDialog = false },
+            title = { Text(if (currentOpen == null) "Open Cash Drawer Shift" else "Close Cash Shift & Z-Report") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (currentOpen == null) {
+                        OutlinedTextField(
+                            value = floatText,
+                            onValueChange = { floatText = it },
+                            label = { Text("Opening Cash Float ($currency)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            "Opening Float: ${FinanceEngine.formatMoney(currentOpen.openingFloatMinor, currency)} • Cashier: ${currentOpen.operatorName}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = countedCashText,
+                            onValueChange = { countedCashText = it },
+                            label = { Text("Counted Physical Cash in Drawer ($currency)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    OutlinedTextField(
+                        value = shiftNotesText,
+                        onValueChange = { shiftNotesText = it },
+                        label = { Text("Shift Notes (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (currentOpen == null) {
+                            viewModel.openCashShift(
+                                openingFloatMinor = FinanceEngine.parseMajorToMinor(floatText),
+                                notes = shiftNotesText
+                            ) { showShiftDialog = false }
+                        } else {
+                            viewModel.closeCashShift(
+                                shift = currentOpen,
+                                countedCashMinor = FinanceEngine.parseMajorToMinor(countedCashText),
+                                notes = shiftNotesText
+                            ) { closed ->
+                                showShiftDialog = false
+                                viewModel.runWithExportQuota {
+                                    val file = ReportExporter.exportCashShiftZReportPdf(context, business, activeBranchName, closed)
+                                    ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Cash Shift Z-Report")
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_cash_shift_button")
+                ) {
+                    Text(if (currentOpen == null) "Open Shift" else "Close & Export Z-Report")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShiftDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showShiftUpgradeDialog) {
+        AlertDialog(
+            onDismissRequest = { showShiftUpgradeDialog = false },
+            title = { Text("Cash Drawer Shifts & Z-Reports") },
+            text = { Text("Open daily cash drawer floats, reconcile counted physical cash vs expected cash, and export signed Z-Reports. Available on Professional plan and above.") },
+            confirmButton = {
+                Button(onClick = {
+                    showShiftUpgradeDialog = false
+                    onNavigate(AppRoute.Subscriptions)
+                }) { Text("View Plans") }
+            },
+            dismissButton = { TextButton(onClick = { showShiftUpgradeDialog = false }) { Text("Not Now") } }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -300,14 +461,18 @@ fun CartCheckoutScreen(
     onSaleCompleted: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val cart by viewModel.cart.collectAsStateWithLifecycle()
     val customers by viewModel.customers.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val settings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
 
     var discountText by remember { mutableStateOf("") }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
     var selectedCustomerName by remember { mutableStateOf("Walk-in Customer") }
+    var selectedCustomerPhone by remember { mutableStateOf("") }
     var custExpanded by remember { mutableStateOf(false) }
 
     val methods = listOf("CASH", "TRANSFER", "CARD", "CREDIT", "SPLIT")
@@ -327,6 +492,8 @@ fun CartCheckoutScreen(
     }
     var dueDaysText by remember { mutableStateOf("14") }
     var notes by remember { mutableStateOf("") }
+    var showQuoteDialog by remember { mutableStateOf(false) }
+    var quoteValidDaysText by remember { mutableStateOf("7") }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Cart & Checkout", onBack = onBack) }) { innerPadding ->
         Column(
@@ -352,10 +519,22 @@ fun CartCheckoutScreen(
                             )
                             if (item.product.wholesalePriceMinor > 0L) {
                                 TextButton(
-                                    onClick = { viewModel.toggleCartWholesale(item.product.id) },
+                                    onClick = {
+                                        if (entitlements.capabilities.featureWholesale) {
+                                            viewModel.toggleCartWholesale(item.product.id)
+                                        } else {
+                                            viewModel.showMessage("Wholesale pricing tier requires Starter plan or higher.")
+                                        }
+                                    },
                                     contentPadding = PaddingValues(0.dp)
                                 ) {
-                                    Text(if (item.useWholesalePrice) "Using Wholesale • Switch Retail" else "Switch to Wholesale")
+                                    Text(
+                                        when {
+                                            !entitlements.capabilities.featureWholesale -> "Wholesale (Starter+)"
+                                            item.useWholesalePrice -> "Using Wholesale • Switch Retail"
+                                            else -> "Switch to Wholesale"
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -387,12 +566,22 @@ fun CartCheckoutScreen(
                 ExposedDropdownMenu(expanded = custExpanded, onDismissRequest = { custExpanded = false }) {
                     DropdownMenuItem(
                         text = { Text("Walk-in Customer") },
-                        onClick = { selectedCustomerId = null; selectedCustomerName = "Walk-in Customer"; custExpanded = false }
+                        onClick = {
+                            selectedCustomerId = null
+                            selectedCustomerName = "Walk-in Customer"
+                            selectedCustomerPhone = ""
+                            custExpanded = false
+                        }
                     )
                     customers.forEach { c ->
                         DropdownMenuItem(
                             text = { Text("${c.fullName} (${c.phone})") },
-                            onClick = { selectedCustomerId = c.id; selectedCustomerName = c.fullName; custExpanded = false }
+                            onClick = {
+                                selectedCustomerId = c.id
+                                selectedCustomerName = c.fullName
+                                selectedCustomerPhone = c.phone
+                                custExpanded = false
+                            }
                         )
                     }
                 }
@@ -486,7 +675,72 @@ fun CartCheckoutScreen(
             ) {
                 Text("Confirm Sale & Generate Receipt")
             }
+
+            OutlinedButton(
+                onClick = {
+                    if (!entitlements.capabilities.featureQuotes) {
+                        viewModel.showMessage("Proforma Quotes require Starter plan or higher.")
+                    } else {
+                        showQuoteDialog = true
+                    }
+                },
+                enabled = cart.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_proforma_quote_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    imageVector = if (entitlements.capabilities.featureQuotes) Icons.Default.Description else Icons.Default.Lock,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(if (entitlements.capabilities.featureQuotes) "Save as Proforma Quote" else "Proforma Quote (Starter+)")
+            }
         }
+    }
+
+    if (showQuoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showQuoteDialog = false },
+            title = { Text("Save Proforma Quote") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Customer: $selectedCustomerName • Total: ${FinanceEngine.formatMoney(grandTotal, currency)}")
+                    OutlinedTextField(
+                        value = quoteValidDaysText,
+                        onValueChange = { quoteValidDaysText = it },
+                        label = { Text("Validity Window (Days)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.saveQuoteFromCart(
+                            discountMinor = discountMinor,
+                            customerId = selectedCustomerId,
+                            customerName = selectedCustomerName,
+                            customerPhone = selectedCustomerPhone,
+                            validDays = quoteValidDaysText.toIntOrNull() ?: 7,
+                            notes = notes
+                        ) { quote ->
+                            showQuoteDialog = false
+                            val lines = viewModel.parseQuoteLines(quote.itemsSummaryJson)
+                            viewModel.runWithExportQuota {
+                                val file = ReportExporter.exportQuotePdf(context, business, settings, quote, lines)
+                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Proforma Quote #${quote.quoteNumber}")
+                            }
+                            onBack()
+                        }
+                    }
+                ) { Text("Save & Share Quote PDF") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuoteDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -498,19 +752,26 @@ fun SalesHistoryScreen(
 ) {
     val context = LocalContext.current
     val sales by viewModel.sales.collectAsStateWithLifecycle()
+    val quotes by viewModel.quotes.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val settings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currency = business?.currencyCode ?: "NGN"
     val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
     var search by remember { mutableStateOf("") }
+    var activeTab by remember { mutableStateOf("SALES") }
 
     val filtered = remember(sales, search) {
         sales.filter { search.isBlank() || it.invoiceNumber.contains(search, true) || it.customerName.contains(search, true) }
+    }
+    val filteredQuotes = remember(quotes, search) {
+        quotes.filter { search.isBlank() || it.quoteNumber.contains(search, true) || it.customerName.contains(search, true) }
     }
 
     Scaffold(
         topBar = {
             IbkhaTopBar(
-                title = "Sales History",
+                title = "Sales & Quotes",
                 onBack = onBack,
                 actions = {
                     IconButton(
@@ -586,46 +847,162 @@ fun SalesHistoryScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = activeTab == "SALES",
+                    onClick = { activeTab = "SALES" },
+                    label = { Text("Sales (${filtered.size})") }
+                )
+                FilterChip(
+                    selected = activeTab == "QUOTES",
+                    onClick = { activeTab = "QUOTES" },
+                    leadingIcon = if (!entitlements.capabilities.featureQuotes) {
+                        { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = {
+                        Text(
+                            if (entitlements.capabilities.featureQuotes) "Quotes (${filteredQuotes.size})"
+                            else "Quotes (Starter+)"
+                        )
+                    },
+                    modifier = Modifier.testTag("sales_history_quotes_tab")
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search invoice or customer...") },
+                placeholder = { Text(if (activeTab == "SALES") "Search invoice or customer..." else "Search quote # or customer...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filtered, key = { it.id }) { sale ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.SaleDetail(sale.id)) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${sale.invoiceNumber} • ${sale.customerName}", style = MaterialTheme.typography.titleMedium)
-                                Text("${sale.paymentMethod} • ${fmt.format(Date(sale.createdAt))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                StatusPill(
-                                    text = sale.status,
-                                    containerColor = when (sale.status) {
-                                        "REVERSED" -> DangerRedContainer
-                                        "CREDIT", "PARTIAL" -> WarningAmberContainer
-                                        else -> EmeraldContainer
-                                    },
-                                    contentColor = when (sale.status) {
-                                        "REVERSED" -> DangerRed
-                                        "CREDIT", "PARTIAL" -> WarningAmber
-                                        else -> OnEmeraldContainer
-                                    }
+
+            if (activeTab == "SALES") {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered, key = { it.id }) { sale ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.SaleDetail(sale.id)) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${sale.invoiceNumber} • ${sale.customerName}", style = MaterialTheme.typography.titleMedium)
+                                    Text("${sale.paymentMethod} • ${fmt.format(Date(sale.createdAt))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    StatusPill(
+                                        text = sale.status,
+                                        containerColor = when (sale.status) {
+                                            "REVERSED" -> DangerRedContainer
+                                            "CREDIT", "PARTIAL" -> WarningAmberContainer
+                                            else -> EmeraldContainer
+                                        },
+                                        contentColor = when (sale.status) {
+                                            "REVERSED" -> DangerRed
+                                            "CREDIT", "PARTIAL" -> WarningAmber
+                                            else -> OnEmeraldContainer
+                                        }
+                                    )
+                                }
+                                Text(
+                                    FinanceEngine.formatMoney(sale.totalMinor, currency),
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
-                            Text(
-                                FinanceEngine.formatMoney(sale.totalMinor, currency),
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.Bold
-                            )
+                        }
+                    }
+                }
+            } else if (!entitlements.capabilities.featureQuotes) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = WarningAmberContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Proforma Quotes & 1-Click Conversion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Send branded Proforma Quote PDFs via WhatsApp and convert accepted quotes into live POS sales in one tap. Available on Starter plan and above.")
+                        Button(onClick = { onNavigate(AppRoute.Subscriptions) }) {
+                            Text("Upgrade to Starter")
+                        }
+                    }
+                }
+            } else if (filteredQuotes.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.Description,
+                    title = "No Proforma Quotes Yet",
+                    description = "Build a cart in POS Checkout and tap 'Save as Proforma Quote' to generate PDF/WhatsApp quotes."
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filteredQuotes, key = { it.id }) { q ->
+                        val lines = remember(q.itemsSummaryJson) { viewModel.parseQuoteLines(q.itemsSummaryJson) }
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${q.quoteNumber} • ${q.customerName}", style = MaterialTheme.typography.titleMedium)
+                                        Text("${lines.size} item(s) • Valid until ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(q.validUntil))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(FinanceEngine.formatMoney(q.totalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                        StatusPill(
+                                            text = q.status,
+                                            containerColor = if (q.status == "CONVERTED") EmeraldContainer else WarningAmberContainer,
+                                            contentColor = if (q.status == "CONVERTED") OnEmeraldContainer else WarningAmber
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.runWithExportQuota {
+                                                val file = ReportExporter.exportQuotePdf(context, business, settings, q, lines)
+                                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Proforma Quote #${q.quoteNumber}")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Quote PDF", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("PDF")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val text = ReportExporter.buildWhatsAppQuoteText(
+                                                business = business,
+                                                quote = q,
+                                                lines = lines,
+                                                receiptFooter = settings?.receiptFooter.orEmpty()
+                                            )
+                                            ReportExporter.shareTextOnWhatsAppOrChooser(context, text, q.customerPhone)
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "Share WhatsApp", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("WhatsApp")
+                                    }
+                                    if (q.status != "CONVERTED") {
+                                        Button(
+                                            onClick = {
+                                                viewModel.convertQuoteToSale(q) { sale ->
+                                                    onNavigate(AppRoute.DigitalReceipt(sale.id))
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1.3f).height(48.dp)
+                                        ) {
+                                            Text("Convert", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

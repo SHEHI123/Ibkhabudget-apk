@@ -23,12 +23,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditScore
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Phone
@@ -114,11 +116,13 @@ fun PurchasesScreen(
     val suppliers by viewModel.suppliers.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val canCreatePurchase = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.PURCHASES)
     val currency = business?.currencyCode ?: "NGN"
 
     var showCreate by remember { mutableStateOf(false) }
+    var showAutoReorderUpgrade by remember { mutableStateOf(false) }
     var selectedSupId by remember { mutableStateOf<String?>(null) }
     var selectedSupName by remember { mutableStateOf("General Supplier") }
     var supExpanded by remember { mutableStateOf(false) }
@@ -133,6 +137,25 @@ fun PurchasesScreen(
     var payMethod by remember { mutableStateOf("CASH") }
     val draftLines = remember { mutableStateListOf<PurchaseLineRequest>() }
 
+    fun triggerAutoReorder() {
+        if (!entitlements.capabilities.featureAutoReorder) {
+            showAutoReorderUpgrade = true
+            return
+        }
+        val lowItems = products.filter { it.quantity <= it.minStockLevel }
+        if (lowItems.isEmpty()) {
+            viewModel.showMessage("No low-stock items currently at or below minimum stock level.")
+            return
+        }
+        draftLines.clear()
+        lowItems.forEach { p ->
+            val reorderQty = maxOf(5.0, (p.minStockLevel * 2.0) - p.quantity).coerceAtLeast(1.0)
+            draftLines.add(PurchaseLineRequest(p.id, kotlin.math.ceil(reorderQty), p.purchasePriceMinor))
+        }
+        viewModel.showMessage("Pre-filled ${draftLines.size} low-stock item(s) into Purchase Order")
+        showCreate = true
+    }
+
     Scaffold(
         topBar = { IbkhaTopBar(title = "Purchases & Stock-In", onBack = onBack) },
         floatingActionButton = {
@@ -145,38 +168,80 @@ fun PurchasesScreen(
             }
         }
     ) { innerPadding ->
-        if (purchases.isEmpty()) {
-            EmptyStateView(
-                icon = Icons.Default.ShoppingCart,
-                title = "No Purchases Recorded",
-                description = "Record stock-in purchase orders from suppliers to update inventory and track payables.",
-                actionLabel = if (canCreatePurchase) "Create Purchase Order" else null,
-                onAction = if (canCreatePurchase) { { showCreate = true } } else null,
-                modifier = Modifier.padding(innerPadding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(purchases, key = { it.id }) { po ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.PurchaseDetail(po.id)) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${po.invoiceNumber} • ${po.supplierName}", style = MaterialTheme.typography.titleMedium)
-                                Text("Status: ${po.status} • Paid: ${FinanceEngine.formatMoney(po.amountPaidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (canCreatePurchase) {
+                OutlinedButton(
+                    onClick = ::triggerAutoReorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .height(48.dp)
+                        .testTag("purchases_auto_reorder_button")
+                ) {
+                    Icon(
+                        imageVector = if (entitlements.capabilities.featureAutoReorder) Icons.Default.Autorenew else Icons.Default.Lock,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (entitlements.capabilities.featureAutoReorder) {
+                            "Auto-Reorder Low Stock (${products.count { it.quantity <= it.minStockLevel }})"
+                        } else {
+                            "Auto-Reorder Low Stock (Pro+)"
+                        }
+                    )
+                }
+            }
+            if (purchases.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.ShoppingCart,
+                    title = "No Purchases Recorded",
+                    description = "Record stock-in purchase orders from suppliers to update inventory and track payables.",
+                    actionLabel = if (canCreatePurchase) "Create Purchase Order" else null,
+                    onAction = if (canCreatePurchase) { { showCreate = true } } else null,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(purchases, key = { it.id }) { po ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.PurchaseDetail(po.id)) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${po.invoiceNumber} • ${po.supplierName}", style = MaterialTheme.typography.titleMedium)
+                                    Text("Status: ${po.status} • Paid: ${FinanceEngine.formatMoney(po.amountPaidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                Text(FinanceEngine.formatMoney(po.totalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
                             }
-                            Text(FinanceEngine.formatMoney(po.totalMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showAutoReorderUpgrade) {
+        AlertDialog(
+            onDismissRequest = { showAutoReorderUpgrade = false },
+            title = { Text("1-Click Low-Stock Auto-Reorder") },
+            text = { Text("Automatically populate a Purchase Order for all products below their minimum stock threshold. Available on Professional plan and above.") },
+            confirmButton = {
+                Button(onClick = {
+                    showAutoReorderUpgrade = false
+                    onNavigate(AppRoute.Subscriptions)
+                }) { Text("View Plans") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoReorderUpgrade = false }) { Text("Not Now") }
+            }
+        )
     }
 
     if (showCreate) {

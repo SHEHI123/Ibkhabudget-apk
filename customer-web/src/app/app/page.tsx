@@ -17,7 +17,11 @@ import {
 } from "lucide-react";
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { computeSummary, formatDateTime, formatMoney } from "@/lib/finance";
+import {
+  computePeriodFinancialSummary,
+  formatDateTime,
+  formatMoney
+} from "@/lib/finance";
 import { t } from "@/lib/i18n";
 
 type RangeKey = "TODAY" | "WEEK" | "MONTH" | "ALL" | "CUSTOM";
@@ -25,12 +29,15 @@ type RangeKey = "TODAY" | "WEEK" | "MONTH" | "ALL" | "CUSTOM";
 export default function DashboardPage() {
   const {
     activeBusiness,
+    branches,
+    activeBranchId,
+    branchFilterMode,
     products,
     sales,
     purchases,
     expenses,
     cashTransactions,
-    returns,
+    cashShifts,
     customerDebts,
     debtPayments,
     supplierPayments,
@@ -66,63 +73,47 @@ export default function DashboardPage() {
     return { startMs: 0, endMs: Number.MAX_SAFE_INTEGER };
   }, [range, customStart, customEnd]);
 
+  const filterSingleBranch = branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
+  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+  const activeBranchName =
+    branches.find((b) => b.id === activeBranchId)?.name || "Main Branch";
+  const openShift = cashShifts.find(
+    (sh) => sh.status === "OPEN" && inScopeBranch(sh.branchId)
+  );
+
   const metrics = useMemo(() => {
-    const completedSales = sales.filter(
-      (s) => s.status !== "REVERSED" && s.createdAt >= startMs && s.createdAt <= endMs
+    const periodSales = sales.filter(
+      (s) => inScopeBranch(s.branchId) && s.createdAt >= startMs && s.createdAt <= endMs
     );
-    const periodReturns = returns.filter(
-      (r) => r.returnType === "SALE_REVERSAL" && r.createdAt >= startMs && r.createdAt <= endMs
-    );
+    const completedSales = periodSales.filter((s) => s.status !== "REVERSED");
     const periodExpenses = expenses.filter(
-      (e) => e.transactionDate >= startMs && e.transactionDate <= endMs
+      (e) => inScopeBranch(e.branchId) && e.transactionDate >= startMs && e.transactionDate <= endMs
     );
     const periodCash = cashTransactions.filter(
-      (c) => c.createdAt >= startMs && c.createdAt <= endMs
+      (c) => inScopeBranch(c.branchId) && c.createdAt >= startMs && c.createdAt <= endMs
     );
+    const scopedProducts = products.filter((p) => inScopeBranch(p.branchId));
 
-    const activeProducts = products.filter((p) => !p.archived);
-    const stockValuationMinor = activeProducts.reduce(
-      (acc, p) => acc + Math.round(p.purchasePriceMinor * Math.max(0, p.quantity)),
-      0
-    );
+    const activeProducts = scopedProducts.filter((p) => !p.archived);
     const lowStockCount = activeProducts.filter(
       (p) => p.quantity > 0 && p.quantity <= p.minStockLevel
     ).length;
     const outOfStockCount = activeProducts.filter((p) => p.quantity <= 0).length;
 
-    const summary = computeSummary({
-      grossSalesMinor: completedSales.reduce((a, s) => a + s.subtotalMinor + s.taxMinor, 0),
-      discountsMinor: completedSales.reduce((a, s) => a + s.discountMinor, 0),
-      refundsMinor: periodReturns.reduce((a, r) => a + r.totalAmountMinor, 0),
-      cogsMinor: completedSales.reduce((a, s) => a + s.totalCostMinor, 0),
-      operatingExpensesMinor: periodExpenses.reduce((a, e) => a + e.amountMinor, 0),
-      cashReceivedMinor: periodCash
-        .filter((c) => c.direction === "INFLOW" && c.paymentMethod === "CASH")
-        .reduce((a, c) => a + c.amountMinor, 0),
-      transferReceivedMinor: periodCash
-        .filter((c) => c.direction === "INFLOW" && c.paymentMethod === "TRANSFER")
-        .reduce((a, c) => a + c.amountMinor, 0),
-      cardReceivedMinor: periodCash
-        .filter((c) => c.direction === "INFLOW" && c.paymentMethod === "CARD")
-        .reduce((a, c) => a + c.amountMinor, 0),
-      cashOutflowMinor: periodCash
-        .filter((c) => c.direction === "OUTFLOW")
-        .reduce((a, c) => a + c.amountMinor, 0),
-      stockValuationMinor,
-      customerCreditChargesMinor: customerDebts.reduce((a, d) => a + d.originalAmountMinor, 0),
-      customerDebtPaymentsMinor: debtPayments.reduce((a, p) => a + p.amountMinor, 0),
-      customerAdjustmentsMinor: customerDebts.reduce((a, d) => a + d.adjustmentsMinor, 0),
-      supplierCreditPurchasesMinor: purchases
-        .filter((p) => p.status !== "RETURNED")
-        .reduce((a, p) => a + p.balanceDueMinor, 0),
-      supplierPaymentsMinor: supplierPayments.reduce((a, p) => a + p.amountMinor, 0),
-      supplierAdjustmentsMinor: 0
+    const summary = computePeriodFinancialSummary({
+      sales: periodSales,
+      expenses: periodExpenses,
+      cashTransactions: periodCash,
+      products: scopedProducts,
+      customerDebts,
+      debtPayments,
+      purchases: purchases.filter((p) => inScopeBranch(p.branchId)),
+      supplierPayments
     });
 
     return { summary, lowStockCount, outOfStockCount, completedCount: completedSales.length };
   }, [
     sales,
-    returns,
     expenses,
     cashTransactions,
     products,
@@ -131,7 +122,9 @@ export default function DashboardPage() {
     purchases,
     supplierPayments,
     startMs,
-    endMs
+    endMs,
+    filterSingleBranch,
+    activeBranchId
   ]);
 
   // Last 7 days bar chart data
@@ -143,10 +136,21 @@ export default function DashboardPage() {
       const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
       const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
       const sMinor = sales
-        .filter((s) => s.status !== "REVERSED" && s.createdAt >= dayStart && s.createdAt <= dayEnd)
+        .filter(
+          (s) =>
+            inScopeBranch(s.branchId) &&
+            s.status !== "REVERSED" &&
+            s.createdAt >= dayStart &&
+            s.createdAt <= dayEnd
+        )
         .reduce((a, s) => a + s.totalMinor, 0);
       const eMinor = expenses
-        .filter((e) => e.transactionDate >= dayStart && e.transactionDate <= dayEnd)
+        .filter(
+          (e) =>
+            inScopeBranch(e.branchId) &&
+            e.transactionDate >= dayStart &&
+            e.transactionDate <= dayEnd
+        )
         .reduce((a, e) => a + e.amountMinor, 0);
       out.push({
         label: new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(d),
@@ -155,7 +159,7 @@ export default function DashboardPage() {
       });
     }
     return out;
-  }, [sales, expenses]);
+  }, [sales, expenses, filterSingleBranch, activeBranchId]);
 
   const maxChart = Math.max(
     1,
@@ -171,11 +175,22 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-widest text-emerald-300">
-              {activeBusiness?.category} • {activeBusiness?.country}
+              {activeBusiness?.category} • {activeBusiness?.country} •{" "}
+              {branchFilterMode === "ALL" ? "All Branches" : activeBranchName}
             </p>
-            <h1 className="mt-1 font-display text-2xl font-bold sm:text-3xl">
-              {activeBusiness?.name}
-            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-2xl font-bold sm:text-3xl">
+                {activeBusiness?.name}
+              </h1>
+              {openShift && (
+                <Link
+                  href="/app/pos"
+                  className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                >
+                  Shift Open ({openShift.operatorName})
+                </Link>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             {(["TODAY", "WEEK", "MONTH", "ALL", "CUSTOM"] as RangeKey[]).map((key) => (

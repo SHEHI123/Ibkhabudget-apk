@@ -393,7 +393,114 @@ export interface AuditLog {
   createdAt: number;
 }
 
-export interface SubscriptionPlan {
+export interface BranchTransfer {
+  id: string;
+  ownerUserId: string;
+  businessId: string;
+  fromBranchId: string;
+  fromBranchName: string;
+  toBranchId: string;
+  toBranchName: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  notes: string;
+  performedBy: string;
+  createdAt: number;
+}
+
+export interface CashShift {
+  id: string;
+  ownerUserId: string;
+  businessId: string;
+  branchId: string;
+  operatorName: string;
+  status: "OPEN" | "CLOSED";
+  openingFloatMinor: number;
+  expectedCashMinor: number;
+  countedCashMinor: number;
+  varianceMinor: number;
+  transferTotalMinor: number;
+  cardTotalMinor: number;
+  cashSalesMinor: number;
+  cashExpensesMinor: number;
+  notes: string;
+  openedAt: number;
+  closedAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QuoteLineItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPriceMinor: number;
+  unitSellingPriceMinor?: number;
+  lineTotalMinor: number;
+}
+
+export function parseQuoteItems(itemsSummaryJson: string | undefined | null): QuoteLineItem[] {
+  if (!itemsSummaryJson) return [];
+  try {
+    const raw = JSON.parse(itemsSummaryJson);
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((it): it is Record<string, unknown> => typeof it === "object" && it !== null)
+      .map((it) => {
+        const qty = Number(it.quantity ?? 0);
+        const unitPrice = Number(it.unitSellingPriceMinor ?? it.unitPriceMinor ?? 0);
+        const lineTotal = Number(it.lineTotalMinor ?? Math.round(qty * unitPrice));
+        return {
+          productId: String(it.productId ?? ""),
+          productName: String(it.productName ?? "Item"),
+          quantity: Number.isFinite(qty) ? qty : 0,
+          unitPriceMinor: Number.isFinite(unitPrice) ? Math.round(unitPrice) : 0,
+          unitSellingPriceMinor: Number.isFinite(unitPrice) ? Math.round(unitPrice) : 0,
+          lineTotalMinor: Number.isFinite(lineTotal) ? Math.round(lineTotal) : 0
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export interface QuoteRecord {
+  id: string;
+  ownerUserId: string;
+  businessId: string;
+  branchId: string;
+  quoteNumber: string;
+  customerId?: string | null;
+  customerName: string;
+  customerPhone: string;
+  itemsSummaryJson: string;
+  subtotalMinor: number;
+  discountMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  validUntil: number;
+  status: "DRAFT" | "SENT" | "CONVERTED" | "EXPIRED";
+  convertedSaleId?: string | null;
+  notes: string;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PlanCapabilities {
+  featureBulkImport: boolean;
+  featureQuotes: boolean;
+  featureWholesale: boolean;
+  featureStarterReports: boolean;
+  featureCashShifts: boolean;
+  featureAutoReorder: boolean;
+  featureDeepAnalytics: boolean;
+  featureBranchTransfers: boolean;
+  featureAuditExport: boolean;
+}
+
+export interface SubscriptionPlan extends Partial<PlanCapabilities> {
   code: string;
   name: string;
   monthlyPriceMinor: number;

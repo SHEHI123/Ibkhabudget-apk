@@ -287,8 +287,17 @@ export const DEFAULT_SUBSCRIPTION_PLANS = [
     maxBranches: 1,
     maxStaff: 2,
     monthlyExportLimit: 5,
+    featureBulkImport: false,
+    featureQuotes: false,
+    featureWholesale: false,
+    featureStarterReports: false,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & ledger"
+      "Up to 20 products, 1 shop, 1 branch, 2 staff, 5 monthly PDF/Excel exports, full core POS & P&L ledger"
   },
   {
     code: "STARTER",
@@ -300,8 +309,17 @@ export const DEFAULT_SUBSCRIPTION_PLANS = [
     maxBranches: 2,
     maxStaff: 5,
     monthlyExportLimit: 50,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: false,
+    featureAutoReorder: false,
+    featureDeepAnalytics: false,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Up to 500 products, 1 shop, 2 branches, 5 staff, 50 monthly PDF/Excel exports, debt tracking & cloud sync"
+      "500 products, 2 branches, 5 staff, 50 exports, CSV import, Proforma Quotes, Wholesale & Tax/Aging reports"
   },
   {
     code: "PROFESSIONAL",
@@ -313,8 +331,17 @@ export const DEFAULT_SUBSCRIPTION_PLANS = [
     maxBranches: 5,
     maxStaff: 20,
     monthlyExportLimit: -1,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: false,
+    featureAuditExport: false,
     featuresSummary:
-      "Unlimited products & exports, 3 shops, 5 branches, 20 staff, barcode scanner, supplier ledger & analytics"
+      "Unlimited products & exports, 3 shops, 5 branches, 20 staff, Cash Shifts Z-Report, Auto Reorder & Deep Analytics"
   },
   {
     code: "BUSINESS_PLUS",
@@ -326,8 +353,17 @@ export const DEFAULT_SUBSCRIPTION_PLANS = [
     maxBranches: -1,
     maxStaff: -1,
     monthlyExportLimit: -1,
+    featureBulkImport: true,
+    featureQuotes: true,
+    featureWholesale: true,
+    featureStarterReports: true,
+    featureCashShifts: true,
+    featureAutoReorder: true,
+    featureDeepAnalytics: true,
+    featureBranchTransfers: true,
+    featureAuditExport: true,
     featuresSummary:
-      "Up to 10 shops, unlimited products, branches, staff & exports, multi-branch transfers & priority support"
+      "10 shops, unlimited branches & staff, Branch Transfers, Multi-Shop Executive Rollup & Accountant Audit Pack"
   }
 ] as const;
 

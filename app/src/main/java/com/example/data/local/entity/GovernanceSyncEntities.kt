@@ -16,6 +16,15 @@ data class SubscriptionPlanEntity(
     val maxBranches: Int = 1, // -1 for unlimited
     val maxStaff: Int = 2, // -1 for unlimited
     val monthlyExportLimit: Int = 5, // -1 for unlimited
+    val featureBulkImport: Boolean = false,
+    val featureQuotes: Boolean = false,
+    val featureWholesale: Boolean = false,
+    val featureStarterReports: Boolean = false,
+    val featureCashShifts: Boolean = false,
+    val featureAutoReorder: Boolean = false,
+    val featureDeepAnalytics: Boolean = false,
+    val featureBranchTransfers: Boolean = false,
+    val featureAuditExport: Boolean = false,
     val featuresSummary: String
 )
 
@@ -47,7 +56,7 @@ data class SubscriptionPaymentEntity(
     val planCode: String,
     val billingCycle: String,
     val amountMinor: Long,
-    val provider: String, // PAYSTACK, FLUTTERWAVE
+    val provider: String, // PAYSTACK, FLUTTERWAVE, PAYVESSEL, MANUAL
     val reference: String,
     val verificationStatus: String, // PENDING_WEBHOOK, VERIFIED, FAILED
     val createdAt: Long = System.currentTimeMillis()
@@ -82,6 +91,79 @@ data class AuditLogEntity(
     val entityId: String,
     val details: String,
     val createdAt: Long = System.currentTimeMillis(),
+    val syncStatus: String = "PENDING"
+)
+
+@Entity(
+    tableName = "branch_transfers",
+    indices = [Index(value = ["businessId"]), Index(value = ["createdAt"])]
+)
+data class BranchTransferEntity(
+    @PrimaryKey val id: String,
+    val businessId: String,
+    val fromBranchId: String,
+    val fromBranchName: String,
+    val toBranchId: String,
+    val toBranchName: String,
+    val productId: String,
+    val productName: String,
+    val quantity: Double,
+    val notes: String = "",
+    val performedBy: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val syncStatus: String = "PENDING"
+)
+
+@Entity(
+    tableName = "cash_shifts",
+    indices = [Index(value = ["businessId"]), Index(value = ["openedAt"])]
+)
+data class CashShiftEntity(
+    @PrimaryKey val id: String,
+    val businessId: String,
+    val branchId: String,
+    val operatorName: String,
+    val status: String = "OPEN", // OPEN, CLOSED
+    val openingFloatMinor: Long,
+    val expectedCashMinor: Long = 0L,
+    val countedCashMinor: Long = 0L,
+    val varianceMinor: Long = 0L,
+    val transferTotalMinor: Long = 0L,
+    val cardTotalMinor: Long = 0L,
+    val cashSalesMinor: Long = 0L,
+    val cashExpensesMinor: Long = 0L,
+    val notes: String = "",
+    val openedAt: Long = System.currentTimeMillis(),
+    val closedAt: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncStatus: String = "PENDING"
+)
+
+@Entity(
+    tableName = "quotes",
+    indices = [Index(value = ["businessId"]), Index(value = ["createdAt"])]
+)
+data class QuoteEntity(
+    @PrimaryKey val id: String,
+    val businessId: String,
+    val branchId: String,
+    val quoteNumber: String,
+    val customerId: String? = null,
+    val customerName: String = "Walk-in Customer",
+    val customerPhone: String = "",
+    val itemsSummaryJson: String = "[]",
+    val subtotalMinor: Long,
+    val discountMinor: Long = 0L,
+    val taxMinor: Long = 0L,
+    val totalMinor: Long,
+    val validUntil: Long = System.currentTimeMillis() + 7L * 86_400_000L,
+    val status: String = "DRAFT", // DRAFT, SENT, CONVERTED, EXPIRED
+    val convertedSaleId: String? = null,
+    val notes: String = "",
+    val createdBy: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
     val syncStatus: String = "PENDING"
 )
 

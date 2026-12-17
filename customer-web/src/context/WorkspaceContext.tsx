@@ -24,9 +24,11 @@ import {
   mapAnnouncement,
   mapAuditLog,
   mapBranch,
+  mapBranchTransfer,
   mapBusiness,
   mapBusinessMember,
   mapBusinessSettings,
+  mapCashShift,
   mapCashTransaction,
   mapCategory,
   mapCustomer,
@@ -38,6 +40,7 @@ import {
   mapProduct,
   mapPurchase,
   mapPurchaseItem,
+  mapQuote,
   mapReturn,
   mapSale,
   mapSaleItem,
@@ -57,9 +60,11 @@ import {
   AdminAnnouncement,
   AuditLog,
   Branch,
+  BranchTransfer,
   Business,
   BusinessMember,
   BusinessSettings,
+  CashShift,
   CashTransaction,
   Category,
   Customer,
@@ -71,6 +76,7 @@ import {
   Product,
   Purchase,
   PurchaseItem,
+  QuoteRecord,
   ReturnRecord,
   Sale,
   SaleItem,
@@ -120,6 +126,8 @@ interface WorkspaceContextValue {
   switchOperator: (member: BusinessMember | null, pin?: string) => Promise<boolean>;
   refreshStaffClaims: () => Promise<number>;
   activeBranchId: string;
+  branchFilterMode: "ACTIVE" | "ALL";
+  setBranchFilterMode: (mode: "ACTIVE" | "ALL") => void;
   setActiveBusinessId: (businessId: string) => void;
   setActiveBranchId: (branchId: string) => void;
   branches: Branch[];
@@ -129,9 +137,11 @@ interface WorkspaceContextValue {
   expenseCategories: ExpenseCategory[];
   products: Product[];
   stockMovements: StockMovement[];
+  branchTransfers: BranchTransfer[];
   sales: Sale[];
   saleItems: SaleItem[];
   salePayments: SalePayment[];
+  quotes: QuoteRecord[];
   purchases: Purchase[];
   purchaseItems: PurchaseItem[];
   suppliers: Supplier[];
@@ -141,6 +151,7 @@ interface WorkspaceContextValue {
   debtPayments: DebtPayment[];
   expenses: Expense[];
   cashTransactions: CashTransaction[];
+  cashShifts: CashShift[];
   returns: ReturnRecord[];
   notifications: NotificationRecord[];
   auditLogs: AuditLog[];
@@ -215,6 +226,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [staffBusinesses, setStaffBusinesses] = useState<Business[]>([]);
   const [activeBusinessId, setActiveBusinessIdState] = useState<string>("");
   const [activeBranchId, setActiveBranchIdState] = useState<string>("");
+  const [branchFilterModeState, setBranchFilterModeState] = useState<"ACTIVE" | "ALL">("ACTIVE");
   const [activeOperatorId, setActiveOperatorIdState] = useState<string>("");
 
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -224,9 +236,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [branchTransfers, setBranchTransfers] = useState<BranchTransfer[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [saleItems, setSaleItems] = useState<SaleItem[]>([]);
   const [salePayments, setSalePayments] = useState<SalePayment[]>([]);
+  const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -236,6 +250,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>([]);
+  const [cashShifts, setCashShifts] = useState<CashShift[]>([]);
   const [returns, setReturns] = useState<ReturnRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -572,9 +587,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setExpenseCategories([]);
       setProducts([]);
       setStockMovements([]);
+      setBranchTransfers([]);
       setSales([]);
       setSaleItems([]);
       setSalePayments([]);
+      setQuotes([]);
       setPurchases([]);
       setPurchaseItems([]);
       setSuppliers([]);
@@ -584,6 +601,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setDebtPayments([]);
       setExpenses([]);
       setCashTransactions([]);
+      setCashShifts([]);
       setReturns([]);
       setNotifications([]);
       setAuditLogs([]);
@@ -630,9 +648,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     watchBiz("expense_categories", mapExpenseCategory, setExpenseCategories);
     watchBiz("products", mapProduct, setProducts, "updatedAt");
     watchBiz("stock_movements", mapStockMovement, setStockMovements, "createdAt");
+    watchBiz("branch_transfers", mapBranchTransfer, setBranchTransfers, "createdAt");
     watchBiz("sales", mapSale, setSales, "createdAt");
     watchBiz("sale_items", mapSaleItem, setSaleItems);
     watchBiz("sale_payments", mapSalePayment, setSalePayments);
+    watchBiz("quotes", mapQuote, setQuotes, "createdAt");
     watchBiz("purchases", mapPurchase, setPurchases, "createdAt");
     watchBiz("purchase_items", mapPurchaseItem, setPurchaseItems);
     watchBiz("suppliers", mapSupplier, setSuppliers);
@@ -642,6 +662,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     watchBiz("debt_payments", mapDebtPayment, setDebtPayments, "createdAt");
     watchBiz("expenses", mapExpense, setExpenses, "transactionDate");
     watchBiz("cash_transactions", mapCashTransaction, setCashTransactions, "createdAt");
+    watchBiz("cash_shifts", mapCashShift, setCashShifts, "openedAt");
     watchBiz("returns", mapReturn, setReturns, "createdAt");
     watchBiz("notifications", mapNotification, setNotifications, "createdAt");
     watchBiz("audit_logs", mapAuditLog, setAuditLogs, "createdAt");
@@ -749,6 +770,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [activeSubscription, subscriptionPlans]
   );
 
+  const branchFilterMode: "ACTIVE" | "ALL" =
+    entitlements.capabilities.featureBranchTransfers && branches.length > 1
+      ? branchFilterModeState
+      : "ACTIVE";
+
+  const setBranchFilterMode = useCallback(
+    (mode: "ACTIVE" | "ALL") => {
+      if (mode === "ALL" && !entitlements.capabilities.featureBranchTransfers) {
+        notify("All-Branches consolidated filter requires Business Plus plan.", "info");
+        return;
+      }
+      setBranchFilterModeState(mode);
+    },
+    [entitlements.capabilities.featureBranchTransfers, notify]
+  );
+
   const rawExportLimit = entitlements.limits.monthlyExportLimit;
   const monthlyExportLimit = isUnlimitedQuota(rawExportLimit)
     ? Number.MAX_SAFE_INTEGER
@@ -805,6 +842,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     switchOperator,
     refreshStaffClaims,
     activeBranchId: activeBranchId || branches[0]?.id || "",
+    branchFilterMode,
+    setBranchFilterMode,
     setActiveBusinessId,
     setActiveBranchId,
     branches,
@@ -814,9 +853,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     expenseCategories,
     products,
     stockMovements,
+    branchTransfers,
     sales,
     saleItems,
     salePayments,
+    quotes,
     purchases,
     purchaseItems,
     suppliers,
@@ -826,6 +867,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     debtPayments,
     expenses,
     cashTransactions,
+    cashShifts,
     returns,
     notifications,
     auditLogs,

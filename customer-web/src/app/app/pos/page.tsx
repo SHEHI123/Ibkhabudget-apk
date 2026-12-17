@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  FileText,
   Loader2,
+  Lock,
   Minus,
   Package,
   Plus,
@@ -15,11 +18,18 @@ import {
   Share2,
   ShoppingCart,
   Trash2,
+  Wallet,
   X
 } from "lucide-react";
 import { BusinessAvatar, ProductThumb, StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { buildWhatsAppReceiptUrl, exportSalesReceiptPdf } from "@/lib/exports";
+import {
+  buildWhatsAppQuoteUrl,
+  buildWhatsAppReceiptUrl,
+  exportCashShiftZReportPdf,
+  exportQuotePdf,
+  exportSalesReceiptPdf
+} from "@/lib/exports";
 import { friendlyFirebaseError } from "@/lib/firebase";
 import {
   computeLineTotalMinor,
@@ -28,8 +38,13 @@ import {
   formatMoney,
   parseMajorToMinor
 } from "@/lib/finance";
-import { PaymentMethod, Product, Sale, SaleItem } from "@/lib/types";
-import { completePosSale } from "@/lib/workspace-service";
+import { PaymentMethod, Product, QuoteLineItem, QuoteRecord, Sale, SaleItem } from "@/lib/types";
+import {
+  closeCashShiftRecord,
+  completePosSale,
+  createQuoteRecord,
+  openCashShiftRecord
+} from "@/lib/workspace-service";
 
 interface CartLine {
   product: Product;
@@ -48,10 +63,15 @@ export default function PosPage() {
     hasPermission,
     activeBusiness,
     activeBranchId,
+    branchFilterMode,
+    branches,
     businessSettings,
     products,
     categories,
     customers,
+    cashTransactions,
+    cashShifts,
+    entitlements,
     consumeExportQuota,
     notify
   } = useWorkspace();
@@ -71,15 +91,67 @@ export default function PosPage() {
     sale: Sale;
     items: SaleItem[];
   } | null>(null);
+  const [savedQuote, setSavedQuote] = useState<QuoteRecord | null>(null);
+
+  // Cash Shift Modal (Professional+)
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [floatInput, setFloatInput] = useState("0");
+  const [countedInput, setCountedInput] = useState("");
+  const [shiftNotes, setShiftNotes] = useState("");
+  const [shiftBusy, setShiftBusy] = useState(false);
 
   const currency = activeBusiness?.currencyCode ?? "NGN";
-  const allowWholesale = businessSettings?.enableWholesalePricing ?? true;
+  const caps = entitlements.capabilities;
+  const allowWholesale = (businessSettings?.enableWholesalePricing ?? true) && caps.featureWholesale;
   const allowNegative = businessSettings?.allowNegativeStock ?? false;
 
+  const filterSingleBranch =
+    branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
+  const inScopeBranch = (bid?: string) => !filterSingleBranch || !bid || bid === activeBranchId;
+
   const activeProducts = useMemo(
-    () => products.filter((p) => !p.archived),
-    [products]
+    () => products.filter((p) => !p.archived && inScopeBranch(p.branchId)),
+    [products, filterSingleBranch, activeBranchId]
   );
+
+  const activeOpenShift = useMemo(
+    () =>
+      cashShifts.find(
+        (sh) => sh.status === "OPEN" && (!sh.branchId || sh.branchId === activeBranchId)
+      ) ?? null,
+    [cashShifts, activeBranchId]
+  );
+
+  const liveShiftTotals = useMemo(() => {
+    if (!activeOpenShift) {
+      return { cash: 0, transfer: 0, card: 0, outflows: 0, expected: 0 };
+    }
+    const since = activeOpenShift.openedAt;
+    const txs = cashTransactions.filter(
+      (c) =>
+        c.createdAt >= since && (!c.branchId || c.branchId === activeOpenShift.branchId)
+    );
+    const inflows = txs.filter((c) => c.direction === "INFLOW");
+    const cash = inflows
+      .filter((c) => c.paymentMethod !== "TRANSFER" && c.paymentMethod !== "CARD" && c.paymentMethod !== "SPLIT")
+      .reduce((a, c) => a + c.amountMinor, 0);
+    const transfer = inflows
+      .filter((c) => c.paymentMethod === "TRANSFER")
+      .reduce((a, c) => a + c.amountMinor, 0);
+    const card = inflows
+      .filter((c) => c.paymentMethod === "CARD" || c.paymentMethod === "SPLIT")
+      .reduce((a, c) => a + c.amountMinor, 0);
+    const outflows = txs
+      .filter((c) => c.direction === "OUTFLOW")
+      .reduce((a, c) => a + c.amountMinor, 0);
+    return {
+      cash,
+      transfer,
+      card,
+      outflows,
+      expected: activeOpenShift.openingFloatMinor + cash - outflows
+    };
+  }, [activeOpenShift, cashTransactions]);
 
   const catNames = useMemo(
     () => ["ALL", ...Array.from(new Set([...categories.map((c) => c.name), ...activeProducts.map((p) => p.categoryName)]))],
@@ -231,6 +303,107 @@ export default function PosPage() {
     }
   }
 
+  async function handleSaveQuote() {
+    if (!db || !activeBusiness || !activeBranchId) return;
+    if (!caps.featureQuotes) {
+      notify("Proforma Quotes require Starter plan or higher.", "info");
+      return;
+    }
+    if (cart.length === 0) {
+      notify("Add items to cart before saving a quote.", "error");
+      return;
+    }
+    const selectedCustomer = customers.find((c) => c.id === customerId);
+    const items: QuoteLineItem[] = cart.map((l) => ({
+      productId: l.product.id,
+      productName: l.product.name,
+      quantity: l.quantity,
+      unitPriceMinor: l.unitPriceMinor,
+      unitSellingPriceMinor: l.unitPriceMinor,
+      lineTotalMinor: computeLineTotalMinor(l.unitPriceMinor, l.quantity)
+    }));
+    setBusy(true);
+    try {
+      const q = await createQuoteRecord(db, {
+        ownerUserId: tenantOwnerId,
+        business: activeBusiness,
+        branchId: activeBranchId,
+        customerId: selectedCustomer?.id ?? null,
+        customerName: selectedCustomer?.fullName ?? "Walk-in Customer",
+        customerPhone: selectedCustomer?.phone ?? "",
+        items,
+        discountMinor,
+        validDays: 7,
+        notes,
+        createdBy: activeOperatorName
+      });
+      setSavedQuote(q);
+      setCart([]);
+      setDiscountInput("");
+      setNotes("");
+      notify(`Proforma Quote ${q.quoteNumber} saved.`, "success");
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleShiftAction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!db || !activeBusiness || !activeBranchId) return;
+    if (!caps.featureCashShifts) {
+      notify("Cash Shift reconciliation requires Professional plan or higher.", "info");
+      return;
+    }
+    setShiftBusy(true);
+    try {
+      if (!activeOpenShift) {
+        await openCashShiftRecord(db, {
+          ownerUserId: tenantOwnerId,
+          businessId: activeBusiness.id,
+          branchId: activeBranchId,
+          operatorName: activeOperatorName,
+          openingFloatMinor: parseMajorToMinor(floatInput),
+          notes: shiftNotes
+        });
+        notify("Cash drawer shift opened.", "success");
+        setShiftModalOpen(false);
+        setFloatInput("0");
+        setShiftNotes("");
+      } else {
+        const closed = await closeCashShiftRecord(db, {
+          shift: activeOpenShift,
+          cashSalesMinor: liveShiftTotals.cash,
+          transferTotalMinor: liveShiftTotals.transfer,
+          cardTotalMinor: liveShiftTotals.card,
+          cashExpensesMinor: liveShiftTotals.outflows,
+          countedCashMinor:
+            countedInput.trim() === ""
+              ? liveShiftTotals.expected
+              : parseMajorToMinor(countedInput),
+          notes: shiftNotes
+        });
+        notify("Shift closed & reconciled.", "success");
+        setShiftModalOpen(false);
+        setCountedInput("");
+        setShiftNotes("");
+        if (consumeExportQuota()) {
+          const bName = branches.find((b) => b.id === closed.branchId)?.name ?? "Main Branch";
+          exportCashShiftZReportPdf({
+            business: activeBusiness,
+            branchName: bName,
+            shift: closed
+          });
+        }
+      }
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setShiftBusy(false);
+    }
+  }
+
   if (!hasPermission("POS")) {
     return (
       <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -248,8 +421,32 @@ export default function PosPage() {
         <div className="min-w-0">
           <h1 className="font-display text-xl font-bold sm:text-2xl">Point of Sale (POS)</h1>
           <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            Tap products to ring up a sale and print or share receipts
+            Tap products to ring up a sale, save proforma quotes, or reconcile cash shifts
           </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShiftModalOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              activeOpenShift
+                ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
+                : "border border-brand-border bg-white text-brand-text dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+            }`}
+          >
+            {!caps.featureCashShifts ? (
+              <Lock className="h-3.5 w-3.5 text-amber-500" />
+            ) : (
+              <Wallet className="h-3.5 w-3.5 text-brand-emerald" />
+            )}
+            {activeOpenShift ? "Shift Open • Close / Z-Report" : "Open Cash Shift"}
+          </button>
+          <Link
+            href="/app/sales"
+            className="rounded-xl border border-brand-border bg-white px-3 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+          >
+            Sales &amp; Quotes
+          </Link>
         </div>
       </div>
 
@@ -627,6 +824,20 @@ export default function PosPage() {
                 )}
                 Complete Sale & Generate Receipt
               </button>
+
+              <button
+                type="button"
+                disabled={busy || cart.length === 0}
+                onClick={handleSaveQuote}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-brand-border bg-brand-bg py-2.5 text-xs font-bold text-brand-deep hover:bg-brand-surfaceTint disabled:opacity-50 dark:border-brand-darkBorder dark:bg-brand-darkBg dark:text-brand-emeraldLight"
+              >
+                {!caps.featureQuotes ? (
+                  <Lock className="h-3.5 w-3.5 text-amber-500" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}
+                {caps.featureQuotes ? "Save as Proforma Quote (No Stock Deducted)" : "Proforma Quote (Starter+)"}
+              </button>
             </div>
           </div>
         </div>
@@ -787,6 +998,205 @@ export default function PosPage() {
               </a>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Proforma Quote Saved Modal */}
+      {savedQuote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
+            <div className="flex items-center justify-between pb-3">
+              <h2 className="font-display text-base font-bold text-brand-emerald">
+                Proforma Quote #{savedQuote.quoteNumber}
+              </h2>
+              <button type="button" onClick={() => setSavedQuote(null)} aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-brand-muted">
+              Customer: <strong>{savedQuote.customerName}</strong> • Total{" "}
+              <strong className="font-mono">{formatMoney(savedQuote.totalMinor, currency)}</strong>
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!consumeExportQuota()) return;
+                  exportQuotePdf({
+                    business: activeBusiness,
+                    quote: savedQuote,
+                    receiptFooter: businessSettings?.receiptFooter || "Valid for 7 days."
+                  });
+                }}
+                className="rounded-xl bg-brand-deep py-2.5 text-xs font-bold text-white"
+              >
+                Download Proforma PDF
+              </button>
+              <a
+                href={buildWhatsAppQuoteUrl({
+                  business: activeBusiness,
+                  quote: savedQuote,
+                  receiptFooter: businessSettings?.receiptFooter || "Reply to confirm this order!"
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white"
+              >
+                <Share2 className="h-3.5 w-3.5" /> Share WhatsApp
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cash Shift Drawer Modal (Professional+) */}
+      {shiftModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <form
+            onSubmit={handleShiftAction}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface"
+          >
+            <div className="flex items-center justify-between pb-3">
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                <Wallet className="h-5 w-5 text-brand-emerald" />
+                {activeOpenShift ? "Close Cash Shift & Z-Report" : "Open Cash Drawer Shift"}
+              </h2>
+              <button type="button" onClick={() => setShiftModalOpen(false)} aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {!caps.featureCashShifts ? (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <p className="font-bold">Professional Plan Feature</p>
+                <p className="mt-1">
+                  Track opening cash floats, count drawer cash at close, catch over/short variances,
+                  and export Z-Report PDFs on Professional or Business Plus.
+                </p>
+                <Link
+                  href="/app/billing"
+                  className="mt-3 inline-flex rounded-lg bg-brand-deep px-4 py-2 font-bold text-white"
+                >
+                  Upgrade to Professional
+                </Link>
+              </div>
+            ) : activeOpenShift ? (
+              <div className="space-y-3 text-xs">
+                <div className="space-y-1.5 rounded-xl bg-brand-bg p-3 dark:bg-brand-darkBg">
+                  <div className="flex justify-between">
+                    <span className="text-brand-muted">Opening Float</span>
+                    <span className="font-mono font-semibold">
+                      {formatMoney(activeOpenShift.openingFloatMinor, currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-brand-muted">Cash Inflows</span>
+                    <span className="font-mono text-brand-emerald">
+                      +{formatMoney(liveShiftTotals.cash, currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-brand-muted">Transfers / Card</span>
+                    <span className="font-mono">
+                      {formatMoney(liveShiftTotals.transfer + liveShiftTotals.card, currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-brand-muted">Cash Outflows</span>
+                    <span className="font-mono text-red-600">
+                      -{formatMoney(liveShiftTotals.outflows, currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-brand-border pt-1.5 font-bold dark:border-brand-darkBorder">
+                    <span>Expected Drawer Cash</span>
+                    <span className="font-mono">
+                      {formatMoney(liveShiftTotals.expected, currency)}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">
+                    Counted Physical Cash ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={countedInput}
+                    onChange={(e) => setCountedInput(e.target.value)}
+                    placeholder={String(liveShiftTotals.expected / 100)}
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">Shift Handover Notes</label>
+                  <input
+                    type="text"
+                    value={shiftNotes}
+                    onChange={(e) => setShiftNotes(e.target.value)}
+                    placeholder="Optional variance explanation"
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShiftModalOpen(false)}
+                    className="rounded-xl border border-brand-border px-4 py-2 font-semibold dark:border-brand-darkBorder"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={shiftBusy}
+                    className="rounded-xl bg-brand-emerald px-5 py-2 font-bold text-white disabled:opacity-60"
+                  >
+                    {shiftBusy ? "Closing..." : "Close Shift & Print Z-Report"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="mb-1 block font-semibold">Opening Cash Float ({currency})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={floatInput}
+                    onChange={(e) => setFloatInput(e.target.value)}
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">Notes</label>
+                  <input
+                    type="text"
+                    value={shiftNotes}
+                    onChange={(e) => setShiftNotes(e.target.value)}
+                    placeholder="Morning shift float"
+                    className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShiftModalOpen(false)}
+                    className="rounded-xl border border-brand-border px-4 py-2 font-semibold dark:border-brand-darkBorder"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={shiftBusy}
+                    className="rounded-xl bg-brand-emerald px-5 py-2 font-bold text-white disabled:opacity-60"
+                  >
+                    {shiftBusy ? "Opening..." : "Start Shift"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
         </div>
       )}
     </div>

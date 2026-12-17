@@ -1,5 +1,5 @@
 import { DEFAULT_PLANS } from "./firestore-mappers";
-import { Subscription, SubscriptionPlan, SubscriptionStatus } from "./types";
+import { PlanCapabilities, Subscription, SubscriptionPlan, SubscriptionStatus } from "./types";
 
 export const DEFAULT_GRACE_PERIOD_DAYS = 5;
 const DAY_MS = 86_400_000;
@@ -25,6 +25,60 @@ export interface EffectiveEntitlements {
   graceDaysRemaining: number | null;
   graceEndsAt: number | null;
   limits: PlanQuotas;
+  capabilities: PlanCapabilities;
+}
+
+export function defaultPlanCapabilities(planCode: string): PlanCapabilities {
+  switch ((planCode || "FREE").toUpperCase()) {
+    case "STARTER":
+      return {
+        featureBulkImport: true,
+        featureQuotes: true,
+        featureWholesale: true,
+        featureStarterReports: true,
+        featureCashShifts: false,
+        featureAutoReorder: false,
+        featureDeepAnalytics: false,
+        featureBranchTransfers: false,
+        featureAuditExport: false
+      };
+    case "PROFESSIONAL":
+      return {
+        featureBulkImport: true,
+        featureQuotes: true,
+        featureWholesale: true,
+        featureStarterReports: true,
+        featureCashShifts: true,
+        featureAutoReorder: true,
+        featureDeepAnalytics: true,
+        featureBranchTransfers: false,
+        featureAuditExport: false
+      };
+    case "BUSINESS_PLUS":
+      return {
+        featureBulkImport: true,
+        featureQuotes: true,
+        featureWholesale: true,
+        featureStarterReports: true,
+        featureCashShifts: true,
+        featureAutoReorder: true,
+        featureDeepAnalytics: true,
+        featureBranchTransfers: true,
+        featureAuditExport: true
+      };
+    default:
+      return {
+        featureBulkImport: false,
+        featureQuotes: false,
+        featureWholesale: false,
+        featureStarterReports: false,
+        featureCashShifts: false,
+        featureAutoReorder: false,
+        featureDeepAnalytics: false,
+        featureBranchTransfers: false,
+        featureAuditExport: false
+      };
+  }
 }
 
 export function defaultPlanQuotas(planCode: string): PlanQuotas {
@@ -75,11 +129,12 @@ export function formatQuotaValue(limit: number): string {
 export function resolvePlanQuotas(
   planCode: string,
   plans: SubscriptionPlan[]
-): { plan: SubscriptionPlan; quotas: PlanQuotas } {
+): { plan: SubscriptionPlan; quotas: PlanQuotas; capabilities: PlanCapabilities } {
   const code = (planCode || "FREE").toUpperCase();
   const defaults = DEFAULT_PLANS.find((p) => p.code === code) ?? DEFAULT_PLANS[0];
   const matched = plans.find((p) => p.code.toUpperCase() === code) ?? defaults;
   const fallback = defaultPlanQuotas(code);
+  const capFallback = defaultPlanCapabilities(code);
 
   const quotas: PlanQuotas = {
     maxProducts:
@@ -95,12 +150,53 @@ export function resolvePlanQuotas(
         : fallback.monthlyExportLimit
   };
 
+  const capabilities: PlanCapabilities = {
+    featureBulkImport:
+      typeof matched.featureBulkImport === "boolean"
+        ? matched.featureBulkImport
+        : capFallback.featureBulkImport,
+    featureQuotes:
+      typeof matched.featureQuotes === "boolean"
+        ? matched.featureQuotes
+        : capFallback.featureQuotes,
+    featureWholesale:
+      typeof matched.featureWholesale === "boolean"
+        ? matched.featureWholesale
+        : capFallback.featureWholesale,
+    featureStarterReports:
+      typeof matched.featureStarterReports === "boolean"
+        ? matched.featureStarterReports
+        : capFallback.featureStarterReports,
+    featureCashShifts:
+      typeof matched.featureCashShifts === "boolean"
+        ? matched.featureCashShifts
+        : capFallback.featureCashShifts,
+    featureAutoReorder:
+      typeof matched.featureAutoReorder === "boolean"
+        ? matched.featureAutoReorder
+        : capFallback.featureAutoReorder,
+    featureDeepAnalytics:
+      typeof matched.featureDeepAnalytics === "boolean"
+        ? matched.featureDeepAnalytics
+        : capFallback.featureDeepAnalytics,
+    featureBranchTransfers:
+      typeof matched.featureBranchTransfers === "boolean"
+        ? matched.featureBranchTransfers
+        : capFallback.featureBranchTransfers,
+    featureAuditExport:
+      typeof matched.featureAuditExport === "boolean"
+        ? matched.featureAuditExport
+        : capFallback.featureAuditExport
+  };
+
   return {
     plan: {
       ...matched,
-      ...quotas
+      ...quotas,
+      ...capabilities
     },
-    quotas
+    quotas,
+    capabilities
   };
 }
 
@@ -145,7 +241,10 @@ export function resolveEffectiveEntitlements(
   const downgradedToFree = isPaidRaw && isExpired;
   const effectivePlanCode = downgradedToFree ? "FREE" : rawPlanCode;
 
-  const { plan: effectivePlan, quotas: limits } = resolvePlanQuotas(effectivePlanCode, plans);
+  const { plan: effectivePlan, quotas: limits, capabilities } = resolvePlanQuotas(
+    effectivePlanCode,
+    plans
+  );
 
   const daysUntilRenewal =
     isPaidRaw && subscription?.renewsAt
@@ -168,6 +267,7 @@ export function resolveEffectiveEntitlements(
     daysUntilRenewal,
     graceDaysRemaining,
     graceEndsAt: isPaidRaw ? graceEndsAt : null,
-    limits
+    limits,
+    capabilities
   };
 }

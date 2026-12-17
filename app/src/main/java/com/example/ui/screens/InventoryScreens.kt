@@ -40,9 +40,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -112,13 +116,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductListScreen(
     viewModel: MainViewModel,
     onNavigate: (AppRoute) -> Unit
 ) {
+    val context = LocalContext.current
     val products by viewModel.products.collectAsStateWithLifecycle()
+    val allBusinessProducts by viewModel.allBusinessProducts.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val business by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
@@ -130,6 +139,20 @@ fun ProductListScreen(
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var stockFilter by remember { mutableStateOf("ALL") }
+    var showCsvDialog by remember { mutableStateOf(false) }
+    var csvText by remember { mutableStateOf("") }
+    var showTransferDialog by remember { mutableStateOf(false) }
+    var upgradePrompt by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val csvFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.onSuccess { text ->
+                if (!text.isNullOrBlank()) csvText = text
+            }
+        }
+    }
 
     val filtered = remember(products, search, selectedCategory, stockFilter) {
         products.filter { p ->
@@ -255,6 +278,62 @@ fun ProductListScreen(
                 }
             }
 
+            if (canManageInventory) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (entitlements.capabilities.featureBulkImport) {
+                                showCsvDialog = true
+                            } else {
+                                upgradePrompt = "Bulk CSV Product Import" to
+                                    "Import dozens of products from a spreadsheet in seconds. Available on Starter plan and above."
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("inventory_csv_import_button")
+                    ) {
+                        Icon(
+                            imageVector = if (entitlements.capabilities.featureBulkImport) Icons.Default.UploadFile else Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (entitlements.capabilities.featureBulkImport) "CSV Import" else "CSV (Starter+)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (!entitlements.capabilities.featureBranchTransfers) {
+                                upgradePrompt = "Branch Stock Transfers" to
+                                    "Move inventory atomically between store branches with full audit trails. Available on Business Plus."
+                            } else if (branches.size < 2) {
+                                viewModel.showMessage("Add a second branch in Business Settings to transfer stock.")
+                            } else {
+                                showTransferDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("inventory_branch_transfer_button")
+                    ) {
+                        Icon(
+                            imageVector = if (entitlements.capabilities.featureBranchTransfers) Icons.Default.SwapHoriz else Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (entitlements.capabilities.featureBranchTransfers) "Transfer" else "Transfer (Biz+)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 EmptyStateView(
                     icon = Icons.Default.Inventory2,
@@ -276,6 +355,206 @@ fun ProductListScreen(
                 }
             }
         }
+    }
+
+    if (showCsvDialog) {
+        val parsedPreview = remember(csvText) { FinanceEngine.parseProductCsv(csvText) }
+        AlertDialog(
+            onDismissRequest = { showCsvDialog = false },
+            title = { Text("Bulk CSV Product Import") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Columns: name, category, sku, barcode, cost, selling, wholesale, qty, min_stock, unit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { csvFileLauncher.launch("text/*") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Pick .csv File") }
+                        OutlinedButton(
+                            onClick = {
+                                csvText = "name,category,sku,barcode,cost,selling,wholesale,qty,min_stock,unit\n" +
+                                    "Peak Milk 400g,Groceries,MILK-400,,1800,2400,2200,24,6,tin\n" +
+                                    "Golden Penny Pasta 500g,Groceries,PASTA-500,,850,1200,1100,40,10,pack"
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Load Sample") }
+                    }
+                    OutlinedTextField(
+                        value = csvText,
+                        onValueChange = { csvText = it },
+                        label = { Text("Paste CSV rows here") },
+                        minLines = 5,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth().testTag("csv_import_text_field")
+                    )
+                    if (csvText.isNotBlank()) {
+                        Text(
+                            text = "${parsedPreview.rows.size} valid row(s) detected" +
+                                if (parsedPreview.errors.isNotEmpty()) " • ${parsedPreview.errors.size} skipped" else "",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (parsedPreview.rows.isNotEmpty()) EmeraldGreen else DangerRed
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = parsedPreview.rows.isNotEmpty(),
+                    onClick = {
+                        viewModel.bulkImportCsv(csvText) {
+                            csvText = ""
+                            showCsvDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("csv_import_confirm_button")
+                ) { Text("Import (${parsedPreview.rows.size})") }
+            },
+            dismissButton = { TextButton(onClick = { showCsvDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showTransferDialog && branches.size >= 2) {
+        val defaultFrom = prefs.activeBranchId ?: branches.first().id
+        val defaultTo = branches.firstOrNull { it.id != defaultFrom }?.id ?: branches.last().id
+        var fromBranchId by remember { mutableStateOf(defaultFrom) }
+        var toBranchId by remember { mutableStateOf(defaultTo) }
+        var fromExpanded by remember { mutableStateOf(false) }
+        var toExpanded by remember { mutableStateOf(false) }
+        val sourceProducts = remember(allBusinessProducts, fromBranchId) {
+            allBusinessProducts.filter { it.quantity > 0.0 && (it.branchId.isBlank() || it.branchId == fromBranchId) }
+        }
+        var selectedProd by remember(sourceProducts) { mutableStateOf(sourceProducts.firstOrNull()) }
+        var prodExpanded by remember { mutableStateOf(false) }
+        var qtyText by remember { mutableStateOf("1") }
+        var notesText by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showTransferDialog = false },
+            title = { Text("Transfer Stock Between Branches") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExposedDropdownMenuBox(expanded = fromExpanded, onExpandedChange = { fromExpanded = !fromExpanded }) {
+                        OutlinedTextField(
+                            value = branches.firstOrNull { it.id == fromBranchId }?.name ?: "Source Branch",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("From Branch") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fromExpanded) },
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = fromExpanded, onDismissRequest = { fromExpanded = false }) {
+                            branches.forEach { b ->
+                                DropdownMenuItem(text = { Text(b.name) }, onClick = {
+                                    fromBranchId = b.id
+                                    if (toBranchId == b.id) {
+                                        toBranchId = branches.firstOrNull { it.id != b.id }?.id ?: toBranchId
+                                    }
+                                    fromExpanded = false
+                                })
+                            }
+                        }
+                    }
+                    ExposedDropdownMenuBox(expanded = toExpanded, onExpandedChange = { toExpanded = !toExpanded }) {
+                        OutlinedTextField(
+                            value = branches.firstOrNull { it.id == toBranchId }?.name ?: "Destination Branch",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("To Branch") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = toExpanded) },
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = toExpanded, onDismissRequest = { toExpanded = false }) {
+                            branches.filter { it.id != fromBranchId }.forEach { b ->
+                                DropdownMenuItem(text = { Text(b.name) }, onClick = { toBranchId = b.id; toExpanded = false })
+                            }
+                        }
+                    }
+                    ExposedDropdownMenuBox(expanded = prodExpanded, onExpandedChange = { prodExpanded = !prodExpanded }) {
+                        OutlinedTextField(
+                            value = selectedProd?.let { "${it.name} (${it.quantity} ${it.unit})" } ?: "No available stock",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Product") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = prodExpanded) },
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = prodExpanded, onDismissRequest = { prodExpanded = false }) {
+                            sourceProducts.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Text("${p.name} (${p.quantity} ${p.unit})") },
+                                    onClick = { selectedProd = p; prodExpanded = false }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { qtyText = it },
+                        label = { Text("Quantity to Transfer") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = { notesText = it },
+                        label = { Text("Dispatch Note (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                val qty = qtyText.toDoubleOrNull() ?: 0.0
+                val prod = selectedProd
+                Button(
+                    enabled = prod != null && qty > 0.0 && qty <= prod.quantity && fromBranchId != toBranchId,
+                    onClick = {
+                        if (prod != null) {
+                            viewModel.transferStockBetweenBranches(
+                                fromBranchId = fromBranchId,
+                                toBranchId = toBranchId,
+                                productId = prod.id,
+                                quantity = qty,
+                                notes = notesText
+                            ) {
+                                showTransferDialog = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_branch_transfer_button")
+                ) { Text("Confirm Transfer") }
+            },
+            dismissButton = { TextButton(onClick = { showTransferDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (upgradePrompt != null) {
+        val (title, body) = upgradePrompt!!
+        AlertDialog(
+            onDismissRequest = { upgradePrompt = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                Button(onClick = {
+                    upgradePrompt = null
+                    onNavigate(AppRoute.Subscriptions)
+                }) { Text("View Plans") }
+            },
+            dismissButton = {
+                TextButton(onClick = { upgradePrompt = null }) { Text("Not Now") }
+            }
+        )
     }
 }
 
@@ -803,14 +1082,67 @@ fun CategoriesScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 @Composable
 fun StockHistoryScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val movements by viewModel.stockMovements.collectAsStateWithLifecycle()
+    val transfers by viewModel.branchTransfers.collectAsStateWithLifecycle()
+    var tab by remember { mutableStateOf("MOVEMENTS") }
     val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
-    Scaffold(topBar = { IbkhaTopBar(title = "Stock Movement History", onBack = onBack) }) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(movements, key = { it.id }) { mov -> StockMovementRow(mov, fmt) }
+
+    Scaffold(topBar = { IbkhaTopBar(title = "Stock & Transfer Audit", onBack = onBack) }) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = tab == "MOVEMENTS",
+                    onClick = { tab = "MOVEMENTS" },
+                    label = { Text("Movements (${movements.size})") }
+                )
+                FilterChip(
+                    selected = tab == "TRANSFERS",
+                    onClick = { tab = "TRANSFERS" },
+                    label = { Text("Branch Transfers (${transfers.size})") }
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (tab == "MOVEMENTS") {
+                    items(movements, key = { it.id }) { mov -> StockMovementRow(mov, fmt) }
+                } else if (transfers.isEmpty()) {
+                    item {
+                        EmptyStateView(
+                            icon = Icons.Default.SwapHoriz,
+                            title = "No Branch Transfers Yet",
+                            description = "Business Plus inter-branch stock transfers appear here with sender, destination & staff audit trail."
+                        )
+                    }
+                } else {
+                    items(transfers, key = { it.id }) { tr ->
+                        Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tr.productName, style = MaterialTheme.typography.titleMedium)
+                                    Text("${tr.fromBranchName} → ${tr.toBranchName}", style = MaterialTheme.typography.bodyMedium, color = EmeraldGreen)
+                                    if (tr.notes.isNotBlank()) {
+                                        Text(tr.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text("${tr.performedBy} • ${fmt.format(Date(tr.createdAt))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(
+                                    text = "${tr.quantity} units",
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

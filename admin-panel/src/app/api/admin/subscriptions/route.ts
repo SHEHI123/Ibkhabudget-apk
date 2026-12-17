@@ -67,6 +67,15 @@ export async function GET(req: Request) {
         monthly_export_limit: Number(
           p.monthlyExportLimit ?? p.monthly_export_limit ?? def.monthlyExportLimit
         ),
+        feature_bulk_import: Boolean(p.featureBulkImport ?? def.featureBulkImport),
+        feature_quotes: Boolean(p.featureQuotes ?? def.featureQuotes),
+        feature_wholesale: Boolean(p.featureWholesale ?? def.featureWholesale),
+        feature_starter_reports: Boolean(p.featureStarterReports ?? def.featureStarterReports),
+        feature_cash_shifts: Boolean(p.featureCashShifts ?? def.featureCashShifts),
+        feature_auto_reorder: Boolean(p.featureAutoReorder ?? def.featureAutoReorder),
+        feature_deep_analytics: Boolean(p.featureDeepAnalytics ?? def.featureDeepAnalytics),
+        feature_branch_transfers: Boolean(p.featureBranchTransfers ?? def.featureBranchTransfers),
+        feature_audit_export: Boolean(p.featureAuditExport ?? def.featureAuditExport),
         features_summary: String(p.featuresSummary ?? p.features_summary ?? def.featuresSummary)
       };
     })
@@ -220,6 +229,15 @@ export async function PATCH(req: Request) {
     const maxStaff = Number(body.maxStaff ?? def.maxStaff);
     const monthlyExportLimit = Number(body.monthlyExportLimit ?? def.monthlyExportLimit);
     const featuresSummary = String(body.featuresSummary ?? "").trim();
+    const featureBulkImport = typeof body.featureBulkImport === "boolean" ? body.featureBulkImport : def.featureBulkImport;
+    const featureQuotes = typeof body.featureQuotes === "boolean" ? body.featureQuotes : def.featureQuotes;
+    const featureWholesale = typeof body.featureWholesale === "boolean" ? body.featureWholesale : def.featureWholesale;
+    const featureStarterReports = typeof body.featureStarterReports === "boolean" ? body.featureStarterReports : def.featureStarterReports;
+    const featureCashShifts = typeof body.featureCashShifts === "boolean" ? body.featureCashShifts : def.featureCashShifts;
+    const featureAutoReorder = typeof body.featureAutoReorder === "boolean" ? body.featureAutoReorder : def.featureAutoReorder;
+    const featureDeepAnalytics = typeof body.featureDeepAnalytics === "boolean" ? body.featureDeepAnalytics : def.featureDeepAnalytics;
+    const featureBranchTransfers = typeof body.featureBranchTransfers === "boolean" ? body.featureBranchTransfers : def.featureBranchTransfers;
+    const featureAuditExport = typeof body.featureAuditExport === "boolean" ? body.featureAuditExport : def.featureAuditExport;
 
     if (!code || Number.isNaN(monthlyPriceMinor) || Number.isNaN(annualPriceMinor)) {
       return NextResponse.json({ error: "Valid plan code and prices are required." }, { status: 400 });
@@ -241,6 +259,15 @@ export async function PATCH(req: Request) {
           monthlyExportLimit: Number.isNaN(monthlyExportLimit)
             ? def.monthlyExportLimit
             : Math.round(monthlyExportLimit),
+          featureBulkImport,
+          featureQuotes,
+          featureWholesale,
+          featureStarterReports,
+          featureCashShifts,
+          featureAutoReorder,
+          featureDeepAnalytics,
+          featureBranchTransfers,
+          featureAuditExport,
           featuresSummary,
           updatedAt: FieldValue.serverTimestamp()
         },
@@ -262,7 +289,16 @@ export async function PATCH(req: Request) {
         maxBusinesses,
         maxBranches,
         maxStaff,
-        monthlyExportLimit
+        monthlyExportLimit,
+        featureBulkImport,
+        featureQuotes,
+        featureWholesale,
+        featureStarterReports,
+        featureCashShifts,
+        featureAutoReorder,
+        featureDeepAnalytics,
+        featureBranchTransfers,
+        featureAuditExport
       }
     });
     return NextResponse.json({ ok: true });

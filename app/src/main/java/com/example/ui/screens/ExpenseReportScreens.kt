@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -33,9 +34,16 @@ import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inventory
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Store
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,11 +63,15 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,8 +89,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import com.example.core.export.ExcelSheetInput
 import com.example.core.export.ReportExporter
+import com.example.core.finance.BranchProductInput
+import com.example.core.finance.BranchSaleInput
+import com.example.core.finance.DebtInput
 import com.example.core.finance.FinanceEngine
+import com.example.core.finance.ProductStockInput
+import com.example.core.finance.SaleItemAnalyticsInput
+import com.example.core.finance.StaffSaleInput
+import com.example.core.finance.TaxSaleInput
 import com.example.core.media.MediaStorageHelper
 import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
@@ -91,6 +111,7 @@ import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.viewmodel.DateRangeFilter
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.MultiShopBusinessRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -396,19 +417,61 @@ fun ReportsHubScreen(
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val customRange by viewModel.customRange.collectAsStateWithLifecycle()
+    val sales by viewModel.sales.collectAsStateWithLifecycle()
+    val allBusinessSales by viewModel.allBusinessSales.collectAsStateWithLifecycle()
     val saleItems by viewModel.allSaleItems.collectAsStateWithLifecycle()
+    val expenses by viewModel.expenses.collectAsStateWithLifecycle()
+    val allBusinessExpenses by viewModel.allBusinessExpenses.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
+    val allBusinessProducts by viewModel.allBusinessProducts.collectAsStateWithLifecycle()
+    val customerDebts by viewModel.customerDebts.collectAsStateWithLifecycle()
+    val debtPayments by viewModel.debtPayments.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val branchFilterAll by viewModel.branchFilterAll.collectAsStateWithLifecycle()
+    val cashShifts by viewModel.cashShifts.collectAsStateWithLifecycle()
+    val branchTransfers by viewModel.branchTransfers.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
     val isBusinessOwner by viewModel.isBusinessOwner.collectAsStateWithLifecycle()
+
+    val caps = entitlements.capabilities
     val currency = biz?.currencyCode ?: "NGN"
     val summary = metrics.periodSummary
     val exportLimit = com.example.core.security.SubscriptionEntitlements.toMaxLimitOrUnlimited(entitlements.limits.monthlyExportLimit)
     val usedExports = prefs.currentMonthExportCount()
-    var showCustomPicker by remember { mutableStateOf(false) }
+    val fmtDate = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+    val fmtDateTime = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
-    val topSelling = remember(saleItems) {
-        saleItems.groupBy { it.productName }
+    var showCustomPicker by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Expenses&Debt, 2=DeepAnalytics, 3=Executive
+    var upgradePromptMessage by remember { mutableStateOf<String?>(null) }
+    var multiShopRows by remember { mutableStateOf<List<MultiShopBusinessRow>>(emptyList()) }
+
+    val (startMs, endMs) = remember(filter, customRange) {
+        viewModel.resolveBounds(filter, customRange)
+    }
+
+    LaunchedEffect(selectedTab, startMs, endMs, biz?.id, caps.featureBranchTransfers) {
+        if (selectedTab == 3 && (caps.featureBranchTransfers || caps.featureAuditExport)) {
+            multiShopRows = viewModel.loadMultiShopSummary(startMs, endMs)
+        }
+    }
+
+    val periodSales = remember(sales, startMs, endMs) {
+        sales.filter { it.createdAt in startMs..endMs }
+    }
+    val validPeriodSales = remember(periodSales) {
+        periodSales.filter { it.status != "REVERSED" }
+    }
+    val periodExpenses = remember(expenses, startMs, endMs) {
+        expenses.filter { it.transactionDate in startMs..endMs }
+    }
+
+    val topSelling = remember(saleItems, validPeriodSales) {
+        val validIds = validPeriodSales.map { it.id }.toSet()
+        saleItems.filter { it.saleId in validIds }
+            .groupBy { it.productName }
             .map { (name, lines) -> name to lines.sumOf { it.quantity } }
             .sortedByDescending { it.second }
             .take(5)
@@ -418,6 +481,125 @@ fun ReportsHubScreen(
         val soldIds = saleItems.map { it.productId }.toSet()
         products.filter { it.id !in soldIds && it.quantity > 0.0 }.take(5)
     }
+
+    val expenseBreakdown = remember(periodExpenses) {
+        FinanceEngine.computeExpenseBreakdown(
+            periodExpenses.map { it.categoryName to it.amountMinor }
+        )
+    }
+
+    val debtAging = remember(customerDebts, debtPayments) {
+        val paidMap = debtPayments.groupBy { it.debtId }
+            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+        FinanceEngine.computeDebtAging(
+            debts = customerDebts.map {
+                DebtInput(
+                    id = it.id,
+                    customerName = it.customerName,
+                    originalAmountMinor = it.originalAmountMinor,
+                    adjustmentsMinor = it.adjustmentsMinor,
+                    dueDate = it.dueDate,
+                    createdAt = it.createdAt
+                )
+            },
+            paidByDebtId = paidMap
+        )
+    }
+
+    val taxSummary = remember(validPeriodSales) {
+        FinanceEngine.computeTaxSummary(
+            validPeriodSales.map {
+                TaxSaleInput(
+                    status = it.status,
+                    subtotalMinor = it.subtotalMinor,
+                    discountMinor = it.discountMinor,
+                    taxMinor = it.taxMinor
+                )
+            }
+        )
+    }
+
+    val productIntel = remember(validPeriodSales, saleItems) {
+        val validIds = validPeriodSales.map { it.id }.toSet()
+        FinanceEngine.computeProductIntelligence(
+            validSaleIds = validIds,
+            items = saleItems.map {
+                SaleItemAnalyticsInput(
+                    saleId = it.saleId,
+                    productId = it.productId,
+                    productName = it.productName,
+                    quantity = it.quantity,
+                    lineTotalMinor = it.lineTotalMinor,
+                    lineCostMinor = it.lineCostMinor
+                )
+            }
+        )
+    }
+
+    val deadAndExpiring = remember(products, sales, saleItems) {
+        val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
+        val recentValidIds = sales.filter { it.status != "REVERSED" && it.createdAt >= cutoff }.map { it.id }.toSet()
+        FinanceEngine.computeDeadAndExpiringStock(
+            products = products.map {
+                ProductStockInput(
+                    productId = it.id,
+                    name = it.name,
+                    unit = it.unit,
+                    quantity = it.quantity,
+                    purchasePriceMinor = it.purchasePriceMinor,
+                    expiryDate = it.expiryDate,
+                    archived = it.isArchived
+                )
+            },
+            recentValidSaleIds = recentValidIds,
+            saleProductLinks = saleItems.map { it.saleId to it.productId }
+        )
+    }
+
+    val staffStats = remember(periodSales) {
+        FinanceEngine.computeStaffPerformance(
+            periodSales.map {
+                StaffSaleInput(
+                    cashierName = it.cashierName,
+                    status = it.status,
+                    totalMinor = it.totalMinor,
+                    discountMinor = it.discountMinor
+                )
+            }
+        )
+    }
+
+    val branchComparison = remember(branches, allBusinessSales, allBusinessExpenses, allBusinessProducts, startMs, endMs) {
+        FinanceEngine.computeBranchComparison(
+            branches = branches.map { it.id to it.name },
+            sales = allBusinessSales.filter { it.createdAt in startMs..endMs }.map {
+                BranchSaleInput(
+                    branchId = it.branchId,
+                    status = it.status,
+                    totalMinor = it.totalMinor,
+                    totalCostMinor = it.totalCostMinor
+                )
+            },
+            expenses = allBusinessExpenses.filter { it.transactionDate in startMs..endMs }.map {
+                it.branchId to it.amountMinor
+            },
+            products = allBusinessProducts.map {
+                BranchProductInput(
+                    branchId = it.branchId,
+                    archived = it.isArchived,
+                    purchasePriceMinor = it.purchasePriceMinor,
+                    quantity = it.quantity
+                )
+            }
+        )
+    }
+
+    val reportTabs = listOf(
+        Triple(0, "Overview", true),
+        Triple(1, "Expenses & Debt", caps.featureStarterReports),
+        Triple(2, "Deep Analytics", caps.featureDeepAnalytics),
+        Triple(3, "Executive", caps.featureBranchTransfers || caps.featureAuditExport)
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -429,148 +611,707 @@ fun ReportsHubScreen(
         item {
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DateRangeFilter.entries.forEach { f ->
+                    val needsStarter = f == DateRangeFilter.THIS_MONTH ||
+                        f == DateRangeFilter.LAST_MONTH ||
+                        f == DateRangeFilter.CUSTOM
+                    val unlocked = !needsStarter || caps.featureStarterReports
                     FilterChip(
                         selected = filter == f,
                         onClick = {
-                            if (f == DateRangeFilter.CUSTOM) showCustomPicker = true
-                            else viewModel.setDateFilter(f)
+                            if (!unlocked) {
+                                upgradePromptMessage = "Monthly, Last Month, and Custom Date Range reports require Starter plan or higher."
+                            } else if (f == DateRangeFilter.CUSTOM) {
+                                showCustomPicker = true
+                            } else {
+                                viewModel.setDateFilter(f)
+                            }
                         },
-                        label = { Text(f.label) }
+                        leadingIcon = if (!unlocked) {
+                            { Icon(Icons.Default.Lock, contentDescription = "Requires Starter Plan", modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(f.label) },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("reports_date_${f.name.lowercase()}")
                     )
+                }
+            }
+        }
+
+        if (branches.size > 1) {
+            item {
+                val activeBranchId = prefs.activeBranchId ?: branches.firstOrNull()?.id.orEmpty()
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = branchFilterAll && caps.featureBranchTransfers,
+                        onClick = {
+                            if (caps.featureBranchTransfers) {
+                                viewModel.setBranchFilterAll(true)
+                            } else {
+                                upgradePromptMessage = "All Branches consolidated reporting requires Business Plus plan."
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (caps.featureBranchTransfers) Icons.Default.Store else Icons.Default.Lock,
+                                contentDescription = "All Branches Filter",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("All Branches") },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("reports_branch_all")
+                    )
+                    branches.forEach { branch ->
+                        FilterChip(
+                            selected = !branchFilterAll && activeBranchId == branch.id,
+                            onClick = {
+                                viewModel.setBranchFilterAll(false)
+                                viewModel.switchBranch(branch.id)
+                            },
+                            label = { Text(branch.name) },
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("reports_branch_${branch.id}")
+                        )
+                    }
                 }
             }
         }
 
         item {
-            HeroBannerCard {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${filter.label} Net Profit", style = MaterialTheme.typography.labelLarge, color = Color(0xFFA7F3D0))
-                    Text(
-                        FinanceEngine.formatMoney(summary.netProfitMinor, currency),
-                        fontFamily = MonoFontFamily,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = Color.White
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                reportTabs.forEach { (idx, label, unlocked) ->
+                    FilterChip(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        leadingIcon = if (!unlocked) {
+                            { Icon(Icons.Default.Lock, contentDescription = "Locked tier", modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(label) },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("reports_tab_$idx")
                     )
-                    Text("Gross Margin: ${summary.grossMarginPercent}% • Net Margin: ${summary.netMarginPercent}%", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD1FAE5))
                 }
             }
         }
 
-        if (exportLimit != Int.MAX_VALUE) {
-            item {
-                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${entitlements.effectivePlan.name} Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                            Text("$usedExports / $exportLimit PDF & Excel exports used this month", style = MaterialTheme.typography.bodySmall)
+        when (selectedTab) {
+            0 -> {
+                item {
+                    HeroBannerCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${filter.label} Net Profit", style = MaterialTheme.typography.labelLarge, color = Color(0xFFA7F3D0))
+                            Text(
+                                FinanceEngine.formatMoney(summary.netProfitMinor, currency),
+                                fontFamily = MonoFontFamily,
+                                style = MaterialTheme.typography.displaySmall,
+                                color = Color.White
+                            )
+                            Text("Gross Margin: ${summary.grossMarginPercent}% • Net Margin: ${summary.netMarginPercent}%", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD1FAE5))
                         }
-                        if (isBusinessOwner) {
-                            TextButton(onClick = { onNavigate(AppRoute.Subscriptions) }) {
-                                Text("Upgrade")
+                    }
+                }
+
+                if (exportLimit != Int.MAX_VALUE) {
+                    item {
+                        Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${entitlements.effectivePlan.name} Monthly Exports", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    Text("$usedExports / $exportLimit PDF & Excel exports used this month", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (isBusinessOwner) {
+                                    TextButton(
+                                        onClick = { onNavigate(AppRoute.Subscriptions) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) { Text("Upgrade") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                viewModel.runWithExportQuota {
+                                    val file = ReportExporter.exportFinancialReportPdf(
+                                        context = context,
+                                        business = biz,
+                                        periodLabel = filter.label,
+                                        currencyCode = currency,
+                                        summary = summary,
+                                        rows = topSelling.map { "Top Item: ${it.first}" to "${it.second.toInt()} sold" }
+                                    )
+                                    ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "IBKHABUDGET Financial Report")
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("reports_export_pdf_button")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export PDF")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.runWithExportQuota {
+                                    val rows = listOf(
+                                        listOf("Gross Sales", FinanceEngine.minorToEditableString(summary.grossSalesMinor).ifBlank { "0" }),
+                                        listOf("Discounts", FinanceEngine.minorToEditableString(summary.discountsMinor).ifBlank { "0" }),
+                                        listOf("Refunds / Reversals", FinanceEngine.minorToEditableString(summary.refundsMinor).ifBlank { "0" }),
+                                        listOf("Net Sales", FinanceEngine.minorToEditableString(summary.netSalesMinor).ifBlank { "0" }),
+                                        listOf("Cost of Goods Sold (COGS)", FinanceEngine.minorToEditableString(summary.cogsMinor).ifBlank { "0" }),
+                                        listOf("Gross Profit (${summary.grossMarginPercent}%)", FinanceEngine.minorToEditableString(summary.grossProfitMinor).ifBlank { "0" }),
+                                        listOf("Operating Expenses", FinanceEngine.minorToEditableString(summary.operatingExpensesMinor).ifBlank { "0" }),
+                                        listOf("Net Profit (${summary.netMarginPercent}%)", FinanceEngine.minorToEditableString(summary.netProfitMinor).ifBlank { "0" }),
+                                        listOf("Stock Valuation", FinanceEngine.minorToEditableString(summary.stockValuationMinor).ifBlank { "0" }),
+                                        listOf("Cash Inflow", FinanceEngine.minorToEditableString(summary.totalCashInflowMinor).ifBlank { "0" }),
+                                        listOf("Cash Outflow", FinanceEngine.minorToEditableString(summary.totalCashOutflowMinor).ifBlank { "0" }),
+                                        listOf("Net Cash Position", FinanceEngine.minorToEditableString(summary.cashPositionMinor).ifBlank { "0" }),
+                                        listOf("Customer Receivables", FinanceEngine.minorToEditableString(summary.customerOutstandingDebtMinor).ifBlank { "0" }),
+                                        listOf("Supplier Payables", FinanceEngine.minorToEditableString(summary.supplierOutstandingDebtMinor).ifBlank { "0" })
+                                    ) + topSelling.map { listOf("Top Item: ${it.first} (${it.second.toInt()} sold)", it.second.toInt().toString()) }
+
+                                    val file = ReportExporter.exportExcelXlsx(
+                                        context = context,
+                                        fileNamePrefix = "IBKHA_Financials_${filter.name}",
+                                        sheetTitle = "Financial Report",
+                                        businessName = biz?.name ?: "IBKHABUDGET",
+                                        subtitle = "Period: ${filter.label} • Currency: $currency",
+                                        headers = listOf("Financial Metric", "Amount ($currency)"),
+                                        rows = rows,
+                                        numericColumns = setOf(1)
+                                    )
+                                    ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "IBKHABUDGET Excel Report (.xlsx)")
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("reports_export_excel_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Excel (.xlsx)")
+                        }
+                    }
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReportLinkCard("Profit & Loss Statement", "Net sales, COGS, gross profit, expenses & net profit", Icons.AutoMirrored.Filled.TrendingUp) { onNavigate(AppRoute.ProfitLoss) }
+                        ReportLinkCard("Stock Valuation Report", "Inventory cost value vs retail value & potential margin", Icons.Default.Inventory) { onNavigate(AppRoute.StockValuation) }
+                        ReportLinkCard("Cash Flow Statement", "Actual cash, bank transfer & card inflows vs outflows", Icons.Default.AccountBalanceWallet) { onNavigate(AppRoute.CashFlow) }
+                        ReportLinkCard("Customer Debt Report", "Credit receivables, aging & overdue balances", Icons.Default.Assessment) { onNavigate(AppRoute.CustomerDebts) }
+                        ReportLinkCard("Supplier Payables Report", "Purchase bills & supplier settlements", Icons.Default.Assessment) { onNavigate(AppRoute.SupplierList) }
+                    }
+                }
+
+                if (topSelling.isNotEmpty()) {
+                    item { Text("Best-Selling Products", style = MaterialTheme.typography.titleMedium) }
+                    items(topSelling) { (name, qty) ->
+                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(name, style = MaterialTheme.typography.titleMedium)
+                                Text("${qty.toInt()} sold", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (slowMoving.isNotEmpty()) {
+                    item { Text("Slow-Moving Stock (No Sales Yet)", style = MaterialTheme.typography.titleMedium) }
+                    items(slowMoving, key = { it.id }) { p ->
+                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(p.name)
+                                Text("${p.quantity} ${p.unit} on hand", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
-        }
 
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        viewModel.runWithExportQuota {
-                            val file = ReportExporter.exportFinancialReportPdf(
-                                context = context,
-                                business = biz,
-                                periodLabel = filter.label,
-                                currencyCode = currency,
-                                summary = summary,
-                                rows = topSelling.map { "Top Item: ${it.first}" to "${it.second.toInt()} sold" }
-                            )
-                            ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "IBKHABUDGET Financial Report")
+            1 -> {
+                if (!caps.featureStarterReports) {
+                    item {
+                        LockedTierReportCard(
+                            tierName = "Starter Plan",
+                            title = "Expense Breakdown, Debt Aging & Tax Summary",
+                            description = "Analyze where expenses go by category, track overdue customer invoices across 4 aging buckets (Current, 1-30, 31-60, 60+ days), and view monthly VAT collected.",
+                            canUpgrade = isBusinessOwner,
+                            onUpgrade = { onNavigate(AppRoute.Subscriptions) }
+                        )
+                    }
+                } else {
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("VAT / Tax Summary (${filter.label})", style = MaterialTheme.typography.titleMedium)
+                                StatementRow("Taxed Invoices", "${taxSummary.taxedInvoicesCount}")
+                                StatementRow("Taxable Sales Base", FinanceEngine.formatMoney(taxSummary.taxableSalesMinor, currency))
+                                StatementRow("VAT / Tax Collected", FinanceEngine.formatMoney(taxSummary.vatCollectedMinor, currency), bold = true, color = EmeraldGreen)
+                            }
                         }
-                    },
-                    modifier = Modifier.weight(1f).testTag("reports_export_pdf_button")
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Export PDF")
-                }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.runWithExportQuota {
-                            val rows = listOf(
-                                listOf("Gross Sales", FinanceEngine.minorToEditableString(summary.grossSalesMinor).ifBlank { "0" }),
-                                listOf("Discounts", FinanceEngine.minorToEditableString(summary.discountsMinor).ifBlank { "0" }),
-                                listOf("Refunds / Reversals", FinanceEngine.minorToEditableString(summary.refundsMinor).ifBlank { "0" }),
-                                listOf("Net Sales", FinanceEngine.minorToEditableString(summary.netSalesMinor).ifBlank { "0" }),
-                                listOf("Cost of Goods Sold (COGS)", FinanceEngine.minorToEditableString(summary.cogsMinor).ifBlank { "0" }),
-                                listOf("Gross Profit (${summary.grossMarginPercent}%)", FinanceEngine.minorToEditableString(summary.grossProfitMinor).ifBlank { "0" }),
-                                listOf("Operating Expenses", FinanceEngine.minorToEditableString(summary.operatingExpensesMinor).ifBlank { "0" }),
-                                listOf("Net Profit (${summary.netMarginPercent}%)", FinanceEngine.minorToEditableString(summary.netProfitMinor).ifBlank { "0" }),
-                                listOf("Stock Valuation", FinanceEngine.minorToEditableString(summary.stockValuationMinor).ifBlank { "0" }),
-                                listOf("Cash Inflow", FinanceEngine.minorToEditableString(summary.totalCashInflowMinor).ifBlank { "0" }),
-                                listOf("Cash Outflow", FinanceEngine.minorToEditableString(summary.totalCashOutflowMinor).ifBlank { "0" }),
-                                listOf("Net Cash Position", FinanceEngine.minorToEditableString(summary.cashPositionMinor).ifBlank { "0" }),
-                                listOf("Customer Receivables", FinanceEngine.minorToEditableString(summary.customerOutstandingDebtMinor).ifBlank { "0" }),
-                                listOf("Supplier Payables", FinanceEngine.minorToEditableString(summary.supplierOutstandingDebtMinor).ifBlank { "0" })
-                            ) + topSelling.map { listOf("Top Item: ${it.first} (${it.second.toInt()} sold)", it.second.toInt().toString()) }
+                    }
 
-                            val file = ReportExporter.exportExcelXlsx(
-                                context = context,
-                                fileNamePrefix = "IBKHA_Financials_${filter.name}",
-                                sheetTitle = "Financial Report",
-                                businessName = biz?.name ?: "IBKHABUDGET",
-                                subtitle = "Period: ${filter.label} • Currency: $currency",
-                                headers = listOf("Financial Metric", "Amount ($currency)"),
-                                rows = rows,
-                                numericColumns = setOf(1)
-                            )
-                            ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "IBKHABUDGET Excel Report (.xlsx)")
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Expense Category Breakdown (${filter.label})", style = MaterialTheme.typography.titleMedium)
+                                if (expenseBreakdown.isEmpty()) {
+                                    Text("No operating expenses recorded in this period.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    expenseBreakdown.forEach { item ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(item.category, fontWeight = FontWeight.SemiBold)
+                                                Text("${item.count} entry(s) • ${item.sharePercent}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Text(FinanceEngine.formatMoney(item.amountMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = DangerRed)
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
                         }
-                    },
-                    modifier = Modifier.weight(1f).testTag("reports_export_excel_button")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Excel (.xlsx)")
-                }
-            }
-        }
+                    }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReportLinkCard("Profit & Loss Statement", "Net sales, COGS, gross profit, expenses & net profit", Icons.AutoMirrored.Filled.TrendingUp) { onNavigate(AppRoute.ProfitLoss) }
-                ReportLinkCard("Stock Valuation Report", "Inventory cost value vs retail value & potential margin", Icons.Default.Inventory) { onNavigate(AppRoute.StockValuation) }
-                ReportLinkCard("Cash Flow Statement", "Actual cash, bank transfer & card inflows vs outflows", Icons.Default.AccountBalanceWallet) { onNavigate(AppRoute.CashFlow) }
-                ReportLinkCard("Customer Debt Report", "Credit receivables, aging & overdue balances", Icons.Default.Assessment) { onNavigate(AppRoute.CustomerDebts) }
-                ReportLinkCard("Supplier Payables Report", "Purchase bills & supplier settlements", Icons.Default.Assessment) { onNavigate(AppRoute.SupplierList) }
-            }
-        }
-
-        if (topSelling.isNotEmpty()) {
-            item { Text("Best-Selling Products", style = MaterialTheme.typography.titleMedium) }
-            items(topSelling) { (name, qty) ->
-                Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(name, style = MaterialTheme.typography.titleMedium)
-                        Text("${qty.toInt()} sold", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Customer Debt Aging", style = MaterialTheme.typography.titleMedium)
+                                        Text("Total Outstanding: ${FinanceEngine.formatMoney(debtAging.totalOutstandingMinor, currency)}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.runWithExportQuota {
+                                                val rows = debtAging.buckets.map { b ->
+                                                    listOf(b.label, b.count.toString(), FinanceEngine.formatMoney(b.amountMinor, currency))
+                                                } + debtAging.overdueAccounts.take(30).map { acct ->
+                                                    listOf("OVERDUE: ${acct.customerName}", "${acct.daysOverdue}d late", FinanceEngine.formatMoney(acct.outstandingMinor, currency))
+                                                }
+                                                val file = ReportExporter.exportTablePdf(
+                                                    context = context,
+                                                    business = biz,
+                                                    title = "Customer Debt Aging Report",
+                                                    subtitle = "Outstanding: ${FinanceEngine.formatMoney(debtAging.totalOutstandingMinor, currency)}",
+                                                    headers = listOf("Bucket / Customer", "Age / Count", "Balance Due"),
+                                                    rows = rows,
+                                                    summaryHighlights = listOf("TOTAL DEBT" to FinanceEngine.formatMoney(debtAging.totalOutstandingMinor, currency)),
+                                                    columnWeights = listOf(0.48f, 0.22f, 0.30f),
+                                                    rightAlignedColumns = setOf(1, 2)
+                                                )
+                                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Customer Debt Aging PDF")
+                                            }
+                                        },
+                                        modifier = Modifier.height(48.dp).testTag("reports_export_aging_pdf")
+                                    ) { Text("Aging PDF") }
+                                }
+                                debtAging.buckets.forEach { bucket ->
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${bucket.label} (${bucket.count})")
+                                        Text(FinanceEngine.formatMoney(bucket.amountMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                if (debtAging.overdueAccounts.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    Text("Top Overdue Accounts", style = MaterialTheme.typography.labelLarge, color = DangerRed)
+                                    debtAging.overdueAccounts.take(8).forEach { acct ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("${acct.customerName} (${acct.daysOverdue}d overdue)", modifier = Modifier.weight(1f))
+                                            Text(FinanceEngine.formatMoney(acct.outstandingMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = DangerRed)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (slowMoving.isNotEmpty()) {
-            item { Text("Slow-Moving Stock (No Sales Yet)", style = MaterialTheme.typography.titleMedium) }
-            items(slowMoving, key = { it.id }) { p ->
-                Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(p.name)
-                        Text("${p.quantity} ${p.unit} on hand", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            2 -> {
+                if (!caps.featureDeepAnalytics) {
+                    item {
+                        LockedTierReportCard(
+                            tierName = "Professional Plan",
+                            title = "Deep Product, Inventory Risk & Staff Analytics",
+                            description = "Unlock product-by-product gross profit margins, 30-day dead stock & expiry risk tracking, cashier sales/reversal audits, and Cash Shift Z-Report archives.",
+                            canUpgrade = isBusinessOwner,
+                            onUpgrade = { onNavigate(AppRoute.Subscriptions) }
+                        )
+                    }
+                } else {
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFD97706))
+                                    Text("Inventory Health & Expiry Risk", style = MaterialTheme.typography.titleMedium)
+                                }
+                                StatementRow("30d Dead Stock (${deadAndExpiring.deadStockItems.size} items)", FinanceEngine.formatMoney(deadAndExpiring.deadStockLockedMinor, currency), bold = true)
+                                StatementRow("Expiring <=30d Risk (${deadAndExpiring.expiringSoonItems.size} items)", FinanceEngine.formatMoney(deadAndExpiring.expiringRiskMinor, currency), bold = true, color = DangerRed)
+                                deadAndExpiring.expiringSoonItems.take(5).forEach { exp ->
+                                    Text(
+                                        "Expiring (${exp.daysLeft}d): ${exp.name} • ${exp.quantity} ${exp.unit} (${FinanceEngine.formatMoney(exp.atRiskCostMinor, currency)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DangerRed
+                                    )
+                                }
+                                deadAndExpiring.deadStockItems.take(5).forEach { dead ->
+                                    Text(
+                                        "Dead Stock: ${dead.name} • ${dead.quantity} ${dead.unit} (${FinanceEngine.formatMoney(dead.lockedCostMinor, currency)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Product Profit & Margin Leaderboard", style = MaterialTheme.typography.titleMedium)
+                                if (productIntel.isEmpty()) {
+                                    Text("No completed sales lines in this period.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    productIntel.take(10).forEach { stat ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(stat.productName, fontWeight = FontWeight.SemiBold)
+                                                Text("${stat.unitsSold} sold • Margin ${stat.marginPercent}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(FinanceEngine.formatMoney(stat.profitMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = EmeraldGreen)
+                                                Text("Rev ${FinanceEngine.formatMoney(stat.revenueMinor, currency)}", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Staff Sales & Reversal Audit", style = MaterialTheme.typography.titleMedium)
+                                if (staffStats.isEmpty()) {
+                                    Text("No cashier sales recorded in this period.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    staffStats.forEach { st ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(st.staffName, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    "${st.salesCount} sale(s) • ${st.reversalsCount} reversal(s) • Discounts ${FinanceEngine.formatMoney(st.discountsMinor, currency)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (st.reversalsCount > 0) DangerRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(FinanceEngine.formatMoney(st.revenueMinor, currency), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Cash Shift Z-Report Archive", style = MaterialTheme.typography.titleMedium)
+                                if (cashShifts.isEmpty()) {
+                                    Text("No cash shifts opened yet. Start one on the POS screen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    cashShifts.take(15).forEach { sh ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${sh.operatorName} (${sh.status})", fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    "Opened ${fmtDateTime.format(Date(sh.openedAt))} • Exp ${FinanceEngine.formatMoney(sh.expectedCashMinor, currency)} • Var ${FinanceEngine.formatMoney(sh.varianceMinor, currency)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.runWithExportQuota {
+                                                        val branchName = branches.firstOrNull { it.id == sh.branchId }?.name ?: "Main Branch"
+                                                        val file = ReportExporter.exportCashShiftZReportPdf(context, biz, branchName, sh)
+                                                        ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Cash Shift Z-Report PDF")
+                                                    }
+                                                },
+                                                modifier = Modifier.height(48.dp)
+                                            ) { Text("Z-Report") }
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            3 -> {
+                if (!caps.featureBranchTransfers && !caps.featureAuditExport) {
+                    item {
+                        LockedTierReportCard(
+                            tierName = "Business Plus",
+                            title = "Executive Multi-Branch & Audit Reporting",
+                            description = "Compare Branch-by-Branch P&L side-by-side, inspect consolidated Multi-Shop owner performance, audit inter-branch transfers, and export a 1-click Multi-Sheet Accountant Pack.",
+                            canUpgrade = isBusinessOwner,
+                            onUpgrade = { onNavigate(AppRoute.Subscriptions) }
+                        )
+                    }
+                } else {
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null)
+                                    Text("Accountant Audit Pack (${filter.label})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                }
+                                Text("Export a multi-sheet Excel workbook or consolidated Executive PDF for your accountant and stakeholders.", style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.runWithExportQuota {
+                                                val sheets = listOf(
+                                                    ExcelSheetInput(
+                                                        sheetTitle = "Executive PnL",
+                                                        subtitle = "Period: ${filter.label} • Currency: $currency",
+                                                        headers = listOf("Line Item", "Amount ($currency)"),
+                                                        rows = listOf(
+                                                            listOf("Gross Sales", FinanceEngine.minorToEditableString(summary.grossSalesMinor).ifBlank { "0" }),
+                                                            listOf("Net Sales", FinanceEngine.minorToEditableString(summary.netSalesMinor).ifBlank { "0" }),
+                                                            listOf("COGS", FinanceEngine.minorToEditableString(summary.cogsMinor).ifBlank { "0" }),
+                                                            listOf("Gross Profit", FinanceEngine.minorToEditableString(summary.grossProfitMinor).ifBlank { "0" }),
+                                                            listOf("Expenses", FinanceEngine.minorToEditableString(summary.operatingExpensesMinor).ifBlank { "0" }),
+                                                            listOf("Net Profit", FinanceEngine.minorToEditableString(summary.netProfitMinor).ifBlank { "0" }),
+                                                            listOf("VAT Collected", FinanceEngine.minorToEditableString(taxSummary.vatCollectedMinor).ifBlank { "0" }),
+                                                            listOf("Customer Debt", FinanceEngine.minorToEditableString(summary.customerOutstandingDebtMinor).ifBlank { "0" }),
+                                                            listOf("Supplier Payables", FinanceEngine.minorToEditableString(summary.supplierOutstandingDebtMinor).ifBlank { "0" })
+                                                        ),
+                                                        numericColumns = setOf(1)
+                                                    ),
+                                                    ExcelSheetInput(
+                                                        sheetTitle = "Sales Ledger",
+                                                        subtitle = "${periodSales.size} invoices",
+                                                        headers = listOf("Date", "Invoice #", "Customer", "Cashier", "Method", "Status", "Total ($currency)", "Cost ($currency)", "Tax ($currency)"),
+                                                        rows = periodSales.map { s ->
+                                                            listOf(
+                                                                fmtDateTime.format(Date(s.createdAt)),
+                                                                s.invoiceNumber,
+                                                                s.customerName,
+                                                                s.cashierName,
+                                                                s.paymentMethod,
+                                                                s.status,
+                                                                FinanceEngine.minorToEditableString(s.totalMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(s.totalCostMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(s.taxMinor).ifBlank { "0" }
+                                                            )
+                                                        },
+                                                        numericColumns = setOf(6, 7, 8)
+                                                    ),
+                                                    ExcelSheetInput(
+                                                        sheetTitle = "Expenses",
+                                                        subtitle = "${periodExpenses.size} expenses",
+                                                        headers = listOf("Date", "Title", "Category", "Method", "Amount ($currency)"),
+                                                        rows = periodExpenses.map { e ->
+                                                            listOf(
+                                                                fmtDate.format(Date(e.transactionDate)),
+                                                                e.title,
+                                                                e.categoryName,
+                                                                e.paymentMethod,
+                                                                FinanceEngine.minorToEditableString(e.amountMinor).ifBlank { "0" }
+                                                            )
+                                                        },
+                                                        numericColumns = setOf(4)
+                                                    ),
+                                                    ExcelSheetInput(
+                                                        sheetTitle = "Stock Valuation",
+                                                        subtitle = "${products.size} products",
+                                                        headers = listOf("Product", "SKU", "Qty", "Unit Cost ($currency)", "Cost Valuation ($currency)"),
+                                                        rows = products.map { p ->
+                                                            val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+                                                            listOf(
+                                                                p.name,
+                                                                p.sku,
+                                                                p.quantity.toString(),
+                                                                FinanceEngine.minorToEditableString(p.purchasePriceMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(valMinor).ifBlank { "0" }
+                                                            )
+                                                        },
+                                                        numericColumns = setOf(2, 3, 4)
+                                                    ),
+                                                    ExcelSheetInput(
+                                                        sheetTitle = "Branch PnL",
+                                                        subtitle = "${branchComparison.size} branch(es)",
+                                                        headers = listOf("Branch", "Sales", "Net Sales ($currency)", "COGS ($currency)", "Expenses ($currency)", "Net Profit ($currency)"),
+                                                        rows = branchComparison.map { b ->
+                                                            listOf(
+                                                                b.branchName,
+                                                                b.salesCount.toString(),
+                                                                FinanceEngine.minorToEditableString(b.netSalesMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(b.cogsMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(b.expensesMinor).ifBlank { "0" },
+                                                                FinanceEngine.minorToEditableString(b.netProfitMinor).ifBlank { "0" }
+                                                            )
+                                                        },
+                                                        numericColumns = setOf(1, 2, 3, 4, 5)
+                                                    )
+                                                )
+                                                val file = ReportExporter.exportMultiSheetExcelXlsx(
+                                                    context = context,
+                                                    fileNamePrefix = "IBKHA_AuditPack_${filter.name}",
+                                                    businessName = biz?.name ?: "IBKHABUDGET",
+                                                    sheets = sheets
+                                                )
+                                                ReportExporter.shareFile(context, file, ReportExporter.MIME_XLSX, "Accountant Audit Pack (.xlsx)")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("reports_audit_pack_xlsx")
+                                    ) {
+                                        Icon(Icons.Default.TableChart, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(".xlsx Pack")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.runWithExportQuota {
+                                                val rows = branchComparison.map { b ->
+                                                    listOf(
+                                                        "Branch: ${b.branchName}",
+                                                        "${b.salesCount} sales",
+                                                        FinanceEngine.formatMoney(b.netSalesMinor, currency),
+                                                        FinanceEngine.formatMoney(b.netProfitMinor, currency)
+                                                    )
+                                                } + multiShopRows.map { s ->
+                                                    listOf(
+                                                        "Shop: ${s.businessName}",
+                                                        "${s.salesCount} sales",
+                                                        FinanceEngine.formatMoney(s.revenueMinor, s.currencyCode),
+                                                        FinanceEngine.formatMoney(s.netProfitMinor, s.currencyCode)
+                                                    )
+                                                }
+                                                val file = ReportExporter.exportTablePdf(
+                                                    context = context,
+                                                    business = biz,
+                                                    title = "Executive Multi-Branch & Shop Summary",
+                                                    subtitle = "Period: ${filter.label}",
+                                                    headers = listOf("Entity", "Volume", "Revenue", "Net Profit"),
+                                                    rows = rows,
+                                                    summaryHighlights = listOf(
+                                                        "ACTIVE NET SALES" to FinanceEngine.formatMoney(summary.netSalesMinor, currency),
+                                                        "ACTIVE NET PROFIT" to FinanceEngine.formatMoney(summary.netProfitMinor, currency)
+                                                    ),
+                                                    columnWeights = listOf(0.38f, 0.18f, 0.22f, 0.22f),
+                                                    rightAlignedColumns = setOf(1, 2, 3)
+                                                )
+                                                ReportExporter.shareFile(context, file, ReportExporter.MIME_PDF, "Executive Summary PDF")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("reports_executive_pdf")
+                                    ) {
+                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Executive PDF")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Branch-by-Branch P&L (${filter.label})", style = MaterialTheme.typography.titleMedium)
+                                branchComparison.forEach { b ->
+                                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(b.branchName, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Net ${FinanceEngine.formatMoney(b.netProfitMinor, currency)}",
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (b.netProfitMinor >= 0) EmeraldGreen else DangerRed
+                                            )
+                                        }
+                                        Text(
+                                            "${b.salesCount} sales • Rev ${FinanceEngine.formatMoney(b.netSalesMinor, currency)} • Exp ${FinanceEngine.formatMoney(b.expensesMinor, currency)} • Stock ${FinanceEngine.formatMoney(b.stockValueMinor, currency)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                }
+                            }
+                        }
+                    }
+
+                    if (multiShopRows.isNotEmpty()) {
+                        item {
+                            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Consolidated Multi-Shop Rollup (${filter.label})", style = MaterialTheme.typography.titleMedium)
+                                    multiShopRows.forEach { row ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(row.businessName, fontWeight = FontWeight.SemiBold)
+                                                Text("${row.salesCount} sales • Stock ${FinanceEngine.formatMoney(row.stockValueMinor, row.currencyCode)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(FinanceEngine.formatMoney(row.netProfitMinor, row.currencyCode), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = if (row.netProfitMinor >= 0) EmeraldGreen else DangerRed)
+                                                Text("Rev ${FinanceEngine.formatMoney(row.revenueMinor, row.currencyCode)}", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null)
+                                    Text("Branch Stock Transfer Audit", style = MaterialTheme.typography.titleMedium)
+                                }
+                                if (branchTransfers.isEmpty()) {
+                                    Text("No stock transfers logged between branches yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    branchTransfers.take(12).forEach { t ->
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Text("${t.productName} (x${t.quantity})", fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "${t.fromBranchName} -> ${t.toBranchName} • ${t.performedBy} • ${fmtDateTime.format(Date(t.createdAt))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -599,6 +1340,57 @@ fun ReportsHubScreen(
             }
         ) {
             DateRangePicker(state = pickerState, modifier = Modifier.height(420.dp))
+        }
+    }
+
+    upgradePromptMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { upgradePromptMessage = null },
+            title = { Text("Upgrade Plan Required") },
+            text = { Text(msg) },
+            confirmButton = {
+                if (isBusinessOwner) {
+                    Button(onClick = {
+                        upgradePromptMessage = null
+                        onNavigate(AppRoute.Subscriptions)
+                    }) { Text("View Plans") }
+                } else {
+                    TextButton(onClick = { upgradePromptMessage = null }) { Text("OK") }
+                }
+            },
+            dismissButton = if (isBusinessOwner) {
+                { TextButton(onClick = { upgradePromptMessage = null }) { Text("Close") } }
+            } else null
+        )
+    }
+}
+
+@Composable
+private fun LockedTierReportCard(
+    tierName: String,
+    title: String,
+    description: String,
+    canUpgrade: Boolean,
+    onUpgrade: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("$tierName Feature", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (canUpgrade) {
+                Button(
+                    onClick = onUpgrade,
+                    modifier = Modifier.height(48.dp).testTag("reports_upgrade_cta")
+                ) { Text("Upgrade to $tierName") }
+            }
         }
     }
 }

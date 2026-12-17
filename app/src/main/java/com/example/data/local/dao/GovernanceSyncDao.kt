@@ -6,7 +6,10 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BranchTransferEntity
+import com.example.data.local.entity.CashShiftEntity
 import com.example.data.local.entity.NotificationEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.SubscriptionEntity
 import com.example.data.local.entity.SubscriptionPaymentEntity
 import com.example.data.local.entity.SubscriptionPlanEntity
@@ -64,6 +67,39 @@ interface GovernanceSyncDao {
 
     @Query("SELECT * FROM audit_logs WHERE businessId = :businessId ORDER BY createdAt DESC LIMIT 200")
     fun observeAuditLogs(businessId: String): Flow<List<AuditLogEntity>>
+
+    // Branch Transfers
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBranchTransfer(transfer: BranchTransferEntity)
+
+    @Query("SELECT * FROM branch_transfers WHERE businessId = :businessId ORDER BY createdAt DESC LIMIT 200")
+    fun observeBranchTransfers(businessId: String): Flow<List<BranchTransferEntity>>
+
+    // Cash Shifts (Daily Drawer Z-Reports)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCashShift(shift: CashShiftEntity)
+
+    @Update
+    suspend fun updateCashShift(shift: CashShiftEntity)
+
+    @Query("SELECT * FROM cash_shifts WHERE businessId = :businessId ORDER BY openedAt DESC LIMIT 150")
+    fun observeCashShifts(businessId: String): Flow<List<CashShiftEntity>>
+
+    @Query("SELECT * FROM cash_shifts WHERE id = :shiftId AND businessId = :businessId LIMIT 1")
+    suspend fun getCashShift(shiftId: String, businessId: String): CashShiftEntity?
+
+    // Proforma Quotes
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuote(quote: QuoteEntity)
+
+    @Update
+    suspend fun updateQuote(quote: QuoteEntity)
+
+    @Query("SELECT * FROM quotes WHERE businessId = :businessId ORDER BY createdAt DESC LIMIT 200")
+    fun observeQuotes(businessId: String): Flow<List<QuoteEntity>>
+
+    @Query("SELECT * FROM quotes WHERE id = :quoteId AND businessId = :businessId LIMIT 1")
+    suspend fun getQuote(quoteId: String, businessId: String): QuoteEntity?
 
     // Sync Queue
     @Insert(onConflict = OnConflictStrategy.REPLACE)

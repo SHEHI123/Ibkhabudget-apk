@@ -17,6 +17,7 @@ import {
 import {
   computeLineTotalMinor,
   computeTaxMinor,
+  CsvProductImportRow,
   formatMoney,
   generateInvoiceNumber,
   generateSku,
@@ -24,10 +25,14 @@ import {
 } from "./finance";
 import {
   BillingCycle,
+  BranchTransfer,
   Business,
   BusinessSettings,
+  CashShift,
   PaymentMethod,
   Product,
+  QuoteLineItem,
+  QuoteRecord,
   Sale,
   StaffRoleCode
 } from "./types";
@@ -1151,3 +1156,476 @@ export async function initiateSubscriptionPaymentRecord(
     updatedAt: serverTimestamp()
   });
 }
+
+export async function bulkImportProductsRecord(
+  db: Firestore,
+  params: {
+    ownerUserId: string;
+    businessId: string;
+    branchId: string;
+    rows: CsvProductImportRow[];
+    performedBy: string;
+    maxProductsAllowed: number;
+    activeProductCount: number;
+    planCode: string;
+  }
+): Promise<number> {
+  if (params.rows.length === 0) throw new Error("No valid product rows found.");
+  if (
+    params.maxProductsAllowed > 0 &&
+    params.activeProductCount + params.rows.length > params.maxProductsAllowed
+  ) {
+    const remaining = Math.max(0, params.maxProductsAllowed - params.activeProductCount);
+    throw new Error(
+      `Plan limit (${params.maxProductsAllowed} products on ${params.planCode}) allows ${remaining} more product(s), but your CSV has ${params.rows.length}. Upgrade your plan or trim the CSV.`
+    );
+  }
+
+  let imported = 0;
+  // Firestore batches support up to 500 ops; 2 ops per product -> chunk at 200 products per batch
+  const chunkSize = 200;
+  for (let start = 0; start < params.rows.length; start += chunkSize) {
+    const chunk = params.rows.slice(start, start + chunkSize);
+    const batch = writeBatch(db);
+    for (const row of chunk) {
+      const productId = newUuid();
+      const qty = Math.max(0, row.quantity);
+      batch.set(doc(db, "products", productId), {
+        ownerUserId: params.ownerUserId,
+        businessId: params.businessId,
+        branchId: params.branchId,
+        categoryName: (row.categoryName.trim() || "General").slice(0, 120),
+        name: row.name.trim().slice(0, 160),
+        sku: (row.sku.trim() || generateSku()).slice(0, 80),
+        barcode: row.barcode.trim().slice(0, 120),
+        purchasePriceMinor: Math.max(0, Math.round(row.purchasePriceMinor)),
+        sellingPriceMinor: Math.max(0, Math.round(row.sellingPriceMinor)),
+        wholesalePriceMinor: Math.max(0, Math.round(row.wholesalePriceMinor)),
+        quantity: qty,
+        minStockLevel: Math.max(0, row.minStockLevel),
+        unit: (row.unit.trim() || "pcs").slice(0, 40),
+        archived: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      if (qty > 0) {
+        batch.set(doc(db, "stock_movements", newUuid()), {
+          ownerUserId: params.ownerUserId,
+          businessId: params.businessId,
+          branchId: params.branchId,
+          productId,
+          productName: row.name.trim().slice(0, 160),
+          movementType: "OPENING_STOCK",
+          quantityDelta: qty,
+          quantityAfter: qty,
+          unitCostMinor: Math.max(0, Math.round(row.purchasePriceMinor)),
+          reason: "Bulk CSV import",
+          performedBy: params.performedBy.slice(0, 120),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+      imported += 1;
+    }
+    await batch.commit();
+  }
+  return imported;
+}
+
+export async function transferStockBetweenBranchesRecord(
+  db: Firestore,
+  params: {
+    sourceProduct: Product;
+    allBusinessProducts: Product[];
+    fromBranchId: string;
+    fromBranchName: string;
+    toBranchId: string;
+    toBranchName: string;
+    quantity: number;
+    notes: string;
+    performedBy: string;
+    allowNegativeStock: boolean;
+  }
+): Promise<BranchTransfer> {
+  if (params.fromBranchId === params.toBranchId) {
+    throw new Error("Source and destination branches must be different.");
+  }
+  if (params.quantity <= 0) throw new Error("Transfer quantity must be greater than zero.");
+  const sourceAfter = params.sourceProduct.quantity - params.quantity;
+  if (!params.allowNegativeStock && sourceAfter < 0) {
+    throw new Error(
+      `Insufficient stock in ${params.fromBranchName} (${params.sourceProduct.quantity} ${params.sourceProduct.unit} available).`
+    );
+  }
+
+  const baseSku = params.sourceProduct.sku.split("-BR-")[0];
+  const existingDest = params.allBusinessProducts.find(
+    (p) =>
+      !p.archived &&
+      p.branchId === params.toBranchId &&
+      (p.name.toLowerCase() === params.sourceProduct.name.toLowerCase() ||
+        p.sku.split("-BR-")[0].toLowerCase() === baseSku.toLowerCase())
+  );
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "products", params.sourceProduct.id), {
+    quantity: sourceAfter,
+    updatedAt: serverTimestamp()
+  });
+
+  const destProductId = existingDest?.id ?? newUuid();
+  let destQtyAfter = params.quantity;
+
+  if (existingDest) {
+    destQtyAfter = existingDest.quantity + params.quantity;
+    batch.update(doc(db, "products", existingDest.id), {
+      quantity: destQtyAfter,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    const destSku = `${baseSku}-BR-${params.toBranchId.slice(0, 4).toUpperCase()}`.slice(0, 80);
+    batch.set(doc(db, "products", destProductId), {
+      ownerUserId: params.sourceProduct.ownerUserId,
+      businessId: params.sourceProduct.businessId,
+      branchId: params.toBranchId,
+      categoryName: params.sourceProduct.categoryName,
+      name: params.sourceProduct.name,
+      sku: destSku,
+      barcode: params.sourceProduct.barcode,
+      ...(params.sourceProduct.imageUri ? { imageUri: params.sourceProduct.imageUri } : {}),
+      purchasePriceMinor: params.sourceProduct.purchasePriceMinor,
+      sellingPriceMinor: params.sourceProduct.sellingPriceMinor,
+      wholesalePriceMinor: params.sourceProduct.wholesalePriceMinor,
+      quantity: destQtyAfter,
+      minStockLevel: params.sourceProduct.minStockLevel,
+      unit: params.sourceProduct.unit,
+      ...(params.sourceProduct.expiryDate ? { expiryDate: params.sourceProduct.expiryDate } : {}),
+      archived: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  const transferId = newUuid();
+  const safeReason = (params.notes.trim() || "Branch stock transfer").slice(0, 300);
+
+  batch.set(doc(db, "stock_movements", newUuid()), {
+    ownerUserId: params.sourceProduct.ownerUserId,
+    businessId: params.sourceProduct.businessId,
+    branchId: params.fromBranchId,
+    productId: params.sourceProduct.id,
+    productName: params.sourceProduct.name,
+    movementType: "TRANSFER_OUT",
+    quantityDelta: -params.quantity,
+    quantityAfter: sourceAfter,
+    unitCostMinor: params.sourceProduct.purchasePriceMinor,
+    reason: `To ${params.toBranchName}: ${safeReason}`.slice(0, 300),
+    referenceId: transferId,
+    performedBy: params.performedBy.slice(0, 120),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  batch.set(doc(db, "stock_movements", newUuid()), {
+    ownerUserId: params.sourceProduct.ownerUserId,
+    businessId: params.sourceProduct.businessId,
+    branchId: params.toBranchId,
+    productId: destProductId,
+    productName: params.sourceProduct.name,
+    movementType: "TRANSFER_IN",
+    quantityDelta: params.quantity,
+    quantityAfter: destQtyAfter,
+    unitCostMinor: params.sourceProduct.purchasePriceMinor,
+    reason: `From ${params.fromBranchName}: ${safeReason}`.slice(0, 300),
+    referenceId: transferId,
+    performedBy: params.performedBy.slice(0, 120),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  batch.set(doc(db, "branch_transfers", transferId), {
+    ownerUserId: params.sourceProduct.ownerUserId,
+    businessId: params.sourceProduct.businessId,
+    fromBranchId: params.fromBranchId,
+    fromBranchName: params.fromBranchName.slice(0, 120),
+    toBranchId: params.toBranchId,
+    toBranchName: params.toBranchName.slice(0, 120),
+    productId: params.sourceProduct.id,
+    productName: params.sourceProduct.name.slice(0, 160),
+    quantity: params.quantity,
+    notes: safeReason,
+    performedBy: params.performedBy.slice(0, 120),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  batch.set(doc(db, "audit_logs", newUuid()), {
+    ownerUserId: params.sourceProduct.ownerUserId,
+    businessId: params.sourceProduct.businessId,
+    actorName: params.performedBy.slice(0, 120),
+    actorRole: "MANAGER",
+    action: "BRANCH_TRANSFER",
+    entityType: "branch_transfers",
+    entityId: transferId,
+    details: `${params.quantity} ${params.sourceProduct.unit} of ${params.sourceProduct.name}: ${params.fromBranchName} -> ${params.toBranchName}`.slice(0, 500),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  await batch.commit();
+  const now = Date.now();
+  return {
+    id: transferId,
+    ownerUserId: params.sourceProduct.ownerUserId,
+    businessId: params.sourceProduct.businessId,
+    fromBranchId: params.fromBranchId,
+    fromBranchName: params.fromBranchName,
+    toBranchId: params.toBranchId,
+    toBranchName: params.toBranchName,
+    productId: params.sourceProduct.id,
+    productName: params.sourceProduct.name,
+    quantity: params.quantity,
+    notes: safeReason,
+    performedBy: params.performedBy,
+    createdAt: now
+  };
+}
+
+export async function openCashShiftRecord(
+  db: Firestore,
+  params: {
+    ownerUserId: string;
+    businessId: string;
+    branchId: string;
+    operatorName: string;
+    openingFloatMinor: number;
+    notes: string;
+  }
+): Promise<string> {
+  const id = newUuid();
+  await setDoc(doc(db, "cash_shifts", id), {
+    ownerUserId: params.ownerUserId,
+    businessId: params.businessId,
+    branchId: params.branchId,
+    operatorName: params.operatorName.slice(0, 120),
+    openingFloatMinor: Math.max(0, Math.round(params.openingFloatMinor)),
+    cashSalesMinor: 0,
+    transferTotalMinor: 0,
+    cardTotalMinor: 0,
+    cashExpensesMinor: 0,
+    expectedCashMinor: Math.max(0, Math.round(params.openingFloatMinor)),
+    countedCashMinor: 0,
+    varianceMinor: 0,
+    status: "OPEN",
+    notes: params.notes.trim().slice(0, 500),
+    openedAt: Date.now(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  return id;
+}
+
+export async function closeCashShiftRecord(
+  db: Firestore,
+  params: {
+    shift: CashShift;
+    cashSalesMinor: number;
+    transferTotalMinor: number;
+    cardTotalMinor: number;
+    cashExpensesMinor: number;
+    countedCashMinor: number;
+    notes: string;
+  }
+): Promise<CashShift> {
+  const expectedCashMinor =
+    params.shift.openingFloatMinor + params.cashSalesMinor - params.cashExpensesMinor;
+  const counted = Math.max(0, Math.round(params.countedCashMinor));
+  const varianceMinor = counted - expectedCashMinor;
+  const closedAt = Date.now();
+  await updateDoc(doc(db, "cash_shifts", params.shift.id), {
+    cashSalesMinor: params.cashSalesMinor,
+    transferTotalMinor: params.transferTotalMinor,
+    cardTotalMinor: params.cardTotalMinor,
+    cashExpensesMinor: params.cashExpensesMinor,
+    expectedCashMinor,
+    countedCashMinor: counted,
+    varianceMinor,
+    status: "CLOSED",
+    notes: (params.notes.trim() || params.shift.notes).slice(0, 500),
+    closedAt,
+    updatedAt: serverTimestamp()
+  });
+  return {
+    ...params.shift,
+    cashSalesMinor: params.cashSalesMinor,
+    transferTotalMinor: params.transferTotalMinor,
+    cardTotalMinor: params.cardTotalMinor,
+    cashExpensesMinor: params.cashExpensesMinor,
+    expectedCashMinor,
+    countedCashMinor: counted,
+    varianceMinor,
+    status: "CLOSED",
+    notes: params.notes.trim() || params.shift.notes,
+    closedAt
+  };
+}
+
+export async function createQuoteRecord(
+  db: Firestore,
+  params: {
+    ownerUserId: string;
+    business: Business;
+    branchId: string;
+    customerId: string | null;
+    customerName: string;
+    customerPhone?: string;
+    items: QuoteLineItem[];
+    discountMinor: number;
+    validDays: number;
+    notes: string;
+    createdBy: string;
+  }
+): Promise<QuoteRecord> {
+  if (params.items.length === 0) throw new Error("Add at least one item to create a quote.");
+  const subtotalMinor = params.items.reduce((a, i) => a + i.lineTotalMinor, 0);
+  const safeDiscount = Math.min(subtotalMinor, Math.max(0, Math.round(params.discountMinor)));
+  const taxable = Math.max(0, subtotalMinor - safeDiscount);
+  const taxRate = params.business.taxEnabled ? params.business.taxRatePercent : 0;
+  const taxMinor = computeTaxMinor(taxable, taxRate);
+  const totalMinor = taxable + taxMinor;
+  const id = newUuid();
+  const quoteNumber = generateInvoiceNumber("QTE");
+  const now = Date.now();
+  const validUntil = now + Math.max(1, params.validDays) * 86_400_000;
+  const finalCustomer = (params.customerName.trim() || "Walk-in Customer").slice(0, 120);
+  const finalPhone = (params.customerPhone ?? "").trim().slice(0, 40);
+  const itemsSummaryJson = JSON.stringify(params.items).slice(0, 14500);
+  const createdBy = (params.createdBy.trim() || "Staff").slice(0, 120);
+
+  await setDoc(doc(db, "quotes", id), {
+    ownerUserId: params.ownerUserId,
+    businessId: params.business.id,
+    branchId: params.branchId,
+    quoteNumber,
+    ...(params.customerId ? { customerId: params.customerId } : {}),
+    customerName: finalCustomer,
+    customerPhone: finalPhone,
+    itemsSummaryJson,
+    subtotalMinor,
+    discountMinor: safeDiscount,
+    taxMinor,
+    totalMinor,
+    status: "SENT",
+    validUntil,
+    notes: params.notes.trim().slice(0, 500),
+    createdBy,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  return {
+    id,
+    ownerUserId: params.ownerUserId,
+    businessId: params.business.id,
+    branchId: params.branchId,
+    quoteNumber,
+    customerId: params.customerId,
+    customerName: finalCustomer,
+    customerPhone: finalPhone,
+    itemsSummaryJson,
+    subtotalMinor,
+    discountMinor: safeDiscount,
+    taxMinor,
+    totalMinor,
+    status: "SENT",
+    validUntil,
+    notes: params.notes.trim(),
+    createdBy,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+export async function markQuoteConvertedRecord(
+  db: Firestore,
+  quoteId: string,
+  saleId: string
+): Promise<void> {
+  await updateDoc(doc(db, "quotes", quoteId), {
+    status: "CONVERTED",
+    convertedSaleId: saleId,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export interface MultiShopSummaryRow {
+  businessId: string;
+  businessName: string;
+  currencyCode: string;
+  salesCount: number;
+  revenueMinor: number;
+  cogsMinor: number;
+  expensesMinor: number;
+  netProfitMinor: number;
+}
+
+export async function fetchOwnedMultiShopMetrics(
+  db: Firestore,
+  ownedBusinesses: Business[],
+  cutoffMs = 0
+): Promise<MultiShopSummaryRow[]> {
+  const rows = await Promise.all(
+    ownedBusinesses.map(async (biz) => {
+      try {
+        const [salesSnap, expSnap] = await Promise.all([
+          getDocs(query(collection(db, "sales"), where("businessId", "==", biz.id))),
+          getDocs(query(collection(db, "expenses"), where("businessId", "==", biz.id)))
+        ]);
+        let salesCount = 0;
+        let revenueMinor = 0;
+        let cogsMinor = 0;
+        for (const docSnap of salesSnap.docs) {
+          const d = docSnap.data();
+          const created = typeof d.createdAt === "number" ? d.createdAt : d.createdAt?.toMillis?.() ?? 0;
+          if (created < cutoffMs || String(d.status ?? "") === "REVERSED") continue;
+          salesCount += 1;
+          revenueMinor += Number(d.totalMinor ?? 0);
+          cogsMinor += Number(d.totalCostMinor ?? 0);
+        }
+        let expensesMinor = 0;
+        for (const docSnap of expSnap.docs) {
+          const d = docSnap.data();
+          const tx =
+            typeof d.transactionDate === "number"
+              ? d.transactionDate
+              : d.createdAt?.toMillis?.() ?? 0;
+          if (tx < cutoffMs) continue;
+          expensesMinor += Number(d.amountMinor ?? 0);
+        }
+        return {
+          businessId: biz.id,
+          businessName: biz.name,
+          currencyCode: biz.currencyCode || "NGN",
+          salesCount,
+          revenueMinor,
+          cogsMinor,
+          expensesMinor,
+          netProfitMinor: revenueMinor - cogsMinor - expensesMinor
+        };
+      } catch {
+        return {
+          businessId: biz.id,
+          businessName: biz.name,
+          currencyCode: biz.currencyCode || "NGN",
+          salesCount: 0,
+          revenueMinor: 0,
+          cogsMinor: 0,
+          expensesMinor: 0,
+          netProfitMinor: 0
+        };
+      }
+    })
+  );
+  return rows.sort((a, b) => b.revenueMinor - a.revenueMinor);
+}
+

@@ -19,6 +19,8 @@ import com.example.core.finance.FinancialSummary
 import com.example.core.media.MediaStorageHelper
 import com.example.data.local.entity.BusinessEntity
 import com.example.data.local.entity.BusinessSettingsEntity
+import com.example.data.local.entity.CashShiftEntity
+import com.example.data.local.entity.QuoteEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.SaleItemEntity
 import com.example.data.local.entity.SubscriptionPaymentEntity
@@ -29,6 +31,21 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+data class ExcelSheetInput(
+    val sheetTitle: String,
+    val subtitle: String,
+    val headers: List<String>,
+    val rows: List<List<String>>,
+    val numericColumns: Set<Int> = emptySet()
+)
+
+data class QuotePdfLine(
+    val productName: String,
+    val quantity: Double,
+    val unitSellingPriceMinor: Long,
+    val lineTotalMinor: Long
+)
 
 object ReportExporter {
 
@@ -759,6 +776,335 @@ object ReportExporter {
             addEntry("xl/worksheets/sheet1.xml", worksheetXml)
         }
         return file
+    }
+
+    fun exportMultiSheetExcelXlsx(
+        context: Context,
+        fileNamePrefix: String,
+        businessName: String,
+        sheets: List<ExcelSheetInput>
+    ): File {
+        val effectiveSheets = if (sheets.isEmpty()) {
+            listOf(
+                ExcelSheetInput(
+                    sheetTitle = "Summary",
+                    subtitle = "Export Summary",
+                    headers = listOf("Status"),
+                    rows = listOf(listOf("No data"))
+                )
+            )
+        } else {
+            sheets
+        }
+
+        val usedNames = HashSet<String>()
+        val normalizedSheets = effectiveSheets.mapIndexed { idx, spec ->
+            var base = sanitizeXmlText(spec.sheetTitle)
+                .replace(Regex("[\\\\/?*\\[\\]:]"), " ")
+                .trim()
+                .take(28)
+                .ifBlank { "Sheet${idx + 1}" }
+            while (!usedNames.add(base)) {
+                base = "${base.take(24)}_${idx + 1}"
+            }
+            Triple(idx + 1, base, spec)
+        }
+
+        val generatedAt = SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(Date())
+        val sharedStrings = LinkedHashMap<String, Int>()
+        fun intern(raw: String): Int {
+            val clean = sanitizeXmlText(raw)
+            return sharedStrings.getOrPut(clean) { sharedStrings.size }
+        }
+
+        val sheetXmlEntries = LinkedHashMap<String, String>()
+        normalizedSheets.forEach { (sheetNum, _, spec) ->
+            val colCount = spec.headers.size.coerceAtLeast(1)
+            val bannerIdx = intern("$businessName — ${spec.sheetTitle}")
+            val subtitleIdx = intern("${spec.subtitle} • Generated: $generatedAt")
+            val headerIndices = spec.headers.map { intern(it) }
+            val sheetRowsXml = StringBuilder()
+
+            sheetRowsXml.append("<row r=\"1\" ht=\"26\" customHeight=\"1\">")
+            sheetRowsXml.append("<c r=\"A1\" t=\"s\" s=\"1\"><v>$bannerIdx</v></c>")
+            sheetRowsXml.append("</row>")
+
+            sheetRowsXml.append("<row r=\"2\" ht=\"18\" customHeight=\"1\">")
+            sheetRowsXml.append("<c r=\"A2\" t=\"s\" s=\"2\"><v>$subtitleIdx</v></c>")
+            sheetRowsXml.append("</row>")
+
+            sheetRowsXml.append("<row r=\"4\" ht=\"22\" customHeight=\"1\">")
+            headerIndices.forEachIndexed { colIdx, strIdx ->
+                val ref = "${colLetter(colIdx)}4"
+                sheetRowsXml.append("<c r=\"$ref\" t=\"s\" s=\"3\"><v>$strIdx</v></c>")
+            }
+            sheetRowsXml.append("</row>")
+
+            val colWidths = spec.headers.map { it.length.coerceAtLeast(10) }.toMutableList()
+            spec.rows.forEachIndexed { rowIdx, row ->
+                val excelRow = 5 + rowIdx
+                val isAlt = rowIdx % 2 == 1
+                sheetRowsXml.append("<row r=\"$excelRow\" ht=\"19\" customHeight=\"1\">")
+                for (c in 0 until colCount) {
+                    val rawVal = row.getOrNull(c).orEmpty()
+                    if (rawVal.length > colWidths[c]) colWidths[c] = rawVal.length.coerceAtMost(42)
+                    val ref = "${colLetter(c)}$excelRow"
+                    val parsedNum = if (c in spec.numericColumns) parseSpreadsheetNumber(rawVal) else null
+                    if (parsedNum != null) {
+                        val style = if (isAlt) 6 else 5
+                        sheetRowsXml.append("<c r=\"$ref\" s=\"$style\"><v>$parsedNum</v></c>")
+                    } else {
+                        val strIdx = intern(rawVal)
+                        val style = if (isAlt) 7 else 4
+                        sheetRowsXml.append("<c r=\"$ref\" t=\"s\" s=\"$style\"><v>$strIdx</v></c>")
+                    }
+                }
+                sheetRowsXml.append("</row>")
+            }
+
+            val lastCol = colLetter(colCount - 1)
+            val lastRow = (4 + spec.rows.size).coerceAtLeast(4)
+            val colsXml = buildString {
+                append("<cols>")
+                colWidths.forEachIndexed { idx, w ->
+                    val width = (w + 4).coerceIn(12, 46)
+                    append("<col min=\"${idx + 1}\" max=\"${idx + 1}\" width=\"$width\" customWidth=\"1\"/>")
+                }
+                append("</cols>")
+            }
+            val mergeXml = if (colCount > 1) {
+                "<mergeCells count=\"2\"><mergeCell ref=\"A1:${lastCol}1\"/><mergeCell ref=\"A2:${lastCol}2\"/></mergeCells>"
+            } else ""
+
+            sheetXmlEntries["xl/worksheets/sheet$sheetNum.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetViews>
+    <sheetView workbookViewId="0">
+      <pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/>
+    </sheetView>
+  </sheetViews>
+  <sheetFormatPr defaultRowHeight="18"/>
+  $colsXml
+  <sheetData>$sheetRowsXml</sheetData>
+  <autoFilter ref="A4:${lastCol}${lastRow}"/>
+  $mergeXml
+</worksheet>"""
+        }
+
+        val sharedStringsXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${sharedStrings.size}" uniqueCount="${sharedStrings.size}">""")
+            sharedStrings.keys.forEach { s ->
+                append("<si><t xml:space=\"preserve\">${escapeXml(s)}</t></si>")
+            }
+            append("</sst>")
+        }
+
+        val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="164" formatCode="#,##0.00"/>
+  </numFmts>
+  <fonts count="4">
+    <font><sz val="11"/><color rgb="FF18231D"/><name val="Calibri"/></font>
+    <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><sz val="10"/><color rgb="FF123C2D"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="5">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF123C2D"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE6F4EE"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF6FAF8"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFD8E2DC"/></left>
+      <right style="thin"><color rgb="FFD8E2DC"/></right>
+      <top style="thin"><color rgb="FFD8E2DC"/></top>
+      <bottom style="thin"><color rgb="FFD8E2DC"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="8">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>"""
+
+        val overrideSheets = normalizedSheets.joinToString("\n") { (num, _, _) ->
+            """  <Override PartName="/xl/worksheets/sheet$num.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""
+        }
+
+        val contentTypesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+$overrideSheets
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+</Types>"""
+
+        val relsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"""
+
+        val sheetsDecl = normalizedSheets.joinToString("\n    ") { (num, safeName, _) ->
+            """<sheet name="${escapeXml(safeName)}" sheetId="$num" r:id="rId$num"/>"""
+        }
+        val workbookXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    $sheetsDecl
+  </sheets>
+</workbook>"""
+
+        val stylesRelId = "rId${normalizedSheets.size + 1}"
+        val stringsRelId = "rId${normalizedSheets.size + 2}"
+        val sheetRels = normalizedSheets.joinToString("\n") { (num, _, _) ->
+            """  <Relationship Id="rId$num" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$num.xml"/>"""
+        }
+        val workbookRelsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+$sheetRels
+  <Relationship Id="$stylesRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="$stringsRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+</Relationships>"""
+
+        val safePrefix = fileNamePrefix.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(exportsDir(context), "${safePrefix}_${System.currentTimeMillis()}.xlsx")
+        ZipOutputStream(FileOutputStream(file)).use { zip ->
+            fun addEntry(path: String, xml: String) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(xml.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            addEntry("[Content_Types].xml", contentTypesXml)
+            addEntry("_rels/.rels", relsXml)
+            addEntry("xl/workbook.xml", workbookXml)
+            addEntry("xl/_rels/workbook.xml.rels", workbookRelsXml)
+            addEntry("xl/styles.xml", stylesXml)
+            addEntry("xl/sharedStrings.xml", sharedStringsXml)
+            sheetXmlEntries.forEach { (path, xml) -> addEntry(path, xml) }
+        }
+        return file
+    }
+
+    fun exportQuotePdf(
+        context: Context,
+        business: BusinessEntity?,
+        settings: BusinessSettingsEntity?,
+        quote: QuoteEntity,
+        lines: List<QuotePdfLine>
+    ): File {
+        val cur = business?.currencyCode ?: "NGN"
+        val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+        val rows = lines.map { line ->
+            val qtyLabel = if (line.quantity % 1.0 == 0.0) line.quantity.toInt().toString() else String.format(Locale.US, "%.2f", line.quantity)
+            listOf(
+                line.productName,
+                qtyLabel,
+                FinanceEngine.formatMoney(line.unitSellingPriceMinor, cur),
+                FinanceEngine.formatMoney(line.lineTotalMinor, cur)
+            )
+        } + buildList {
+            add(listOf("Subtotal", "", "", FinanceEngine.formatMoney(quote.subtotalMinor, cur)))
+            if (quote.discountMinor > 0L) {
+                add(listOf("Discount", "", "", "-${FinanceEngine.formatMoney(quote.discountMinor, cur)}"))
+            }
+            if (quote.taxMinor > 0L) {
+                add(listOf("VAT / Tax", "", "", FinanceEngine.formatMoney(quote.taxMinor, cur)))
+            }
+            add(listOf("QUOTED TOTAL (${quote.status})", "", "", FinanceEngine.formatMoney(quote.totalMinor, cur)))
+            val noteText = quote.notes.ifBlank { settings?.receiptFooter.orEmpty().ifBlank { "Proforma quotation only." } }
+            add(listOf("Note: $noteText", "", "", "Valid: ${dateFmt.format(Date(quote.validUntil))}"))
+        }
+
+        return exportTablePdf(
+            context = context,
+            business = business,
+            title = "PROFORMA QUOTE #${quote.quoteNumber}",
+            subtitle = "For: ${quote.customerName} • By: ${quote.createdBy} • Valid Until: ${dateFmt.format(Date(quote.validUntil))}",
+            headers = listOf("Item Description", "Qty", "Unit Price", "Line Total"),
+            rows = rows,
+            summaryHighlights = listOf(
+                "CUSTOMER" to quote.customerName,
+                "QUOTED TOTAL" to FinanceEngine.formatMoney(quote.totalMinor, cur),
+                "STATUS" to quote.status
+            ),
+            columnWeights = listOf(0.44f, 0.14f, 0.21f, 0.21f),
+            rightAlignedColumns = setOf(1, 2, 3)
+        )
+    }
+
+    fun buildWhatsAppQuoteText(
+        business: BusinessEntity?,
+        quote: QuoteEntity,
+        lines: List<QuotePdfLine>,
+        receiptFooter: String
+    ): String {
+        val cur = business?.currencyCode ?: "NGN"
+        val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+        return buildList {
+            add("*PROFORMA QUOTE — ${business?.name?.ifBlank { "IBKHABUDGET" } ?: "IBKHABUDGET"}*")
+            add("Quote: *#${quote.quoteNumber}*")
+            add("Customer: ${quote.customerName}")
+            add("Valid Until: ${dateFmt.format(Date(quote.validUntil))}")
+            add("--------------------------------")
+            lines.forEach { line ->
+                val qty = if (line.quantity % 1.0 == 0.0) line.quantity.toInt().toString() else String.format(Locale.US, "%.2f", line.quantity)
+                add("${line.productName} x$qty = ${FinanceEngine.formatMoney(line.lineTotalMinor, cur)}")
+            }
+            add("--------------------------------")
+            add("Quoted Total: *${FinanceEngine.formatMoney(quote.totalMinor, cur)}*")
+            add(quote.notes.ifBlank { receiptFooter.ifBlank { "Reply to confirm this order!" } })
+        }.joinToString("\n")
+    }
+
+    fun exportCashShiftZReportPdf(
+        context: Context,
+        business: BusinessEntity?,
+        branchName: String,
+        shift: CashShiftEntity
+    ): File {
+        val cur = business?.currencyCode ?: "NGN"
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+        val closedLabel = shift.closedAt?.let { fmt.format(Date(it)) } ?: "OPEN"
+        return exportTablePdf(
+            context = context,
+            business = business,
+            title = "Cash Shift Z-Report",
+            subtitle = "Branch: $branchName • Cashier: ${shift.operatorName} • ${fmt.format(Date(shift.openedAt))} → $closedLabel",
+            headers = listOf("Reconciliation Line", "Amount ($cur)"),
+            rows = listOf(
+                listOf("Opening Float", FinanceEngine.formatMoney(shift.openingFloatMinor, cur)),
+                listOf("Cash Sales Collected", FinanceEngine.formatMoney(shift.cashSalesMinor, cur)),
+                listOf("Bank Transfer Collected", FinanceEngine.formatMoney(shift.transferTotalMinor, cur)),
+                listOf("Card / Split Collected", FinanceEngine.formatMoney(shift.cardTotalMinor, cur)),
+                listOf("Expenses / Cash Paid Out", "-${FinanceEngine.formatMoney(shift.cashExpensesMinor, cur)}"),
+                listOf("Expected Drawer Cash", FinanceEngine.formatMoney(shift.expectedCashMinor, cur)),
+                listOf("Counted Physical Cash", FinanceEngine.formatMoney(shift.countedCashMinor, cur)),
+                listOf("Over / Short Variance", FinanceEngine.formatMoney(shift.varianceMinor, cur))
+            ),
+            summaryHighlights = listOf(
+                "EXPECTED CASH" to FinanceEngine.formatMoney(shift.expectedCashMinor, cur),
+                "COUNTED CASH" to FinanceEngine.formatMoney(shift.countedCashMinor, cur),
+                "VARIANCE" to FinanceEngine.formatMoney(shift.varianceMinor, cur)
+            ),
+            columnWeights = listOf(0.62f, 0.38f),
+            rightAlignedColumns = setOf(1)
+        )
     }
 
     fun exportCsv(

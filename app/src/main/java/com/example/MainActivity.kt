@@ -289,6 +289,10 @@ private fun IbKhaBudgetRoot(
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
     val activeOperatorName by viewModel.activeOperatorName.collectAsStateWithLifecycle()
+    val branches by viewModel.branches.collectAsStateWithLifecycle()
+    val branchFilterAll by viewModel.branchFilterAll.collectAsStateWithLifecycle()
+    val entitlements by viewModel.effectiveEntitlements.collectAsStateWithLifecycle()
+    val cashShifts by viewModel.cashShifts.collectAsStateWithLifecycle()
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -474,6 +478,7 @@ private fun IbKhaBudgetRoot(
 
                     // 5 Main Tabs
                     composable<AppRoute.Dashboard> {
+                        val openShift = cashShifts.firstOrNull { it.status == "OPEN" }
                         DashboardScreen(
                             business = activeBusiness,
                             metrics = metrics,
@@ -484,6 +489,13 @@ private fun IbKhaBudgetRoot(
                             recentExpenses = expenses,
                             currentRoleCode = currentRoleCode,
                             activeOperatorName = if (activeOperator != null) activeOperatorName else null,
+                            branches = branches,
+                            activeBranchId = prefs.activeBusinessId?.let { prefs.activeBranchId },
+                            branchFilterAll = branchFilterAll,
+                            canViewAllBranches = entitlements.capabilities.featureBranchTransfers,
+                            activeCashShiftOperator = openShift?.operatorName,
+                            onSwitchBranch = viewModel::switchBranch,
+                            onToggleAllBranches = viewModel::setBranchFilterAll,
                             onEndOperatorShift = { viewModel.switchOperator(null, "") },
                             onSelectFilter = viewModel::setDateFilter,
                             onSelectCustomRange = viewModel::setCustomDateRange,
