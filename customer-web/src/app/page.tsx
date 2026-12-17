@@ -10,17 +10,22 @@ import {
   CreditCard,
   Download,
   FileSpreadsheet,
-  Layers,
+  Menu,
   PackageCheck,
-  Receipt,
-  ShieldCheck,
   ShoppingCart,
-  Smartphone,
   Sparkles,
-  TrendingUp,
-  Users
+  Users,
+  X
 } from "lucide-react";
 import { BrandLogoMark } from "@/components/BrandMark";
+import {
+  CAPABILITY_LABELS,
+  FaqSection,
+  HeroInteractiveCard,
+  PlanComparisonTable,
+  RolesAndSyncSection,
+  WorkflowExplorerSection
+} from "@/components/LandingShowcase";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { isUnlimitedQuota, resolvePlanQuotas } from "@/lib/entitlements";
 import { DEFAULT_PLANS } from "@/lib/firestore-mappers";
@@ -47,6 +52,7 @@ export default function HomePage() {
   const visitSent = useRef(false);
   const [site, setSite] = useState<HomepageConfig>(DEFAULT_HOMEPAGE_CONFIG);
   const [pricingCycle, setPricingCycle] = useState<"MONTHLY" | "ANNUAL">("MONTHLY");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const paymentServer = process.env.NEXT_PUBLIC_PAYMENT_API_URL?.trim().replace(/\/+$/, "");
@@ -108,6 +114,14 @@ export default function HomePage() {
   const workspaceHref = businesses.length > 0 ? "/app" : "/onboarding";
   const showAndroidDownload = site.appDownloadEnabled && isValidHttpUrl(site.appDownloadUrl);
 
+  const navItems = [
+    { href: "#workflows", label: "Workflows" },
+    { href: "#features", label: "Features" },
+    { href: "#roles", label: "Staff Roles" },
+    { href: "#pricing", label: "Plans" },
+    { href: "#faq", label: "FAQ" }
+  ];
+
   return (
     <div
       className="min-h-screen text-brand-text dark:!bg-brand-darkBg dark:text-brand-darkText"
@@ -134,16 +148,16 @@ export default function HomePage() {
             </div>
           </Link>
 
-          <nav className="hidden items-center gap-7 text-sm font-semibold text-brand-muted dark:text-brand-darkMuted md:flex">
-            <a href="#features" className="transition hover:text-brand-deep dark:hover:text-white">
-              Features
-            </a>
-            <a href="#sync" className="transition hover:text-brand-deep dark:hover:text-white">
-              Web &amp; Android Sync
-            </a>
-            <a href="#pricing" className="transition hover:text-brand-deep dark:hover:text-white">
-              Plans
-            </a>
+          <nav className="hidden items-center gap-6 text-sm font-semibold text-brand-muted dark:text-brand-darkMuted lg:flex">
+            {navItems.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="transition hover:text-brand-deep dark:hover:text-white"
+              >
+                {item.label}
+              </a>
+            ))}
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -175,7 +189,7 @@ export default function HomePage() {
               <>
                 <Link
                   href="/login"
-                  className="rounded-xl border border-brand-border bg-white px-3.5 py-2 text-sm font-semibold text-brand-text transition hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkText sm:px-4"
+                  className="hidden rounded-xl border border-brand-border bg-white px-3.5 py-2 text-sm font-semibold text-brand-text transition hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkText sm:inline-flex sm:px-4"
                 >
                   Sign In
                 </Link>
@@ -188,8 +202,55 @@ export default function HomePage() {
                 </Link>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-brand-border text-brand-text dark:border-brand-darkBorder dark:text-white lg:hidden"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
           </div>
         </div>
+
+        {mobileMenuOpen && (
+          <div className="border-t border-brand-border bg-white px-4 py-4 dark:border-brand-darkBorder dark:bg-brand-darkSurface lg:hidden">
+            <nav className="flex flex-col gap-2 text-sm font-semibold">
+              {navItems.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl px-3 py-2 text-brand-text hover:bg-brand-bg dark:text-brand-darkText dark:hover:bg-brand-darkBg"
+                >
+                  {item.label}
+                </a>
+              ))}
+              {!authLoading && !firebaseUser && (
+                <Link
+                  href="/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="mt-1 rounded-xl border border-brand-border px-3 py-2 text-center dark:border-brand-darkBorder"
+                >
+                  Sign In
+                </Link>
+              )}
+              {showAndroidDownload && (
+                <a
+                  href={site.appDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-bold text-white"
+                  style={{ backgroundColor: site.primaryColor }}
+                >
+                  <Download className="h-4 w-4" />
+                  {site.appDownloadLabel}
+                </a>
+              )}
+            </nav>
+          </div>
+        )}
       </header>
 
       <main>
@@ -202,7 +263,7 @@ export default function HomePage() {
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full blur-3xl opacity-20"
+            className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full opacity-20 blur-3xl"
             style={{ backgroundColor: site.accentColor }}
           />
           <div
@@ -210,7 +271,7 @@ export default function HomePage() {
             className="pointer-events-none absolute -bottom-24 -left-24 h-80 w-80 rounded-full bg-teal-400/10 blur-3xl"
           />
 
-          <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-12 lg:py-24">
+          <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-12 lg:py-20">
             <div className="lg:col-span-7">
               <div className="inline-flex items-center gap-2.5 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-bold uppercase tracking-widest text-emerald-100">
                 <Sparkles className="h-3.5 w-3.5" style={{ color: site.accentColor }} />
@@ -276,66 +337,51 @@ export default function HomePage() {
 
               <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2.5 text-xs font-medium text-white/90">
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Real-time Web &amp; Android sync
+                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Proforma Quotes &amp; Wholesale POS
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Branded PDF &amp; Excel (.xlsx) exports
+                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Cash Drawer Z-Reports &amp; Auto-Reorder
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Staff roles &amp; PayVessel billing
+                  <CheckCircle2 className="h-4 w-4 text-emerald-300" /> Multi-Branch Transfers &amp; Excel Packs
                 </span>
               </div>
             </div>
 
             <div className="lg:col-span-5">
-              <div className="rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-md">
-                <div className="flex items-center justify-between gap-3 border-b border-white/15 pb-4">
-                  <div className="flex items-center gap-3">
-                    <BrandLogoMark size={46} />
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
-                        IBKHABUDGET Platform
-                      </p>
-                      <p className="font-display text-lg font-bold">{site.heroCardTitle}</p>
-                    </div>
-                  </div>
-                  <span className="rounded-full bg-emerald-400/20 px-3 py-1 text-xs font-bold text-emerald-200 ring-1 ring-emerald-300/30">
-                    Live Sync
-                  </span>
-                </div>
-
-                <div className="mt-5 grid grid-cols-2 gap-3">
-                  {[
-                    { icon: ShoppingCart, label: "Sales & POS", val: "Split, Credit & PDF" },
-                    { icon: Layers, label: "Inventory", val: "Multi-Branch Stock" },
-                    { icon: TrendingUp, label: "Insights & P&L", val: "Cash Flow + Margin" },
-                    { icon: Users, label: "Team Access", val: "6 Staff Role Levels" }
-                  ].map((card) => {
-                    const Icon = card.icon;
-                    return (
-                      <div
-                        key={card.label}
-                        className="rounded-2xl border border-white/10 bg-black/25 p-3.5"
-                      >
-                        <Icon className="h-4 w-4 text-emerald-300" />
-                        <p className="mt-2 text-[11px] text-white/75">{card.label}</p>
-                        <p className="mt-0.5 font-display text-sm font-bold text-white">
-                          {card.val}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-4 rounded-2xl border border-white/15 bg-white/10 p-3.5 text-xs leading-relaxed text-white/90">
-                  {site.heroCardSubtitle}
-                </div>
-              </div>
+              <HeroInteractiveCard site={site} />
             </div>
           </div>
         </section>
 
-        {/* Feature Grid */}
+        {/* Quick Capabilities Highlight Strip */}
+        <section className="border-b border-brand-border bg-white/90 py-5 dark:border-brand-darkBorder dark:bg-brand-darkSurface/90">
+          <div className="mx-auto grid max-w-7xl grid-cols-2 gap-4 px-4 sm:px-6 lg:grid-cols-4">
+            {[
+              { value: "Up to 10 Shops", label: "Run independent brands under one login" },
+              { value: "4 Intelligence Tiers", label: "Core P&L, Debt Aging, Margins & Branch BI" },
+              { value: "6 Staff Roles + PIN", label: "Branch isolation & counter PIN handover" },
+              { value: "5-Day Grace Shield", label: "Safe renewal buffer with zero deleted data" }
+            ].map((stat) => (
+              <div key={stat.value} className="rounded-xl px-2 py-1">
+                <p
+                  className="font-display text-sm font-extrabold sm:text-base"
+                  style={{ color: site.primaryColor }}
+                >
+                  <span className="dark:text-emerald-300">{stat.value}</span>
+                </p>
+                <p className="mt-0.5 text-xs text-brand-muted dark:text-brand-darkMuted">
+                  {stat.label}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Interactive Workflows Explorer */}
+        <WorkflowExplorerSection site={site} />
+
+        {/* CMS Feature Grid */}
         <section id="features" className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
           <div className="max-w-2xl">
             <p
@@ -376,94 +422,8 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* Cross-Platform Sync & Android App Download Banner */}
-        <section
-          id="sync"
-          className="border-y border-brand-border bg-white py-14 dark:border-brand-darkBorder dark:bg-brand-darkSurface"
-        >
-          <div className="mx-auto grid max-w-7xl items-center gap-8 px-4 sm:px-6 lg:grid-cols-2">
-            <div>
-              <div
-                className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold"
-                style={{
-                  backgroundColor: `${site.accentColor}1A`,
-                  color: site.primaryColor
-                }}
-              >
-                <Smartphone className="h-3.5 w-3.5" style={{ color: site.accentColor }} /> WEB + ANDROID IN REAL TIME
-              </div>
-              <h2 className="mt-3 font-display text-2xl font-bold sm:text-3xl">
-                Sell on Your Phone. Reconcile From Any Browser.
-              </h2>
-              <p className="mt-3 text-sm leading-relaxed text-brand-muted dark:text-brand-darkMuted">
-                Every sale, stock adjustment, operating expense, and customer payment syncs
-                automatically across Android, Chrome, Safari, and desktop browsers with zero
-                manual exports required.
-              </p>
-
-              {showAndroidDownload && (
-                <div
-                  className="mt-6 flex flex-col justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                  style={{
-                    borderColor: `${site.accentColor}55`,
-                    backgroundColor: `${site.accentColor}0D`
-                  }}
-                >
-                  <div className="min-w-0">
-                    <span
-                      className="inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white"
-                      style={{ backgroundColor: site.primaryColor }}
-                    >
-                      {site.appVersionLabel || "Android App"}
-                    </span>
-                    <p className="mt-2 font-display text-base font-bold text-brand-text dark:text-white">
-                      Get IBKHABUDGET on Android
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-brand-muted dark:text-brand-darkMuted">
-                      {site.appReleaseNotes}
-                    </p>
-                  </div>
-                  <a
-                    href={site.appDownloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:opacity-90"
-                    style={{ backgroundColor: site.accentColor }}
-                  >
-                    <Download className="h-4 w-4" />
-                    {site.appDownloadLabel}
-                  </a>
-                </div>
-              )}
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {[
-                {
-                  icon: ShieldCheck,
-                  title: "Role-Protected Data",
-                  sub: "Only authorized staff see their permitted modules"
-                },
-                {
-                  icon: Receipt,
-                  title: "PayVessel Powered Billing",
-                  sub: "Instant virtual bank transfer upgrades for your plan"
-                }
-              ].map((b) => {
-                const Icon = b.icon;
-                return (
-                  <div
-                    key={b.title}
-                    className="rounded-xl border border-brand-border bg-brand-bg p-4 dark:border-brand-darkBorder dark:bg-brand-darkBg"
-                  >
-                    <Icon className="h-5 w-5" style={{ color: site.accentColor }} />
-                    <p className="mt-2 font-display text-sm font-bold">{b.title}</p>
-                    <p className="text-xs text-brand-muted dark:text-brand-darkMuted">{b.sub}</p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+        {/* 6 Staff Roles + Web & Android Real-Time Sync */}
+        <RolesAndSyncSection site={site} showAndroidDownload={showAndroidDownload} />
 
         {/* Pricing Plans */}
         <section id="pricing" className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
@@ -477,6 +437,10 @@ export default function HomePage() {
             <h2 className="mt-2 font-display text-3xl font-bold">
               Start Free. Scale With Confidence.
             </h2>
+            <p className="mx-auto mt-2 max-w-xl text-sm text-brand-muted dark:text-brand-darkMuted">
+              Every plan unlocks real-time Web &amp; Android sync, PayVessel virtual transfers, and
+              accurate profit &amp; stock tracking.
+            </p>
 
             <div className="mt-5 inline-flex rounded-xl border border-brand-border bg-white p-1 dark:border-brand-darkBorder dark:bg-brand-darkSurface">
               {(["MONTHLY", "ANNUAL"] as const).map((cycleOption) => (
@@ -505,21 +469,35 @@ export default function HomePage() {
             {plans.map((p) => {
               const priceMinor =
                 pricingCycle === "ANNUAL" ? p.annualPriceMinor : p.monthlyPriceMinor;
-              const quotas = resolvePlanQuotas(p.code, plans).quotas;
+              const { quotas, capabilities } = resolvePlanQuotas(p.code, plans);
+              const activeCapabilities = CAPABILITY_LABELS.filter((c) => capabilities[c.key]);
+              const isPopular = p.code === "PROFESSIONAL";
+
               return (
                 <div
                   key={p.code}
-                  className={`flex flex-col rounded-2xl border p-6 shadow-sm ${
-                    p.code === "PROFESSIONAL"
+                  className={`relative flex flex-col rounded-2xl border p-6 shadow-sm ${
+                    isPopular
                       ? "bg-white ring-2 dark:bg-brand-darkSurface"
                       : "border-brand-border bg-white dark:border-brand-darkBorder dark:bg-brand-darkSurface"
                   }`}
                   style={
-                    p.code === "PROFESSIONAL"
-                      ? { borderColor: site.accentColor, boxShadow: `0 0 0 2px ${site.accentColor}26` }
+                    isPopular
+                      ? {
+                          borderColor: site.accentColor,
+                          boxShadow: `0 0 0 2px ${site.accentColor}26`
+                        }
                       : undefined
                   }
                 >
+                  {isPopular && (
+                    <span
+                      className="absolute -top-3 right-5 rounded-full px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-sm"
+                      style={{ backgroundColor: site.accentColor }}
+                    >
+                      Most Popular
+                    </span>
+                  )}
                   <p className="font-display text-lg font-bold">{p.name}</p>
                   <p
                     className="mt-2 font-mono text-2xl font-bold tabular-nums"
@@ -533,10 +511,11 @@ export default function HomePage() {
                       </span>
                     )}
                   </p>
-                  <p className="mt-3 text-sm text-brand-muted dark:text-brand-darkMuted">
+                  <p className="mt-3 text-xs leading-relaxed text-brand-muted dark:text-brand-darkMuted">
                     {p.featuresSummary}
                   </p>
-                  <ul className="mt-4 flex-1 space-y-1.5 border-t border-brand-border pt-3 text-xs font-medium text-brand-text dark:border-brand-darkBorder dark:text-brand-darkText">
+
+                  <ul className="mt-4 space-y-1.5 border-t border-brand-border pt-3 text-xs font-medium text-brand-text dark:border-brand-darkBorder dark:text-brand-darkText">
                     <li>
                       • Products:{" "}
                       <strong>
@@ -572,10 +551,34 @@ export default function HomePage() {
                       </strong>
                     </li>
                   </ul>
+
+                  <div className="mt-4 flex-1 border-t border-brand-border pt-3 dark:border-brand-darkBorder">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-brand-muted dark:text-brand-darkMuted">
+                      Included Modules
+                    </p>
+                    {activeCapabilities.length === 0 ? (
+                      <p className="mt-2 text-xs text-brand-muted dark:text-brand-darkMuted">
+                        Core POS, receipts, stock tracking, customer debts, expenses &amp; P&amp;L.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-1.5">
+                        {activeCapabilities.map((cap) => (
+                          <li key={cap.key} className="flex items-start gap-1.5 text-xs">
+                            <CheckCircle2
+                              className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                              style={{ color: site.accentColor }}
+                            />
+                            <span>{cap.shortLabel}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
                   <Link
                     href={!authLoading && firebaseUser ? "/app/billing" : "/register"}
-                    className="mt-4 inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
-                    style={{ backgroundColor: site.primaryColor }}
+                    className="mt-5 inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
+                    style={{ backgroundColor: isPopular ? site.accentColor : site.primaryColor }}
                   >
                     {priceMinor === 0 ? "Start Free" : "Choose Plan"}
                   </Link>
@@ -583,23 +586,82 @@ export default function HomePage() {
               );
             })}
           </div>
+
+          <PlanComparisonTable site={site} plans={plans} />
+        </section>
+
+        {/* FAQ */}
+        <FaqSection site={site} />
+
+        {/* Bottom Conversion Banner */}
+        <section
+          className="py-14 text-white"
+          style={{
+            backgroundImage: `linear-gradient(135deg, ${site.heroFromColor}, ${site.primaryColor})`
+          }}
+        >
+          <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-6 px-4 text-center sm:px-6 md:flex-row md:text-left">
+            <div>
+              <h2 className="font-display text-2xl font-bold sm:text-3xl">
+                Ready to Take Complete Control of Your Sales &amp; Stock?
+              </h2>
+              <p className="mt-2 text-sm text-white/85">
+                Start free in under 60 seconds and upgrade anytime as your shops and branches grow.
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center justify-center gap-3">
+              <Link
+                href={!authLoading && firebaseUser ? workspaceHref : "/register"}
+                className="inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-bold text-white shadow-lg transition hover:opacity-90"
+                style={{ backgroundColor: site.accentColor }}
+              >
+                {!authLoading && firebaseUser ? "Open Workspace" : site.primaryCtaLabel}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              {showAndroidDownload && (
+                <a
+                  href={site.appDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-bold text-[#10241B] shadow-lg transition hover:bg-emerald-50"
+                >
+                  <Download className="h-4 w-4" style={{ color: site.accentColor }} />
+                  Android APK
+                </a>
+              )}
+            </div>
+          </div>
         </section>
       </main>
 
-      <footer className="border-t border-brand-border bg-white py-8 text-center text-xs text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkMuted">
-        <div className="flex items-center justify-center gap-2.5">
-          <BrandLogoMark size={28} />
-          <p
-            className="font-display font-bold dark:!text-emerald-300"
-            style={{ color: site.primaryColor }}
-          >
-            IBKHABUDGET — {site.heroBadge}
-          </p>
+      <footer className="border-t border-brand-border bg-white py-10 text-xs text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkSurface dark:text-brand-darkMuted">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <BrandLogoMark size={30} />
+            <div>
+              <p
+                className="font-display font-bold dark:!text-emerald-300"
+                style={{ color: site.primaryColor }}
+              >
+                IBKHABUDGET — {site.heroBadge}
+              </p>
+              <p className="mt-0.5">
+                Sales, quotes, inventory, shifts, staff roles &amp; PayVessel billing synced live.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5 font-semibold">
+            {navItems.map((item) => (
+              <a key={item.href} href={item.href} className="hover:text-brand-deep dark:hover:text-white">
+                {item.label}
+              </a>
+            ))}
+            <Link href="/login" className="hover:text-brand-deep dark:hover:text-white">
+              Sign In
+            </Link>
+          </div>
         </div>
-        <p className="mt-2">
-          Sales, inventory, expenses, staff roles &amp; PayVessel billing synced live across Web and
-          Android.
-        </p>
       </footer>
     </div>
   );

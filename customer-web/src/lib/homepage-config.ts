@@ -27,28 +27,28 @@ export interface HomepageConfig {
 
 export const DEFAULT_HOMEPAGE_FEATURES: HomepageFeature[] = [
   {
-    title: "Fast POS & Branded Receipts",
-    desc: "Ring up Cash, Transfer, Card, Split, or Credit sales in seconds. Print or share clean WhatsApp and PDF receipts with your business logo."
+    title: "Fast POS, Quotes & Wholesale",
+    desc: "Ring up Cash, Transfer, Card, Split, or Credit sales in seconds. Issue Proforma Quotes with 1-click conversion and print WhatsApp or PDF receipts."
   },
   {
-    title: "Live Inventory & Expiry Alerts",
-    desc: "Track purchase cost, retail and wholesale prices, low-stock alerts, branch transfers, and full stock movement history."
+    title: "Live Stock, Bulk CSV & Auto-Reorder",
+    desc: "Track purchase cost, retail & wholesale tiers, expiry alerts, bulk CSV imports, audited branch transfers, and low-stock reorder suggestions."
   },
   {
-    title: "Customer Debts & Suppliers",
-    desc: "Record credit invoices, partial debt repayments, vendor bills, and itemized customer account statements without losing a naira."
+    title: "Cash Shifts, Debts & Suppliers",
+    desc: "Reconcile opening/closing cash drawer Z-Reports, monitor customer debt aging buckets, and settle supplier payables without losing a naira."
   },
   {
-    title: "Confident Financial Decisions",
-    desc: "Compare gross profit, operating expenses, net profit, and actual cash flow side by side for any date range."
+    title: "4-Tier Profit & Margin Intelligence",
+    desc: "Compare gross profit, operating expenses, net profit, product margin killers, dead stock alerts, and multi-branch P&L side by side."
   },
   {
-    title: "PDF & Excel (.xlsx) Ready",
-    desc: "Export clean formatted PDF reports and native Excel workbooks for partners, banks, and tax records."
+    title: "Branded PDF, Excel & Audit Packs",
+    desc: "Generate formatted PDF statements, native Excel (.xlsx) workbooks, VAT summaries, and Accountant Audit Logs ready for partners or banks."
   },
   {
-    title: "Staff Invites & Role Permissions",
-    desc: "Invite Cashiers, Inventory Managers, Accountants, Managers, or Admins by email or switch shifts with 4-digit Operator PINs."
+    title: "6 Staff Roles & Operator PINs",
+    desc: "Invite Admins, Managers, Cashiers, Inventory Managers, or Accountants by email, assign branch scope, and switch counter shifts via 4-digit PIN."
   }
 ];
 
