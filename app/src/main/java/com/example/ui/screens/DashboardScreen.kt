@@ -50,6 +50,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -77,6 +79,7 @@ import com.example.core.security.AppPermission
 import com.example.core.security.RolePermissionHelper
 import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.BusinessEntity
+import com.example.data.local.entity.BusinessSettingsEntity
 import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.SaleEntity
 import com.example.ui.components.EmptyStateView
@@ -104,6 +107,7 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     business: BusinessEntity?,
+    businessSettings: BusinessSettingsEntity? = null,
     metrics: DashboardMetrics,
     selectedFilter: DateRangeFilter,
     unreadNotifications: Int,
@@ -127,6 +131,7 @@ fun DashboardScreen(
 ) {
     val currency = business?.currencyCode ?: "NGN"
     val summary = metrics.periodSummary
+    val today = metrics.todaySummary
     val monthly = metrics.monthlySummary
     var showCustomPicker by remember { mutableStateOf(false) }
 
@@ -350,6 +355,53 @@ fun DashboardScreen(
                         HeroMiniStat("Gross Profit", FinanceEngine.formatMoney(summary.grossProfitMinor, currency, true))
                         HeroMiniStat("Expenses", FinanceEngine.formatMoney(summary.operatingExpensesMinor, currency, true))
                         HeroMiniStat("Net Profit", FinanceEngine.formatMoney(summary.netProfitMinor, currency, true))
+                    }
+                }
+            }
+        }
+
+        // Sales Goal Progress Card
+        val dailyTargetMinor = businessSettings?.dailySalesTargetMinor ?: 0L
+        val monthlyTargetMinor = businessSettings?.monthlySalesTargetMinor ?: 0L
+        if (dailyTargetMinor > 0L || monthlyTargetMinor > 0L) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.testTag("sales_goal_progress_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sales Goal Progress", style = MaterialTheme.typography.titleMedium)
+                            if (RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.SETTINGS)) {
+                                TextButton(onClick = { onNavigate(AppRoute.BusinessSettings) }) {
+                                    Text("Edit Targets")
+                                }
+                            }
+                        }
+                        if (dailyTargetMinor > 0L) {
+                            SalesTargetProgressRow(
+                                label = "Daily Target",
+                                actualMinor = today.netSalesMinor,
+                                targetMinor = dailyTargetMinor,
+                                currency = currency
+                            )
+                        }
+                        if (monthlyTargetMinor > 0L) {
+                            SalesTargetProgressRow(
+                                label = "Monthly Target",
+                                actualMinor = monthly.netSalesMinor,
+                                targetMinor = monthlyTargetMinor,
+                                currency = currency
+                            )
+                        }
                     }
                 }
             }
@@ -680,5 +732,58 @@ private fun QuickActionTile(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+private fun SalesTargetProgressRow(
+    label: String,
+    actualMinor: Long,
+    targetMinor: Long,
+    currency: String
+) {
+    val safeTarget = targetMinor.coerceAtLeast(1L)
+    val rawPct = ((actualMinor.toDouble() / safeTarget.toDouble()) * 100.0).toInt().coerceAtLeast(0)
+    val progress = (actualMinor.toFloat() / safeTarget.toFloat()).coerceIn(0f, 1f)
+    val reached = actualMinor >= targetMinor
+    val remaining = (targetMinor - actualMinor).coerceAtLeast(0L)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            StatusPill(
+                text = if (reached) "Target Reached" else "$rawPct% achieved",
+                containerColor = if (reached) EmeraldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (reached) OnEmeraldContainer else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = "${FinanceEngine.formatMoney(actualMinor, currency)} / ${FinanceEngine.formatMoney(targetMinor, currency)}",
+            fontFamily = MonoFontFamily,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold
+        )
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = EmeraldGreen,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+        Text(
+            text = if (reached) {
+                "Surpassed by ${FinanceEngine.formatMoney(actualMinor - targetMinor, currency)}"
+            } else {
+                "${FinanceEngine.formatMoney(remaining, currency)} remaining"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

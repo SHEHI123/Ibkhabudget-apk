@@ -72,6 +72,8 @@ export interface BusinessSettings {
   receiptFooter: string;
   enableWholesalePricing: boolean;
   allowNegativeStock: boolean;
+  dailySalesTargetMinor?: number;
+  monthlySalesTargetMinor?: number;
   createdAt: number;
   updatedAt: number;
 }

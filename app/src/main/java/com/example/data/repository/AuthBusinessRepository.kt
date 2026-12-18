@@ -392,6 +392,8 @@ class AuthBusinessRepository(
             put("receiptFooter", settings.receiptFooter)
             put("enableWholesalePricing", settings.enableWholesalePricing)
             put("allowNegativeStock", settings.allowNegativeStock)
+            put("dailySalesTargetMinor", settings.dailySalesTargetMinor.coerceAtLeast(0L))
+            put("monthlySalesTargetMinor", settings.monthlySalesTargetMinor.coerceAtLeast(0L))
         }.toString()
 
         val auditLog = AuditLogEntity(
@@ -484,6 +486,8 @@ class AuthBusinessRepository(
         )
         val updatedSet = settings.copy(
             receiptFooter = settings.receiptFooter.trim().take(300),
+            dailySalesTargetMinor = settings.dailySalesTargetMinor.coerceAtLeast(0L),
+            monthlySalesTargetMinor = settings.monthlySalesTargetMinor.coerceAtLeast(0L),
             updatedAt = now,
             syncStatus = "PENDING"
         )
@@ -524,6 +528,8 @@ class AuthBusinessRepository(
                     put("receiptFooter", updatedSet.receiptFooter)
                     put("enableWholesalePricing", updatedSet.enableWholesalePricing)
                     put("allowNegativeStock", updatedSet.allowNegativeStock)
+                    put("dailySalesTargetMinor", updatedSet.dailySalesTargetMinor)
+                    put("monthlySalesTargetMinor", updatedSet.monthlySalesTargetMinor)
                 }.toString()
             )
         }

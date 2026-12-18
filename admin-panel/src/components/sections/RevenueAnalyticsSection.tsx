@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, TrendingUp } from "lucide-react";
+import { Download, Layers, Percent, TrendingUp, Users } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { formatNairaMinor } from "@/lib/types";
 import {
@@ -18,9 +18,16 @@ interface AnalyticsResponse {
   transactionCount: number;
   activeCount: number;
   expiredCount: number;
+  totalUsers: number;
+  paidActiveCount: number;
+  graceCount: number;
+  freeUsersCount: number;
+  paidConversionPercent: number;
+  arpuMinor: number;
   series: Array<{ label: string; amountMinor: number; count: number }>;
   byProvider: Array<{ provider: string; amountMinor: number }>;
   byPlan: Array<{ planCode: string; amountMinor: number }>;
+  byPlanSubscribers: Array<{ planCode: string; count: number }>;
 }
 
 export function RevenueAnalyticsSection({ token }: { token: string }) {
@@ -117,13 +124,46 @@ export function RevenueAnalyticsSection({ token }: { token: string }) {
             <StatCard
               title="Active Subscribers"
               value={data.activeCount}
-              icon={TrendingUp}
+              subtitle={`${data.paidActiveCount} paid active • ${data.freeUsersCount} free/unpaid`}
+              icon={Users}
               accent="deep"
             />
             <StatCard
               title="Churned / Expired"
               value={data.expiredCount}
+              subtitle={`${data.graceCount} currently in grace period`}
               icon={TrendingUp}
+              accent="amber"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard
+              title="Total Registered Accounts"
+              value={data.totalUsers}
+              subtitle={`${data.freeUsersCount} on Free or inactive`}
+              icon={Users}
+              accent="deep"
+            />
+            <StatCard
+              title="Paid Conversion Rate"
+              value={`${data.paidConversionPercent}%`}
+              subtitle={`${data.paidActiveCount + data.graceCount} paid of ${data.totalUsers} accounts`}
+              icon={Percent}
+              accent="emerald"
+            />
+            <StatCard
+              title="Paid ARPU"
+              value={formatNairaMinor(data.arpuMinor)}
+              subtitle="Avg net revenue per paid subscriber"
+              icon={TrendingUp}
+              accent="emerald"
+            />
+            <StatCard
+              title="Grace Period Accounts"
+              value={data.graceCount}
+              subtitle="Pending renewal before downgrade"
+              icon={Layers}
               accent="amber"
             />
           </div>
@@ -142,7 +182,7 @@ export function RevenueAnalyticsSection({ token }: { token: string }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             <div className="rounded-2xl border border-[#E2EAE5] bg-white p-6 shadow-sm">
               <h4 className="font-bold text-[#18231D]">Revenue by Gateway</h4>
               <div className="mt-4 space-y-2.5 text-sm">
@@ -169,6 +209,22 @@ export function RevenueAnalyticsSection({ token }: { token: string }) {
                     <div key={p.planCode} className="flex justify-between rounded-xl bg-[#F4F7F5] px-4 py-2.5">
                       <span className="font-semibold">{p.planCode}</span>
                       <span className="font-bold text-[#123C2D]">{formatNairaMinor(p.amountMinor)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#E2EAE5] bg-white p-6 shadow-sm">
+              <h4 className="font-bold text-[#18231D]">Active Accounts by Plan Tier</h4>
+              <div className="mt-4 space-y-2.5 text-sm">
+                {data.byPlanSubscribers.length === 0 ? (
+                  <p className="text-[#5A6B62]">No active subscriber records yet.</p>
+                ) : (
+                  data.byPlanSubscribers.map((p) => (
+                    <div key={p.planCode} className="flex justify-between rounded-xl bg-[#F4F7F5] px-4 py-2.5">
+                      <span className="font-semibold">{p.planCode}</span>
+                      <span className="font-bold text-[#123C2D]">{p.count} account(s)</span>
                     </div>
                   ))
                 )}

@@ -230,6 +230,8 @@ export function mapBusinessSettings(snap: QueryDocumentSnapshot): BusinessSettin
     receiptFooter: str(d, "receiptFooter", "Thank you for your patronage!"),
     enableWholesalePricing: bool(d, "enableWholesalePricing", true),
     allowNegativeStock: bool(d, "allowNegativeStock", false),
+    dailySalesTargetMinor: Math.max(0, Math.round(num(d, "dailySalesTargetMinor", 0))),
+    monthlySalesTargetMinor: Math.max(0, Math.round(num(d, "monthlySalesTargetMinor", 0))),
     createdAt: tsMillis(d.createdAt),
     updatedAt: tsMillis(d.updatedAt)
   };

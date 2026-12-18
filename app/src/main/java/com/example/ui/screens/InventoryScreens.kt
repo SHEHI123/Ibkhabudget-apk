@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
@@ -142,6 +143,7 @@ fun ProductListScreen(
     var showCsvDialog by remember { mutableStateOf(false) }
     var csvText by remember { mutableStateOf("") }
     var showTransferDialog by remember { mutableStateOf(false) }
+    var showQuickCountDialog by remember { mutableStateOf(false) }
     var upgradePrompt by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val csvFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -331,6 +333,23 @@ fun ProductListScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                OutlinedButton(
+                    onClick = { showQuickCountDialog = true },
+                    enabled = products.isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .height(48.dp)
+                        .testTag("inventory_quick_count_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Checklist,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Quick Physical Stock Count")
                 }
             }
 
@@ -553,6 +572,125 @@ fun ProductListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { upgradePrompt = null }) { Text("Not Now") }
+            }
+        )
+    }
+
+    if (showQuickCountDialog) {
+        var countSearch by remember { mutableStateOf("") }
+        var auditReason by remember { mutableStateOf("Physical shelf count audit") }
+        var countInputs by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+        val changedMap = remember(products, countInputs) {
+            buildMap<String, Double> {
+                products.forEach { p ->
+                    val raw = countInputs[p.id]?.trim().orEmpty()
+                    if (raw.isNotEmpty()) {
+                        val parsed = raw.toDoubleOrNull()
+                        if (parsed != null && parsed >= 0.0 && kotlin.math.abs(parsed - p.quantity) > 0.0001) {
+                            put(p.id, parsed)
+                        }
+                    }
+                }
+            }
+        }
+        val matchingProducts = remember(products, countSearch) {
+            val q = countSearch.trim()
+            if (q.isEmpty()) products else products.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.sku.contains(q, ignoreCase = true) ||
+                    it.barcode.contains(q, ignoreCase = true)
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showQuickCountDialog = false },
+            title = { Text("Quick Physical Stock Count") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Enter actual shelf counts. Changed items: ${changedMap.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = auditReason,
+                        onValueChange = { auditReason = it },
+                        label = { Text("Audit Reason") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = countSearch,
+                        onValueChange = { countSearch = it },
+                        placeholder = { Text("Filter SKUs...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    matchingProducts.take(40).forEach { prod ->
+                        val raw = countInputs[prod.id] ?: ""
+                        val parsed = raw.toDoubleOrNull()
+                        val delta = if (parsed != null && parsed >= 0.0) parsed - prod.quantity else 0.0
+                        val hasChange = parsed != null && parsed >= 0.0 && kotlin.math.abs(delta) > 0.0001
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = prod.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Sys: ${prod.quantity} ${prod.unit}" +
+                                        if (hasChange) {
+                                            val sign = if (delta > 0) "+" else ""
+                                            " • Diff $sign${"%.2f".format(delta).trimEnd('0').trimEnd('.')}"
+                                        } else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        !hasChange -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        delta > 0 -> EmeraldGreen
+                                        else -> DangerRed
+                                    }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = raw,
+                                onValueChange = { v -> countInputs = countInputs + (prod.id to v) },
+                                placeholder = { Text(prod.quantity.toString()) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .testTag("stock_count_input_${prod.id}")
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = changedMap.isNotEmpty(),
+                    onClick = {
+                        viewModel.submitBatchStockCount(changedMap, auditReason) {
+                            showQuickCountDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_quick_stock_count_button")
+                ) {
+                    Text("Apply (${changedMap.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickCountDialog = false }) { Text("Cancel") }
             }
         )
     }

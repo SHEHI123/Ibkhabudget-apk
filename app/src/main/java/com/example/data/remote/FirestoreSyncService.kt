@@ -872,6 +872,8 @@ class FirestoreSyncService(
                 "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!").take(300),
                 "enableWholesalePricing" to json.boolVal("enableWholesalePricing", true),
                 "allowNegativeStock" to json.boolVal("allowNegativeStock", false),
+                "dailySalesTargetMinor" to json.longVal("dailySalesTargetMinor", 0L).coerceAtLeast(0L),
+                "monthlySalesTargetMinor" to json.longVal("monthlySalesTargetMinor", 0L).coerceAtLeast(0L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1261,6 +1263,8 @@ class FirestoreSyncService(
                 "receiptFooter" to json.str("receiptFooter", "Thank you for your patronage!").take(300),
                 "enableWholesalePricing" to json.boolVal("enableWholesalePricing", true),
                 "allowNegativeStock" to json.boolVal("allowNegativeStock", false),
+                "dailySalesTargetMinor" to json.longVal("dailySalesTargetMinor", 0L).coerceAtLeast(0L),
+                "monthlySalesTargetMinor" to json.longVal("monthlySalesTargetMinor", 0L).coerceAtLeast(0L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             "business_members" -> mapOf(

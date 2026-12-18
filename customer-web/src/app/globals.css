@@ -2,12 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 :root {
   color-scheme: light;
 }
 
 .dark {
   color-scheme: dark;
+}
+
+html,
+body {
+  max-width: 100%;
 }
 
 body {

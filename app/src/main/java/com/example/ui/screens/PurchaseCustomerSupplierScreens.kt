@@ -729,6 +729,7 @@ fun CustomerDetailScreen(viewModel: MainViewModel, customerId: String, onNavigat
 
 @Composable
 fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val debts by viewModel.debtsWithBalances.collectAsStateWithLifecycle()
     val customers by viewModel.customers.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
@@ -736,6 +737,17 @@ fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit
     val fmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
     val customerById = remember(customers) { customers.associateBy { it.id } }
     var reminderTarget by remember { mutableStateOf<ReminderTarget?>(null) }
+    var debtFilter by remember { mutableStateOf("ALL") }
+
+    val overdueDebts = remember(debts) { debts.filter { it.isOverdue && it.outstandingMinor > 0L } }
+    val unpaidDebts = remember(debts) { debts.filter { it.outstandingMinor > 0L } }
+    val displayedDebts = remember(debts, debtFilter) {
+        when (debtFilter) {
+            "OVERDUE" -> debts.filter { it.isOverdue && it.outstandingMinor > 0L }
+            "UNPAID" -> debts.filter { it.outstandingMinor > 0L }
+            else -> debts
+        }
+    }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Customer Debts", onBack = onBack) }) { innerPadding ->
         if (debts.isEmpty()) {
@@ -747,8 +759,67 @@ fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(debts, key = { it.debt.id }) { item ->
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (overdueDebts.isNotEmpty()) {
+                            val overdueTotalMinor = overdueDebts.sumOf { it.outstandingMinor }
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = DangerRedContainer)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${overdueDebts.size} Overdue Debt(s)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DangerRed
+                                        )
+                                        Text(
+                                            text = "Tap WhatsApp on any overdue invoice for a 1-tap reminder.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DangerRed
+                                        )
+                                    }
+                                    Text(
+                                        text = FinanceEngine.formatMoney(overdueTotalMinor, currency),
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DangerRed
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = debtFilter == "ALL",
+                                onClick = { debtFilter = "ALL" },
+                                label = { Text("All (${debts.size})") }
+                            )
+                            FilterChip(
+                                selected = debtFilter == "OVERDUE",
+                                onClick = { debtFilter = "OVERDUE" },
+                                label = { Text("Overdue (${overdueDebts.size})") }
+                            )
+                            FilterChip(
+                                selected = debtFilter == "UNPAID",
+                                onClick = { debtFilter = "UNPAID" },
+                                label = { Text("Unpaid (${unpaidDebts.size})") }
+                            )
+                        }
+                    }
+                }
+
+                items(displayedDebts, key = { it.debt.id }) { item ->
                     val linkedCust: CustomerEntity? = customerById[item.debt.customerId]
+                    val custPhone = linkedCust?.phone.orEmpty()
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onNavigate(AppRoute.DebtPayment(item.debt.id)) },
                         shape = RoundedCornerShape(14.dp),
@@ -758,8 +829,8 @@ fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${item.debt.customerName} (${item.debt.invoiceNumber})", style = MaterialTheme.typography.titleMedium)
-                                    if (!linkedCust?.phone.isNullOrBlank()) {
-                                        Text("Phone: ${linkedCust?.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                    if (custPhone.isNotBlank()) {
+                                        Text("Phone: $custPhone", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                     }
                                     Text("Orig: ${FinanceEngine.formatMoney(item.debt.originalAmountMinor, currency)} • Paid: ${FinanceEngine.formatMoney(item.paidMinor, currency)}", style = MaterialTheme.typography.bodyMedium)
                                     item.debt.dueDate?.let {
@@ -786,23 +857,42 @@ fun CustomerDebtsScreen(viewModel: MainViewModel, onNavigate: (AppRoute) -> Unit
                                         onClick = { onNavigate(AppRoute.DebtPayment(item.debt.id)) },
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
-                                        Text("Record Payment")
+                                        Text("Pay", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Button(
                                         onClick = {
+                                            val bizName = biz?.name?.takeIf { it.isNotBlank() } ?: "our store"
+                                            val formattedAmt = FinanceEngine.formatMoney(item.outstandingMinor, currency)
+                                            val statusNote = if (item.isOverdue) "overdue " else ""
+                                            val msg = "Hello ${item.debt.customerName}, friendly reminder from $bizName regarding your ${statusNote}balance of $formattedAmt on Invoice ${item.debt.invoiceNumber}. Kindly remit when convenient. Thank you!"
+                                            ReportExporter.shareTextOnWhatsAppOrChooser(
+                                                context,
+                                                msg,
+                                                custPhone.ifBlank { null }
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("debt_whatsapp_remind_button_${item.debt.id}")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("WhatsApp", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
                                             reminderTarget = ReminderTarget(
                                                 customerName = item.debt.customerName,
-                                                phone = linkedCust?.phone.orEmpty(),
+                                                phone = custPhone,
                                                 email = linkedCust?.email.orEmpty(),
                                                 outstandingMinor = item.outstandingMinor,
                                                 invoiceNumber = item.debt.invoiceNumber
                                             )
                                         },
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
-                                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Remind")
+                                        Icon(Icons.Default.NotificationsActive, contentDescription = "More reminder channels", modifier = Modifier.size(17.dp))
                                     }
                                 }
                             }

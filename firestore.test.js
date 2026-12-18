@@ -197,6 +197,21 @@ test("Atomic batch business creation, products, POS sales, debt immutability, an
   });
   await assertSucceeds(batch.commit());
 
+  // Sales target updates on business_settings: valid non-negative succeeds, negative fails
+  await assertSucceeds(
+    aliceDb.collection("business_settings").doc("set_01").update({
+      dailySalesTargetMinor: 5000000,
+      monthlySalesTargetMinor: 150000000,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("business_settings").doc("set_01").update({
+      dailySalesTargetMinor: -100,
+      updatedAt: ts,
+    })
+  );
+
   // Create Product (NO "id" field!)
   await assertSucceeds(
     aliceDb.collection("products").doc(prodId).set({

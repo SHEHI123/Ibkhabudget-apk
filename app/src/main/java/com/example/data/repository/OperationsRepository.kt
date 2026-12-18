@@ -331,6 +331,85 @@ class OperationsRepository(
         return Result.success(Unit)
     }
 
+    data class StockCountAdjustment(
+        val productId: String,
+        val countedQuantity: Double
+    )
+
+    suspend fun applyBatchStockCount(
+        businessId: String,
+        branchId: String,
+        adjustments: List<StockCountAdjustment>,
+        reason: String,
+        performedBy: String
+    ): Result<Int> {
+        val cleanReason = reason.trim().ifBlank { "Physical shelf count audit" }.take(300)
+        val now = System.currentTimeMillis()
+        var adjustedCount = 0
+        var lastMovId = businessId
+
+        db.withTransaction {
+            adjustments.forEach { adj ->
+                if (adj.countedQuantity < 0.0 || !adj.countedQuantity.isFinite()) return@forEach
+                val product = invDao.getProductById(adj.productId, businessId) ?: return@forEach
+                val normalizedCount = kotlin.math.round(adj.countedQuantity * 1000.0) / 1000.0
+                val delta = kotlin.math.round((normalizedCount - product.quantity) * 1000.0) / 1000.0
+                if (kotlin.math.abs(delta) <= 0.0001) return@forEach
+
+                val updated = product.copy(
+                    quantity = normalizedCount,
+                    updatedAt = now,
+                    syncStatus = "PENDING"
+                )
+                invDao.updateProduct(updated)
+
+                val mov = StockMovementEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    branchId = product.branchId.ifBlank { branchId },
+                    productId = product.id,
+                    productName = product.name,
+                    movementType = "AUDIT_COUNT",
+                    quantityDelta = delta,
+                    quantityAfter = normalizedCount,
+                    unitCostMinor = product.purchasePriceMinor,
+                    reason = cleanReason,
+                    performedBy = performedBy,
+                    createdAt = now
+                )
+                invDao.insertStockMovement(mov)
+                checkAndNotifyStockLevel(updated)
+
+                enqueueSync(businessId, "products", updated.id, "UPSERT", productJson(updated))
+                enqueueSync(businessId, "stock_movements", mov.id, "UPSERT", stockMovementJson(mov))
+                lastMovId = mov.id
+                adjustedCount++
+            }
+
+            if (adjustedCount > 0) {
+                val audit = AuditLogEntity(
+                    id = SecurityUtils.newUuid(),
+                    businessId = businessId,
+                    actorName = performedBy,
+                    actorRole = "STAFF",
+                    action = "STOCK_AUDIT_COUNT",
+                    entityType = "stock_movements",
+                    entityId = lastMovId,
+                    details = "Physical stock count adjusted $adjustedCount product(s): $cleanReason".take(500),
+                    createdAt = now
+                )
+                govDao.insertAuditLog(audit)
+                enqueueSync(businessId, "audit_logs", audit.id, "UPSERT", auditJson(audit))
+            }
+        }
+
+        if (adjustedCount == 0) {
+            return Result.failure(IllegalArgumentException("No stock quantities changed."))
+        }
+        onScheduleSync()
+        return Result.success(adjustedCount)
+    }
+
     // --- SALES & POS ---
 
     suspend fun completeSale(

@@ -1767,6 +1767,8 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     var receiptFooter by remember(set) { mutableStateOf(set.receiptFooter) }
     var lowStockAlert by remember(set) { mutableStateOf(set.lowStockAlertEnabled) }
     var allowNegativeStock by remember(set) { mutableStateOf(set.allowNegativeStock) }
+    var dailyTargetText by remember(set) { mutableStateOf(FinanceEngine.minorToEditableString(set.dailySalesTargetMinor)) }
+    var monthlyTargetText by remember(set) { mutableStateOf(FinanceEngine.minorToEditableString(set.monthlySalesTargetMinor)) }
     var newBranchName by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
@@ -1857,6 +1859,22 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                             label = { Text("Digital Receipt Footer") },
                             modifier = Modifier.fillMaxWidth().testTag("settings_receipt_footer_input")
                         )
+                        OutlinedTextField(
+                            value = dailyTargetText,
+                            onValueChange = { dailyTargetText = it },
+                            label = { Text("Daily Sales Target (${biz.currencyCode}, 0 to disable)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_daily_target_input")
+                        )
+                        OutlinedTextField(
+                            value = monthlyTargetText,
+                            onValueChange = { monthlyTargetText = it },
+                            label = { Text("Monthly Sales Target (${biz.currencyCode}, 0 to disable)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_monthly_target_input")
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Charge Sales Tax / VAT")
                             Switch(checked = taxEnabled, onCheckedChange = { taxEnabled = it })
@@ -1881,6 +1899,8 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                         Button(
                             onClick = {
                                 val parsedTax = taxRateText.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: biz.taxRatePercent
+                                val parsedDailyTarget = FinanceEngine.parseMajorToMinor(dailyTargetText).coerceAtLeast(0L)
+                                val parsedMonthlyTarget = FinanceEngine.parseMajorToMinor(monthlyTargetText).coerceAtLeast(0L)
                                 scope.launch {
                                     viewModel.authRepo.updateBusinessSettings(
                                         biz.copy(
@@ -1896,7 +1916,9 @@ fun BusinessSettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                                         set.copy(
                                             receiptFooter = receiptFooter,
                                             lowStockAlertEnabled = lowStockAlert,
-                                            allowNegativeStock = allowNegativeStock
+                                            allowNegativeStock = allowNegativeStock,
+                                            dailySalesTargetMinor = parsedDailyTarget,
+                                            monthlySalesTargetMinor = parsedMonthlyTarget
                                         )
                                     )
                                     viewModel.showMessage("Business profile & settings saved")

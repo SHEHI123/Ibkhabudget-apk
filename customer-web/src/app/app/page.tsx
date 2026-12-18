@@ -29,6 +29,7 @@ type RangeKey = "TODAY" | "WEEK" | "MONTH" | "ALL" | "CUSTOM";
 export default function DashboardPage() {
   const {
     activeBusiness,
+    businessSettings,
     branches,
     activeBranchId,
     branchFilterMode,
@@ -168,6 +169,31 @@ export default function DashboardPage() {
     ...chartDays.map((d) => Math.max(d.salesMinor, d.expenseMinor))
   );
 
+  const goalStats = useMemo(() => {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+
+    let todaySalesMinor = 0;
+    let monthSalesMinor = 0;
+    for (const sale of sales) {
+      if (sale.status === "REVERSED" || !inScopeBranch(sale.branchId)) continue;
+      if (sale.createdAt >= monthStart && sale.createdAt <= endOfToday) {
+        monthSalesMinor += sale.totalMinor;
+        if (sale.createdAt >= todayStart) {
+          todaySalesMinor += sale.totalMinor;
+        }
+      }
+    }
+    return {
+      todaySalesMinor,
+      monthSalesMinor,
+      dailyTargetMinor: businessSettings?.dailySalesTargetMinor ?? 0,
+      monthlyTargetMinor: businessSettings?.monthlySalesTargetMinor ?? 0
+    };
+  }, [sales, inScopeBranch, businessSettings]);
+
   const s = metrics.summary;
 
   return (
@@ -291,6 +317,81 @@ export default function DashboardPage() {
           );
         })}
       </div>
+
+      {(goalStats.dailyTargetMinor > 0 || goalStats.monthlyTargetMinor > 0) && (
+        <div className="rounded-2xl border border-brand-border bg-white p-5 shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold">Sales Goal Progress</h2>
+              <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
+                Live revenue pacing against configured branch targets
+              </p>
+            </div>
+            <Link
+              href="/app/settings"
+              className="text-xs font-semibold text-brand-emerald hover:underline"
+            >
+              Edit Targets →
+            </Link>
+          </div>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            {[
+              {
+                label: "Daily Target",
+                actualMinor: goalStats.todaySalesMinor,
+                targetMinor: goalStats.dailyTargetMinor
+              },
+              {
+                label: "Monthly Target",
+                actualMinor: goalStats.monthSalesMinor,
+                targetMinor: goalStats.monthlyTargetMinor
+              }
+            ]
+              .filter((g) => g.targetMinor > 0)
+              .map((g) => {
+                const rawPct = Math.round((g.actualMinor / g.targetMinor) * 100);
+                const barPct = Math.min(100, Math.max(0, rawPct));
+                const reached = g.actualMinor >= g.targetMinor;
+                const remainingMinor = Math.max(0, g.targetMinor - g.actualMinor);
+                return (
+                  <div
+                    key={g.label}
+                    className="rounded-xl border border-brand-border bg-brand-bg/50 p-4 dark:border-brand-darkBorder dark:bg-brand-darkBg/60"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wide text-brand-muted dark:text-brand-darkMuted">
+                        {g.label}
+                      </span>
+                      <StatusPill
+                        label={reached ? "Target Reached" : `${rawPct}% achieved`}
+                        tone={reached ? "success" : "neutral"}
+                      />
+                    </div>
+                    <p className="mt-2 font-mono text-sm font-bold tabular-nums">
+                      {formatMoney(g.actualMinor, currency)}{" "}
+                      <span className="text-xs font-normal text-brand-muted">
+                        / {formatMoney(g.targetMinor, currency)}
+                      </span>
+                    </p>
+                    <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-brand-border dark:bg-brand-darkBorder">
+                      <div
+                        style={{ width: `${barPct}%` }}
+                        className={`h-full rounded-full transition-all ${
+                          reached ? "bg-brand-emerald" : "bg-emerald-500"
+                        }`}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-brand-muted dark:text-brand-darkMuted">
+                      {reached
+                        ? `Surpassed by ${formatMoney(g.actualMinor - g.targetMinor, currency)}`
+                        : `${formatMoney(remainingMinor, currency)} remaining to reach goal`}
+                    </p>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       {/* Secondary Metrics + Quick Actions */}
       <div className="grid gap-4 lg:grid-cols-12">

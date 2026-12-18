@@ -27,42 +27,42 @@ export interface HomepageConfig {
 
 export const DEFAULT_HOMEPAGE_FEATURES: HomepageFeature[] = [
   {
-    title: "Fast POS, Quotes & Wholesale",
-    desc: "Ring up Cash, Transfer, Card, Split, or Credit sales in seconds. Issue Proforma Quotes with 1-click conversion and print WhatsApp or PDF receipts."
+    title: "Fast POS & Quotes",
+    desc: "Sell via Cash, Transfer, Card, or Credit and print branded receipts in seconds."
   },
   {
-    title: "Live Stock, Bulk CSV & Auto-Reorder",
-    desc: "Track purchase cost, retail & wholesale tiers, expiry alerts, bulk CSV imports, audited branch transfers, and low-stock reorder suggestions."
+    title: "Smart Stock & Reorder",
+    desc: "Monitor stock levels, wholesale prices, CSV imports, and expiry alerts."
   },
   {
-    title: "Cash Shifts, Debts & Suppliers",
-    desc: "Reconcile opening/closing cash drawer Z-Reports, monitor customer debt aging buckets, and settle supplier payables without losing a naira."
+    title: "Cash Shifts & Debts",
+    desc: "Reconcile daily drawer Z-Reports, customer credit, and supplier payments."
   },
   {
-    title: "4-Tier Profit & Margin Intelligence",
-    desc: "Compare gross profit, operating expenses, net profit, product margin killers, dead stock alerts, and multi-branch P&L side by side."
+    title: "Live Profit & Targets",
+    desc: "Track daily sales goals, net margins, expenses, and branch P&L live."
   },
   {
-    title: "Branded PDF, Excel & Audit Packs",
-    desc: "Generate formatted PDF statements, native Excel (.xlsx) workbooks, VAT summaries, and Accountant Audit Logs ready for partners or banks."
+    title: "PDF & Excel Packs",
+    desc: "Export clean PDF reports, Excel workbooks, and VAT audit logs anytime."
   },
   {
-    title: "6 Staff Roles & Operator PINs",
-    desc: "Invite Admins, Managers, Cashiers, Inventory Managers, or Accountants by email, assign branch scope, and switch counter shifts via 4-digit PIN."
+    title: "6 Staff Roles & PIN",
+    desc: "Assign branch permissions and switch counter cashiers with a 4-digit PIN."
   }
 ];
 
 export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
-  heroBadge: "BUSINESS MANAGEMENT, MADE SIMPLE",
+  heroBadge: "SIMPLE BUSINESS CONTROL",
   heroTitlePrefix: "Run your business.",
-  heroTitleHighlight: "Own your growth.",
+  heroTitleHighlight: "Grow with clarity.",
   heroSubtitle:
-    "IBKHABUDGET brings sales, inventory, expenses and business insights together in one simple platform — so you can make confident decisions every day.",
-  primaryCtaLabel: "Start Free Account",
-  secondaryCtaLabel: "Sign In With Google or Email",
-  heroCardTitle: "Unified Control Center",
+    "Manage sales, inventory, expenses, and profit targets in one simple app synced across phone and laptop.",
+  primaryCtaLabel: "Start Free",
+  secondaryCtaLabel: "Sign In",
+  heroCardTitle: "Live Control Center",
   heroCardSubtitle:
-    "One account across phone and laptop — sell on the Android POS in-store and track stock, expenses, and profits live from any browser.",
+    "Sell in-store on Android and track stock, expenses, and profits from any browser.",
   features: DEFAULT_HOMEPAGE_FEATURES,
   primaryColor: "#123C2D",
   accentColor: "#16A36A",
@@ -72,9 +72,9 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
   appDownloadEnabled: false,
   appDownloadUrl: "",
   appDownloadLabel: "Download Android App",
-  appVersionLabel: "Android App (APK)",
+  appVersionLabel: "Android APK",
   appReleaseNotes:
-    "Install IBKHABUDGET on your Android phone for fast barcode POS, offline resilience, and instant alerts."
+    "Fast barcode POS, offline sync, and instant alerts on your Android phone."
 };
 
 export function isValidHexColor(value: unknown): value is string {

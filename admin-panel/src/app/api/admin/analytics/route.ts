@@ -9,9 +9,10 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const period = (url.searchParams.get("period") ?? "MONTHLY").toUpperCase();
 
-  const [paymentsSnap, subsSnap] = await Promise.all([
+  const [paymentsSnap, subsSnap, usersSnap] = await Promise.all([
     guard.db.collection("subscription_payments").limit(5000).get(),
-    guard.db.collection("subscriptions").get()
+    guard.db.collection("subscriptions").get(),
+    guard.db.collection("users").get()
   ]);
 
   const payments = paymentsSnap.docs
@@ -87,6 +88,10 @@ export async function GET(req: Request) {
   const nowMs = now.getTime();
   let activeCount = 0;
   let expiredCount = 0;
+  let paidActiveCount = 0;
+  let graceCount = 0;
+  const byPlanSubscribers: Record<string, number> = {};
+
   for (const d of subsSnap.docs) {
     const s = d.data() as Record<string, unknown>;
     const planCode = String(s.planCode ?? s.plan_code ?? "FREE").toUpperCase();
@@ -108,11 +113,25 @@ export async function GET(req: Request) {
     }
     if (effectiveStatus === "ACTIVE" || effectiveStatus === "GRACE") {
       activeCount += 1;
+      byPlanSubscribers[planCode] = (byPlanSubscribers[planCode] ?? 0) + 1;
+      if (planCode !== "FREE") {
+        if (effectiveStatus === "GRACE") {
+          graceCount += 1;
+        } else {
+          paidActiveCount += 1;
+        }
+      }
     } else if (effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED") {
       expiredCount += 1;
     }
   }
   const totalNetRevenueMinor = verified.reduce((a, p) => a + p.amount_minor, 0);
+  const totalUsers = Math.max(usersSnap.size, subsSnap.size);
+  const totalPaidStanding = paidActiveCount + graceCount;
+  const freeUsersCount = Math.max(0, totalUsers - totalPaidStanding);
+  const paidConversionPercent =
+    totalUsers > 0 ? Math.round((totalPaidStanding / totalUsers) * 1000) / 10 : 0;
+  const arpuMinor = totalPaidStanding > 0 ? Math.round(totalNetRevenueMinor / totalPaidStanding) : 0;
 
   return NextResponse.json({
     period,
@@ -121,6 +140,12 @@ export async function GET(req: Request) {
     transactionCount: verified.length,
     activeCount,
     expiredCount,
+    totalUsers,
+    paidActiveCount,
+    graceCount,
+    freeUsersCount,
+    paidConversionPercent,
+    arpuMinor,
     series,
     byProvider: Object.entries(byProvider).map(([provider, amountMinor]) => ({
       provider,
@@ -129,6 +154,10 @@ export async function GET(req: Request) {
     byPlan: Object.entries(byPlan).map(([planCode, amountMinor]) => ({
       planCode,
       amountMinor
+    })),
+    byPlanSubscribers: Object.entries(byPlanSubscribers).map(([planCode, count]) => ({
+      planCode,
+      count
     }))
   });
 }

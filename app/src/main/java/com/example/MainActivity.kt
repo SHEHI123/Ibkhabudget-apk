@@ -279,6 +279,7 @@ private fun IbKhaBudgetRoot(
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val businesses by viewModel.userBusinesses.collectAsStateWithLifecycle()
     val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val activeBusinessSettings by viewModel.activeBusinessSettings.collectAsStateWithLifecycle()
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val unreadNotifications by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
@@ -481,6 +482,7 @@ private fun IbKhaBudgetRoot(
                         val openShift = cashShifts.firstOrNull { it.status == "OPEN" }
                         DashboardScreen(
                             business = activeBusiness,
+                            businessSettings = activeBusinessSettings,
                             metrics = metrics,
                             selectedFilter = filter,
                             unreadNotifications = unreadNotifications,

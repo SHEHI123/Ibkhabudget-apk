@@ -295,6 +295,8 @@ export async function registerBusinessWithDefaults(
     receiptFooter: "Thank you for your patronage!",
     enableWholesalePricing: true,
     allowNegativeStock: false,
+    dailySalesTargetMinor: 0,
+    monthlySalesTargetMinor: 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
@@ -374,6 +376,8 @@ export async function updateBusinessProfileAndSettings(
     lowStockAlertEnabled: boolean;
     allowNegativeStock: boolean;
     enableWholesalePricing: boolean;
+    dailySalesTargetMinor?: number;
+    monthlySalesTargetMinor?: number;
   }
 ): Promise<void> {
   const batch = writeBatch(db);
@@ -403,6 +407,8 @@ export async function updateBusinessProfileAndSettings(
       receiptFooter: updates.receiptFooter.trim().slice(0, 300),
       enableWholesalePricing: updates.enableWholesalePricing,
       allowNegativeStock: updates.allowNegativeStock,
+      dailySalesTargetMinor: Math.max(0, Math.round(updates.dailySalesTargetMinor ?? settings.dailySalesTargetMinor ?? 0)),
+      monthlySalesTargetMinor: Math.max(0, Math.round(updates.monthlySalesTargetMinor ?? settings.monthlySalesTargetMinor ?? 0)),
       updatedAt: serverTimestamp()
     });
   }
@@ -660,6 +666,99 @@ export async function adjustProductStock(
   });
 
   await batch.commit();
+}
+
+export async function applyBatchStockCountRecord(
+  db: Firestore,
+  params: {
+    ownerUserId: string;
+    businessId: string;
+    items: Array<{ product: Product; countedQty: number }>;
+    reason: string;
+    performedBy: string;
+  }
+): Promise<number> {
+  const cleanReason = (params.reason.trim() || "Physical shelf stock count").slice(0, 300);
+  const changed = params.items
+    .map((entry) => {
+      const normalizedCount = Math.max(0, Math.round(entry.countedQty * 1000) / 1000);
+      const delta = Math.round((normalizedCount - entry.product.quantity) * 1000) / 1000;
+      return {
+        product: entry.product,
+        countedQty: normalizedCount,
+        delta
+      };
+    })
+    .filter((entry) => Math.abs(entry.delta) > 0.0001);
+
+  if (changed.length === 0) {
+    throw new Error("No stock quantities changed. Update at least one product count first.");
+  }
+
+  const CHUNK_SIZE = 120; // Up to 3 ops per SKU (360) + 1 audit_log < 500 Firestore batch cap
+  for (let i = 0; i < changed.length; i += CHUNK_SIZE) {
+    const slice = changed.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    let lastMovId = params.businessId;
+
+    for (const item of slice) {
+      const movId = newUuid();
+      lastMovId = movId;
+      batch.update(doc(db, "products", item.product.id), {
+        quantity: item.countedQty,
+        updatedAt: serverTimestamp()
+      });
+      batch.set(doc(db, "stock_movements", movId), {
+        ownerUserId: item.product.ownerUserId || params.ownerUserId,
+        businessId: params.businessId,
+        branchId: item.product.branchId,
+        productId: item.product.id,
+        productName: item.product.name.slice(0, 160),
+        movementType: "AUDIT_COUNT",
+        quantityDelta: item.delta,
+        quantityAfter: item.countedQty,
+        unitCostMinor: item.product.purchasePriceMinor,
+        reason: cleanReason,
+        performedBy: params.performedBy.slice(0, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      if (item.countedQty <= item.product.minStockLevel) {
+        batch.set(doc(db, "notifications", newUuid()), {
+          ownerUserId: item.product.ownerUserId || params.ownerUserId,
+          businessId: params.businessId,
+          type: item.countedQty <= 0 ? "OUT_OF_STOCK" : "LOW_STOCK",
+          title:
+            item.countedQty <= 0
+              ? `Out of Stock: ${item.product.name}`
+              : `Low Stock: ${item.product.name}`,
+          message: `${item.product.name} remaining quantity is ${item.countedQty} ${item.product.unit}.`,
+          referenceId: item.product.id,
+          read: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+    }
+
+    batch.set(doc(db, "audit_logs", newUuid()), {
+      ownerUserId: params.ownerUserId,
+      businessId: params.businessId,
+      actorName: params.performedBy.slice(0, 120),
+      actorRole: "STAFF",
+      action: "STOCK_AUDIT_COUNT",
+      entityType: "stock_movements",
+      entityId: lastMovId,
+      details: `Physical stock count adjusted ${slice.length} product(s): ${cleanReason}`.slice(0, 500),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    await batch.commit();
+  }
+
+  return changed.length;
 }
 
 export async function completePosSale(

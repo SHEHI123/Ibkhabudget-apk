@@ -73,10 +73,12 @@ export default function LoginPage() {
         {!configured ? (
           <FirebaseNotConfiguredNotice />
         ) : (
-          <div className="rounded-2xl border border-brand-border bg-white p-7 shadow-lg dark:border-brand-darkBorder dark:bg-brand-darkSurface">
+          <div className="min-w-0 rounded-2xl border border-brand-border bg-white p-5 shadow-lg dark:border-brand-darkBorder dark:bg-brand-darkSurface sm:p-7">
             <div className="flex items-center gap-3">
-              <BrandLogoMark size={44} />
-              <div>
+              <div className="shrink-0">
+                <BrandLogoMark size={44} />
+              </div>
+              <div className="min-w-0">
                 <h1 className="font-display text-xl font-bold">Welcome Back</h1>
                 <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
                   Sign in with your IBKHABUDGET account

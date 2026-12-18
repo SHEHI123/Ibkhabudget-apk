@@ -62,6 +62,12 @@ service cloud.firestore {
         get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == request.auth.uid;
     }
 
+    function isBusinessOwnerAfter(businessId) {
+      return isValidId(businessId) &&
+        existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
+        getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUserId == request.auth.uid;
+    }
+
     function isBusinessTenant(businessId, ownerUserIdField) {
       return isValidId(businessId) &&
         isValidId(ownerUserIdField) &&
@@ -86,7 +92,7 @@ service cloud.firestore {
     function canCreateBusinessDoc(businessId, ownerUserIdField, allowedRoles) {
       return (
         incoming().ownerUserId == request.auth.uid &&
-        isBusinessOwner(businessId)
+        isBusinessOwnerAfter(businessId)
       ) || (
         isStaffWithRole(businessId, allowedRoles) &&
         isBusinessTenant(businessId, ownerUserIdField)
@@ -166,6 +172,8 @@ service cloud.firestore {
         d.receiptFooter is string && d.receiptFooter.size() <= 300 &&
         d.enableWholesalePricing is bool &&
         d.allowNegativeStock is bool &&
+        (!('dailySalesTargetMinor' in d) || isNonNegInt(d.dailySalesTargetMinor)) &&
+        (!('monthlySalesTargetMinor' in d) || isNonNegInt(d.monthlySalesTargetMinor)) &&
         isValidTs(d.createdAt) && isValidTs(d.updatedAt);
     }
 
@@ -725,7 +733,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(settingId) &&
         canCreateBusinessDoc(incoming().businessId, incoming().ownerUserId, ['OWNER', 'ADMIN']) &&
         incoming().keys().hasAll(['ownerUserId', 'businessId', 'lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerUserId', 'businessId', 'lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'dailySalesTargetMinor', 'monthlySalesTargetMinor', 'createdAt', 'updatedAt']) &&
         isValidBusinessSettings(incoming());
       allow update: if isSignedIn() && isValidId(settingId) && isValidBusinessSettings(incoming()) && (
         isAdmin() || (
@@ -733,7 +741,7 @@ service cloud.firestore {
           incoming().ownerUserId == existing().ownerUserId &&
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['lowStockAlertEnabled', 'expiryAlertDays', 'overdueDebtAlertEnabled', 'receiptFooter', 'enableWholesalePricing', 'allowNegativeStock', 'dailySalesTargetMinor', 'monthlySalesTargetMinor', 'updatedAt'])
         )
       );
       allow delete: if isSignedIn() && isValidId(settingId) && (existing().ownerUserId == request.auth.uid || isAdmin());

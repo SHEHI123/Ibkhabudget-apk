@@ -177,6 +177,8 @@ internal object FirestoreMappers {
             receiptFooter = doc.str("receiptFooter", "Thank you for your patronage!"),
             enableWholesalePricing = doc.boolVal("enableWholesalePricing", true),
             allowNegativeStock = doc.boolVal("allowNegativeStock", false),
+            dailySalesTargetMinor = doc.longVal("dailySalesTargetMinor", 0L).coerceAtLeast(0L),
+            monthlySalesTargetMinor = doc.longVal("monthlySalesTargetMinor", 0L).coerceAtLeast(0L),
             updatedAt = doc.tsMillis("updatedAt") ?: now,
             syncStatus = "SYNCED"
         )

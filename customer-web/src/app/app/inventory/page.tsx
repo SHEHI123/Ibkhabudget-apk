@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeftRight,
+  ClipboardCheck,
   Edit3,
   FileSpreadsheet,
   FileText,
@@ -36,6 +37,7 @@ import {
 import { Product } from "@/lib/types";
 import {
   adjustProductStock,
+  applyBatchStockCountRecord,
   bulkImportProductsRecord,
   createCategoryRecord,
   createProductRecord,
@@ -115,6 +117,12 @@ export default function InventoryPage() {
   const [catName, setCatName] = useState("");
   const [catDesc, setCatDesc] = useState("");
   const [savingCat, setSavingCat] = useState(false);
+
+  // Quick Physical Stock Count Mode
+  const [stockCountMode, setStockCountMode] = useState(false);
+  const [countDrafts, setCountDrafts] = useState<Record<string, string>>({});
+  const [countNote, setCountNote] = useState("Physical shelf count audit");
+  const [savingBatchCount, setSavingBatchCount] = useState(false);
 
   const filterSingleBranch =
     branchFilterMode === "ACTIVE" && branches.length > 1 && Boolean(activeBranchId);
@@ -401,6 +409,47 @@ export default function InventoryPage() {
     }
   }
 
+  const countAdjustments = useMemo(() => {
+    const rows: Array<{ product: Product; countedQty: number; delta: number }> = [];
+    for (const p of branchScopedActiveProducts) {
+      const raw = countDrafts[p.id];
+      if (raw === undefined || raw.trim() === "") continue;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0) continue;
+      const countedQty = Math.round(parsed * 1000) / 1000;
+      const delta = Math.round((countedQty - p.quantity) * 1000) / 1000;
+      if (Math.abs(delta) > 0.0001) {
+        rows.push({ product: p, countedQty, delta });
+      }
+    }
+    return rows;
+  }, [branchScopedActiveProducts, countDrafts]);
+
+  async function handleCommitBatchCount() {
+    if (!db || !activeBusiness) return;
+    if (countAdjustments.length === 0) {
+      notify("Enter new shelf counts for at least one product first.", "info");
+      return;
+    }
+    setSavingBatchCount(true);
+    try {
+      const updatedCount = await applyBatchStockCountRecord(db, {
+        ownerUserId: tenantOwnerId,
+        businessId: activeBusiness.id,
+        items: countAdjustments.map((r) => ({ product: r.product, countedQty: r.countedQty })),
+        reason: countNote,
+        performedBy: actorName
+      });
+      notify(`Audit count saved for ${updatedCount} product(s).`, "success");
+      setCountDrafts({});
+      setStockCountMode(false);
+    } catch (err) {
+      notify(friendlyFirebaseError(err), "error");
+    } finally {
+      setSavingBatchCount(false);
+    }
+  }
+
   if (!hasPermission("INVENTORY")) {
     return (
       <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -497,6 +546,22 @@ export default function InventoryPage() {
               <Upload className="h-3.5 w-3.5 text-brand-emerald" />
             )}
             Bulk CSV Import
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab("PRODUCTS");
+              setShowArchived(false);
+              setStockCountMode((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+              stockCountMode
+                ? "border-brand-emerald bg-emerald-50 text-brand-deep dark:bg-emerald-950/40 dark:text-emerald-200"
+                : "border-brand-border bg-white hover:bg-brand-surfaceTint dark:border-brand-darkBorder dark:bg-brand-darkSurface"
+            }`}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5 text-brand-emerald" />
+            {stockCountMode ? "Exit Stock Count" : "Quick Stock Count"}
           </button>
           <button
             type="button"
@@ -639,7 +704,123 @@ export default function InventoryPage() {
             </select>
           </div>
 
-          {viewMode === "TABLE" ? (
+          {stockCountMode ? (
+            <div className="rounded-2xl border border-brand-emerald/40 bg-white p-5 shadow-sm dark:border-emerald-800/60 dark:bg-brand-darkSurface">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-border pb-4 dark:border-brand-darkBorder">
+                <div>
+                  <h2 className="flex items-center gap-2 font-display text-base font-bold">
+                    <ClipboardCheck className="h-4 w-4 text-brand-emerald" /> Quick Physical Stock Count
+                  </h2>
+                  <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
+                    Enter actual shelf counts below. Only changed items will create audited movement records.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill
+                    label={`${countAdjustments.length} item(s) changed`}
+                    tone={countAdjustments.length > 0 ? "warning" : "neutral"}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCountDrafts({});
+                      setStockCountMode(false);
+                    }}
+                    className="rounded-xl border border-brand-border px-3 py-2 text-xs font-semibold hover:bg-brand-surfaceTint dark:border-brand-darkBorder"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingBatchCount || countAdjustments.length === 0}
+                    onClick={handleCommitBatchCount}
+                    className="rounded-xl bg-brand-emerald px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {savingBatchCount
+                      ? "Saving Audit..."
+                      : `Commit Audit (${countAdjustments.length})`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <label className="mb-1 block text-xs font-semibold">Audit Note / Reason</label>
+                <input
+                  type="text"
+                  value={countNote}
+                  onChange={(e) => setCountNote(e.target.value)}
+                  placeholder="e.g., Weekly shelf verification"
+                  className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                />
+              </div>
+
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-brand-border bg-brand-bg text-xs uppercase text-brand-muted dark:border-brand-darkBorder dark:bg-brand-darkBg">
+                    <tr>
+                      <th className="px-3 py-2.5">Product</th>
+                      <th className="px-3 py-2.5 text-right">System Qty</th>
+                      <th className="px-3 py-2.5 text-right">Actual Count</th>
+                      <th className="px-3 py-2.5 text-right">Variance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-brand-border dark:divide-brand-darkBorder">
+                    {filteredProducts.map((p) => {
+                      const raw = countDrafts[p.id];
+                      const parsed = raw !== undefined && raw.trim() !== "" ? Number(raw) : p.quantity;
+                      const valid = Number.isFinite(parsed) && parsed >= 0;
+                      const variance = valid ? Math.round((parsed - p.quantity) * 1000) / 1000 : 0;
+                      const changed = valid && Math.abs(variance) > 0.0001;
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-3 py-2.5">
+                            <p className="font-semibold">{p.name}</p>
+                            <p className="text-[11px] text-brand-muted">
+                              {p.sku} • {p.categoryName}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-xs">
+                            {p.quantity} {p.unit}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              aria-label={`Actual count for ${p.name}`}
+                              placeholder={String(p.quantity)}
+                              value={raw ?? ""}
+                              onChange={(e) =>
+                                setCountDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                              }
+                              className="w-24 rounded-lg border border-brand-border bg-brand-bg px-2.5 py-1.5 text-right font-mono text-xs outline-none focus:border-brand-emerald dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <StatusPill
+                              label={
+                                !changed
+                                  ? "Match"
+                                  : `${variance > 0 ? "+" : ""}${variance} ${p.unit}`
+                              }
+                              tone={!changed ? "neutral" : variance > 0 ? "success" : "danger"}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredProducts.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-8 text-center text-sm text-brand-muted">
+                          No active products match your search.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : viewMode === "TABLE" ? (
             <div className="overflow-hidden rounded-2xl border border-brand-border bg-white shadow-sm dark:border-brand-darkBorder dark:bg-brand-darkSurface">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">

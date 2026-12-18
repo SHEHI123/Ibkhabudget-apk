@@ -8,7 +8,7 @@ import { ImageUploadField } from "@/components/ImageUploadField";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { formatQuotaValue, isUnlimitedQuota } from "@/lib/entitlements";
 import { friendlyFirebaseError } from "@/lib/firebase";
-import { formatDateTime } from "@/lib/finance";
+import { formatDateTime, minorToEditableString, parseMajorToMinor } from "@/lib/finance";
 import { createBranchRecord, updateBusinessProfileAndSettings } from "@/lib/workspace-service";
 
 export default function BusinessSettingsPage() {
@@ -52,6 +52,12 @@ export default function BusinessSettingsPage() {
   const [enableWholesale, setEnableWholesale] = useState(
     businessSettings?.enableWholesalePricing ?? true
   );
+  const [dailyTargetInput, setDailyTargetInput] = useState(
+    minorToEditableString(businessSettings?.dailySalesTargetMinor ?? 0)
+  );
+  const [monthlyTargetInput, setMonthlyTargetInput] = useState(
+    minorToEditableString(businessSettings?.monthlySalesTargetMinor ?? 0)
+  );
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -74,6 +80,8 @@ export default function BusinessSettingsPage() {
     setLowStockAlert(businessSettings.lowStockAlertEnabled ?? true);
     setAllowNegativeStock(businessSettings.allowNegativeStock ?? false);
     setEnableWholesale(businessSettings.enableWholesalePricing ?? true);
+    setDailyTargetInput(minorToEditableString(businessSettings.dailySalesTargetMinor ?? 0));
+    setMonthlyTargetInput(minorToEditableString(businessSettings.monthlySalesTargetMinor ?? 0));
   }, [businessSettings]);
 
   // New Branch form
@@ -101,7 +109,9 @@ export default function BusinessSettingsPage() {
         receiptFooter,
         lowStockAlertEnabled: lowStockAlert,
         allowNegativeStock,
-        enableWholesalePricing: enableWholesale
+        enableWholesalePricing: enableWholesale,
+        dailySalesTargetMinor: parseMajorToMinor(dailyTargetInput),
+        monthlySalesTargetMinor: parseMajorToMinor(monthlyTargetInput)
       });
       notify("Business profile and POS settings updated.", "success");
     } catch (err) {
@@ -263,6 +273,34 @@ export default function BusinessSettingsPage() {
                 type="text"
                 value={receiptFooter}
                 onChange={(e) => setReceiptFooter(e.target.value)}
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                Daily Sales Target ({currencyCode})
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0 (disabled)"
+                value={dailyTargetInput}
+                onChange={(e) => setDailyTargetInput(e.target.value)}
+                className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                Monthly Sales Target ({currencyCode})
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0 (disabled)"
+                value={monthlyTargetInput}
+                onChange={(e) => setMonthlyTargetInput(e.target.value)}
                 className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
               />
             </div>

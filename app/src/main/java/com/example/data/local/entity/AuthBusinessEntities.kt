@@ -117,6 +117,8 @@ data class BusinessSettingsEntity(
     val receiptFooter: String = "Thank you for your patronage!",
     val enableWholesalePricing: Boolean = true,
     val allowNegativeStock: Boolean = false,
+    val dailySalesTargetMinor: Long = 0L,
+    val monthlySalesTargetMinor: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis(),
     val syncStatus: String = "PENDING"
 )

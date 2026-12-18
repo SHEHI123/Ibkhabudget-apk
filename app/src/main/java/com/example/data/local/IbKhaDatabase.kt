@@ -80,7 +80,7 @@ import com.example.data.local.entity.UserEntity
         ReturnEntity::class,
         BusinessSettingsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class IbKhaDatabase : RoomDatabase() {
@@ -194,6 +194,13 @@ abstract class IbKhaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE business_settings ADD COLUMN dailySalesTargetMinor INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE business_settings ADD COLUMN monthlySalesTargetMinor INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): IbKhaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -201,7 +208,7 @@ abstract class IbKhaDatabase : RoomDatabase() {
                     IbKhaDatabase::class.java,
                     "ibkhabudget.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

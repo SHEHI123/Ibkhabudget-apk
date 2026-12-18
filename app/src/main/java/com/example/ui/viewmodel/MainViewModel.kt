@@ -51,6 +51,7 @@ import com.example.data.local.entity.SupplierPaymentEntity
 import com.example.data.local.entity.UserEntity
 import com.example.data.repository.BulkCsvProductRow
 import com.example.data.repository.CartLineRequest
+import com.example.data.repository.OperationsRepository
 import com.example.data.repository.PurchaseLineRequest
 import com.example.worker.SyncWorker
 import com.google.firebase.Firebase
@@ -111,6 +112,7 @@ data class DebtWithBalance(
 
 data class DashboardMetrics(
     val periodSummary: FinancialSummary = FinancialSummary(),
+    val todaySummary: FinancialSummary = FinancialSummary(),
     val monthlySummary: FinancialSummary = FinancialSummary(),
     val totalProducts: Int = 0,
     val totalStockUnits: Double = 0.0,
@@ -522,6 +524,7 @@ class MainViewModel(
         val custom = values[9] as Pair<Long, Long>
 
         val (startMs, endMs) = resolveBounds(filter, custom)
+        val (todayStart, todayEnd) = resolveBounds(DateRangeFilter.TODAY, custom)
         val (monthStart, monthEnd) = resolveBounds(DateRangeFilter.THIS_MONTH, custom)
 
         val stockValuation = prods.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity) }
@@ -533,6 +536,10 @@ class MainViewModel(
             startMs, endMs, allSales, allExpenses, allCash,
             stockValuation, debts, debtPays, allPurchases, supPays
         )
+        val todaySummary = buildSummaryForRange(
+            todayStart, todayEnd, allSales, allExpenses, allCash,
+            stockValuation, debts, debtPays, allPurchases, supPays
+        )
         val monthlySummary = buildSummaryForRange(
             monthStart, monthEnd, allSales, allExpenses, allCash,
             stockValuation, debts, debtPays, allPurchases, supPays
@@ -542,6 +549,7 @@ class MainViewModel(
 
         DashboardMetrics(
             periodSummary = periodSummary,
+            todaySummary = todaySummary,
             monthlySummary = monthlySummary,
             totalProducts = prods.size,
             totalStockUnits = totalStockUnits,
@@ -1091,6 +1099,37 @@ class MainViewModel(
                 onDone()
             }.onFailure { err ->
                 _uiMessage.value = err.message ?: "Transfer failed"
+            }
+        }
+    }
+
+    fun submitBatchStockCount(
+        countsByProductId: Map<String, Double>,
+        reason: String,
+        onDone: (Int) -> Unit
+    ) {
+        val biz = activeBusiness.value ?: return
+        val branchId = preferences.value.activeBranchId ?: branches.value.firstOrNull()?.id ?: ""
+        val adjustments = countsByProductId.map { (id, qty) ->
+            OperationsRepository.StockCountAdjustment(productId = id, countedQuantity = qty)
+        }
+        if (adjustments.isEmpty()) {
+            _uiMessage.value = "Update at least one product count first."
+            return
+        }
+        viewModelScope.launch {
+            opsRepo.applyBatchStockCount(
+                businessId = biz.id,
+                branchId = branchId,
+                adjustments = adjustments,
+                reason = reason,
+                performedBy = activeOperatorName.value
+            ).onSuccess { updatedCount ->
+                SyncWorker.enqueueImmediateSync(app)
+                _uiMessage.value = "Audit count saved for $updatedCount product(s)"
+                onDone(updatedCount)
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not save stock count"
             }
         }
     }
