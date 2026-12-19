@@ -48,7 +48,7 @@ const FEATURE_ICONS = [
 ];
 
 export default function HomePage() {
-  const { firebaseUser, businesses, subscriptionPlans, authLoading } = useWorkspace();
+  const { firebaseUser, subscriptionPlans, authLoading } = useWorkspace();
   const visitSent = useRef(false);
   const [site, setSite] = useState<HomepageConfig>(DEFAULT_HOMEPAGE_CONFIG);
   const [pricingCycle, setPricingCycle] = useState<"MONTHLY" | "ANNUAL">("MONTHLY");
@@ -111,7 +111,7 @@ export default function HomePage() {
   }, []);
 
   const plans = subscriptionPlans.length > 0 ? subscriptionPlans : DEFAULT_PLANS;
-  const workspaceHref = businesses.length > 0 ? "/app" : "/onboarding";
+  const workspaceHref = "/app";
   const showAndroidDownload = site.appDownloadEnabled && isValidHttpUrl(site.appDownloadUrl);
 
   const navItems = [

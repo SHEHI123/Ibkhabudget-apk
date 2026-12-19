@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Building2,
   CheckCircle2,
@@ -19,11 +19,14 @@ import { registerBusinessWithDefaults } from "@/lib/workspace-service";
 
 const CURRENCIES = ["NGN", "USD", "GHS", "KES", "GBP", "EUR", "XOF", "ZAR"];
 
-export default function OnboardingPage() {
+function OnboardingContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const isAddingNew = searchParams.get("new") === "1";
   const {
     db,
     authLoading,
+    businessesLoaded,
     firebaseUser,
     userProfile,
     businesses,
@@ -55,6 +58,12 @@ export default function OnboardingPage() {
   }, [authLoading, firebaseUser, router]);
 
   useEffect(() => {
+    if (!authLoading && firebaseUser && businessesLoaded && businesses.length > 0 && !isAddingNew) {
+      router.replace("/app");
+    }
+  }, [authLoading, firebaseUser, businessesLoaded, businesses.length, isAddingNew, router]);
+
+  useEffect(() => {
     if (firebaseUser?.email && !email) setEmail(firebaseUser.email);
   }, [firebaseUser, email]);
 
@@ -69,7 +78,7 @@ export default function OnboardingPage() {
     try {
       const claimed = await refreshStaffClaims();
       if (claimed > 0) {
-        notify(`Joined ${claimed} team workspace(s)! Select your business below.`, "success");
+        router.replace("/app");
       } else {
         notify(
           "No pending staff invites matched your verified email. Ask your business owner to add your exact email under Staff & Roles.",
@@ -113,6 +122,23 @@ export default function OnboardingPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (authLoading || !firebaseUser || !businessesLoaded || (businesses.length > 0 && !isAddingNew)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-brand-bg px-4 dark:bg-brand-darkBg">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <BrandLogoMark size={48} />
+          <div className="flex items-center gap-2 text-sm font-semibold text-brand-deep dark:text-white">
+            <Loader2 className="h-4 w-4 animate-spin text-brand-emerald" />
+            Checking your workspace &amp; team invitations...
+          </div>
+          <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
+            You will be taken straight to your dashboard automatically.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -325,5 +351,25 @@ export default function OnboardingPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function OnboardingPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-brand-bg px-4 dark:bg-brand-darkBg">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <BrandLogoMark size={48} />
+            <div className="flex items-center gap-2 text-sm font-semibold text-brand-deep dark:text-white">
+              <Loader2 className="h-4 w-4 animate-spin text-brand-emerald" />
+              Loading workspace setup...
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <OnboardingContent />
+    </Suspense>
   );
 }

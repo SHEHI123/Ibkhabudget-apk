@@ -320,7 +320,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   value={activeBusiness.id}
                   onChange={(e) => {
                     if (e.target.value === "__NEW__") {
-                      router.push("/onboarding");
+                      router.push("/onboarding?new=1");
                     } else {
                       setActiveBusinessId(e.target.value);
                     }

@@ -35,6 +35,7 @@ import {
   QuoteLineItem,
   QuoteRecord,
   Sale,
+  StaffAccessGrant,
   StaffRoleCode
 } from "./types";
 
@@ -133,18 +134,29 @@ export async function upsertUserAndEnsureFreeSubscription(
   return { suspended };
 }
 
-export async function claimStaffInvitesForUser(
+export interface ClaimedStaffResult {
+  claimedCount: number;
+  grants: StaffAccessGrant[];
+  businesses: Business[];
+}
+
+export async function claimStaffInvitesAndLoadGrants(
   db: Firestore,
   firebaseUser: User
-): Promise<number> {
+): Promise<ClaimedStaffResult> {
   const emailLower = (firebaseUser.email ?? "").trim().toLowerCase();
-  if (!emailLower || !firebaseUser.emailVerified) return 0;
+  if (!emailLower || !firebaseUser.emailVerified) {
+    return { claimedCount: 0, grants: [], businesses: [] };
+  }
 
   const snap = await getDocs(
     query(collection(db, "business_members"), where("staffEmail", "==", emailLower))
   );
 
   let claimedCount = 0;
+  const grants: StaffAccessGrant[] = [];
+  const bizIdSet = new Set<string>();
+
   for (const inviteDoc of snap.docs) {
     const d = inviteDoc.data();
     const businessId = String(d.businessId ?? "");
@@ -156,7 +168,7 @@ export async function claimStaffInvitesForUser(
     const grantRef = doc(db, "staff_access", grantId);
     const existingGrant = await getDoc(grantRef);
 
-    const roleCode = String(d.roleCode ?? "CASHIER");
+    const roleCode = String(d.roleCode ?? "CASHIER") as StaffRoleCode;
     const branchId = typeof d.branchId === "string" ? d.branchId.trim().slice(0, 128) : "";
 
     if (!existingGrant.exists()) {
@@ -197,8 +209,64 @@ export async function claimStaffInvitesForUser(
         updatedAt: serverTimestamp()
       }).catch(() => {});
     }
+
+    grants.push({
+      id: grantId,
+      businessId,
+      ownerUserId,
+      staffUid: firebaseUser.uid,
+      staffEmail: emailLower,
+      staffName: String(d.staffName ?? ""),
+      memberId: inviteDoc.id,
+      roleCode,
+      branchId: branchId || null,
+      active: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    bizIdSet.add(businessId);
   }
-  return claimedCount;
+
+  const businesses: Business[] = [];
+  await Promise.all(
+    Array.from(bizIdSet).map(async (bizId) => {
+      try {
+        const bSnap = await getDoc(doc(db, "businesses", bizId));
+        if (!bSnap.exists()) return;
+        const bd = bSnap.data();
+        businesses.push({
+          id: bSnap.id,
+          ownerUserId: String(bd.ownerUserId ?? ""),
+          name: String(bd.name ?? "Business"),
+          category: String(bd.category ?? "General"),
+          logoUri: typeof bd.logoUri === "string" && bd.logoUri.trim() ? bd.logoUri : null,
+          ownerName: String(bd.ownerName ?? "Owner"),
+          phone: String(bd.phone ?? ""),
+          email: String(bd.email ?? ""),
+          address: String(bd.address ?? ""),
+          country: String(bd.country ?? "Nigeria"),
+          currencyCode: String(bd.currencyCode ?? "NGN"),
+          openingDate: typeof bd.openingDate === "number" ? bd.openingDate : Date.now(),
+          taxRatePercent: typeof bd.taxRatePercent === "number" ? bd.taxRatePercent : 0,
+          taxEnabled: Boolean(bd.taxEnabled ?? false),
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
+      } catch {
+        // ignore unreadable doc
+      }
+    })
+  );
+
+  return { claimedCount, grants, businesses };
+}
+
+export async function claimStaffInvitesForUser(
+  db: Firestore,
+  firebaseUser: User
+): Promise<number> {
+  const result = await claimStaffInvitesAndLoadGrants(db, firebaseUser);
+  return result.claimedCount;
 }
 
 declare module "firebase/auth" {

@@ -374,6 +374,7 @@ class FirestoreSyncService(
                     )
                     if (branchId != null) createGrant["branchId"] = branchId
                     grantRef.set(createGrant).await()
+                    claimed++
                 } else {
                     val updateGrant = mutableMapOf<String, Any>(
                         "memberId" to doc.id,
@@ -394,7 +395,6 @@ class FirestoreSyncService(
                         ).await()
                     }
                 }
-                claimed++
             }
             Result.success(claimed)
         } catch (e: CancellationException) {
@@ -465,6 +465,91 @@ class FirestoreSyncService(
             docs.forEach { dedup[it.id] = it }
         }
         return dedup.values.toList()
+    }
+
+    /**
+     * Fast login gate helper: auto-accepts active staff invitations for verified emails
+     * and persists accessible businesses + core metadata into Room so the app can route
+     * directly to Dashboard without flashing BusinessRegisterScreen.
+     *
+     * Returns Pair(accessibleBusinessCount, newlyClaimedInviteCount).
+     */
+    suspend fun resolveAccessibleBusinessesFast(
+        firebaseUser: FirebaseUser
+    ): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val userId = firebaseUser.uid
+        if (userId.isBlank()) return@withContext Result.success(0 to 0)
+        try {
+            val claimedCount = runCatching { claimStaffInvites(firebaseUser).getOrDefault(0) }
+                .getOrDefault(0)
+
+            val ownedBizDocs = firestore.collection("businesses")
+                .whereEqualTo("ownerUserId", userId)
+                .get().await().documents
+            val staffGrants = runCatching {
+                firestore.collection("staff_access")
+                    .whereEqualTo("staffUid", userId)
+                    .whereEqualTo("active", true)
+                    .get().await().documents
+            }.getOrDefault(emptyList())
+
+            val bizMap = LinkedHashMap<String, DocumentSnapshot>()
+            ownedBizDocs.forEach { bizMap[it.id] = it }
+            staffGrants.mapNotNull { it.getString("businessId")?.takeIf { id -> id.isNotBlank() } }
+                .filter { it !in bizMap }
+                .forEach { grantedBid ->
+                    val doc = runCatching {
+                        firestore.collection("businesses").document(grantedBid).get().await()
+                    }.getOrNull()
+                    if (doc != null && doc.exists()) {
+                        bizMap[doc.id] = doc
+                    }
+                }
+
+            val bizDocs = bizMap.values.toList()
+            val accessibleBusinessIds = bizDocs.map { it.id }
+
+            if (accessibleBusinessIds.isNotEmpty()) {
+                val branches = pullForBusinesses("branches", accessibleBusinessIds)
+                val settings = pullForBusinesses("business_settings", accessibleBusinessIds)
+                val members = pullForBusinesses("business_members", accessibleBusinessIds)
+
+                val pendingBiz = govDao.getPendingRecordIdsForTable("businesses").toSet()
+                val pendingBranches = govDao.getPendingRecordIdsForTable("branches").toSet()
+                val pendingSettings = govDao.getPendingRecordIdsForTable("business_settings").toSet()
+                val pendingMembers = govDao.getPendingRecordIdsForTable("business_members").toSet()
+
+                db.withTransaction {
+                    bizDocs.forEach { d ->
+                        if (d.id !in pendingBiz) {
+                            authDao.insertBusiness(FirestoreMappers.toBusiness(d, userId))
+                        }
+                    }
+                    branches.forEach { d ->
+                        if (d.id !in pendingBranches) {
+                            authDao.insertBranch(FirestoreMappers.toBranch(d))
+                        }
+                    }
+                    settings.forEach { d ->
+                        if (d.id !in pendingSettings) {
+                            authDao.insertBusinessSettings(FirestoreMappers.toBusinessSettings(d))
+                        }
+                    }
+                    members.forEach { d ->
+                        if (d.id !in pendingMembers) {
+                            authDao.insertMember(FirestoreMappers.toBusinessMember(d))
+                        }
+                    }
+                }
+            }
+
+            Result.success(bizDocs.size to claimedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseErrorHandler.handleFirestoreError(e, OperationType.GET, "businesses/$userId")
+            Result.failure(e)
+        }
     }
 
     suspend fun pullAllForUser(userId: String, firebaseUser: FirebaseUser? = null): Result<Int> = withContext(Dispatchers.IO) {

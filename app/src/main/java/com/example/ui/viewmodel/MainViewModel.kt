@@ -622,9 +622,34 @@ class MainViewModel(
                 }
             } else {
                 var hasBizAfterSync = false
+                var newlyClaimedInvites = 0
                 if (firebaseUser != null && firebaseUser.uid == userId) {
-                    var cloudWarning: String? = null
-                    withTimeoutOrNull(4_500L) {
+                    val fastOutcome = withTimeoutOrNull(15_000L) {
+                        authRepo.resolveCloudBusinessesFast(firebaseUser)
+                    }
+                    fastOutcome?.onSuccess { (_, claimed) ->
+                        newlyClaimedInvites = claimed
+                    }
+                    val activeAfter = authRepo.ensureActiveBusinessSelected(userId)
+                    hasBizAfterSync = authRepo.hasBusinessesForUser(userId)
+                    if (hasBizAfterSync && activeAfter != null) {
+                        withTimeoutOrNull(1_500L) {
+                            preferences.first { it.activeBusinessId == activeAfter }
+                            userBusinesses.first { it.isNotEmpty() }
+                        }
+                    }
+                    if (newlyClaimedInvites > 0) {
+                        _uiMessage.value = "Invitation accepted! Opening your team dashboard..."
+                    }
+                }
+                _launchState.value = LaunchState.Ready(
+                    pinLockRequired = pinRequired,
+                    hasBusiness = hasBizAfterSync
+                )
+                // Always run full cloud pull + push registration in the background
+                launch(Dispatchers.IO) {
+                    if (firebaseUser != null && firebaseUser.uid == userId) {
+                        var cloudWarning: String? = null
                         runCatching {
                             authRepo.syncFirebaseGoogleUser(firebaseUser) { msg ->
                                 if (cloudWarning == null) cloudWarning = msg
@@ -639,26 +664,17 @@ class MainViewModel(
                                 authRepo.observeSubscription(userId).first()?.planCode
                             )
                         }
-                        SyncWorker.runSyncPass(app)
-                    } ?: run {
-                        SyncWorker.enqueueImmediateSync(app)
-                    }
-                    val activeAfter = authRepo.ensureActiveBusinessSelected(userId)
-                    hasBizAfterSync = authRepo.hasBusinessesForUser(userId)
-                    if (hasBizAfterSync && activeAfter != null) {
-                        withTimeoutOrNull(800L) {
-                            preferences.first { it.activeBusinessId == activeAfter }
-                            userBusinesses.first { it.isNotEmpty() }
+                        when (val syncOutcome = SyncWorker.runSyncPass(app)) {
+                            is com.example.data.remote.SyncOutcome.Failure -> {
+                                if (cloudWarning == null) cloudWarning = syncOutcome.reason
+                            }
+                            else -> Unit
+                        }
+                        if (!cloudWarning.isNullOrBlank()) {
+                            _uiMessage.value = "Firebase sync notice: $cloudWarning"
                         }
                     }
-                    if (!cloudWarning.isNullOrBlank()) {
-                        _uiMessage.value = "Firebase sync notice: $cloudWarning"
-                    }
                 }
-                _launchState.value = LaunchState.Ready(
-                    pinLockRequired = pinRequired,
-                    hasBusiness = hasBizAfterSync
-                )
             }
         }
         viewModelScope.launch(Dispatchers.IO) {

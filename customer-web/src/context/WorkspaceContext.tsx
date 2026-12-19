@@ -93,7 +93,7 @@ import {
   UserProfile
 } from "@/lib/types";
 import {
-  claimStaffInvitesForUser,
+  claimStaffInvitesAndLoadGrants,
   upsertUserAndEnsureFreeSubscription
 } from "@/lib/workspace-service";
 
@@ -215,6 +215,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [ownedLoaded, setOwnedLoaded] = useState(false);
   const [grantsLoaded, setGrantsLoaded] = useState(false);
+  const [staffClaimsDone, setStaffClaimsDone] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
@@ -366,6 +367,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setAuthLoading(false);
       setOwnedLoaded(true);
       setGrantsLoaded(true);
+      setStaffClaimsDone(true);
       return;
     }
 
@@ -375,20 +377,45 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setAuthLoading(false);
 
       if (user) {
+        setOwnedBusinesses([]);
+        setStaffGrants([]);
+        setStaffBusinesses([]);
+        setUserProfile(null);
+        setActiveSubscription(null);
         setOwnedLoaded(false);
         setGrantsLoaded(false);
+        setStaffClaimsDone(false);
         setSyncing(true);
         Promise.all([
           upsertUserAndEnsureFreeSubscription(activeDb, user).catch((err) => {
             notify(friendlyFirebaseError(err), "error");
           }),
-          claimStaffInvitesForUser(activeDb, user)
-            .then((count) => {
-              if (count > 0) {
-                notify(`Joined ${count} team workspace invite(s).`, "success");
+          claimStaffInvitesAndLoadGrants(activeDb, user)
+            .then(({ claimedCount, grants, businesses: claimedBiz }) => {
+              if (grants.length > 0) {
+                setStaffGrants((prev) => {
+                  const byId = new Map<string, StaffAccessGrant>();
+                  for (const g of prev) byId.set(g.id, g);
+                  for (const g of grants) byId.set(g.id, g);
+                  return Array.from(byId.values());
+                });
+              }
+              if (claimedBiz.length > 0) {
+                setStaffBusinesses((prev) => {
+                  const byId = new Map<string, Business>();
+                  for (const b of prev) byId.set(b.id, b);
+                  for (const b of claimedBiz) byId.set(b.id, b);
+                  return Array.from(byId.values());
+                });
+              }
+              if (claimedCount > 0) {
+                notify(`Invitation accepted! Joined ${claimedCount} team workspace(s).`, "success");
               }
             })
             .catch(() => {})
+            .finally(() => {
+              setStaffClaimsDone(true);
+            })
         ]).finally(() => {
           setSyncing(false);
         });
@@ -400,6 +427,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setActiveSubscription(null);
         setOwnedLoaded(true);
         setGrantsLoaded(true);
+        setStaffClaimsDone(true);
       }
     });
 
@@ -746,11 +774,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const refreshStaffClaims = useCallback(async (): Promise<number> => {
     if (!db || !firebaseUser) return 0;
-    const count = await claimStaffInvitesForUser(db, firebaseUser);
-    if (count > 0) {
-      notify(`Claimed ${count} new business invite(s).`, "success");
+    const { claimedCount, grants, businesses: claimedBiz } =
+      await claimStaffInvitesAndLoadGrants(db, firebaseUser);
+    if (grants.length > 0) {
+      setStaffGrants((prev) => {
+        const byId = new Map<string, StaffAccessGrant>();
+        for (const g of prev) byId.set(g.id, g);
+        for (const g of grants) byId.set(g.id, g);
+        return Array.from(byId.values());
+      });
     }
-    return count;
+    if (claimedBiz.length > 0) {
+      setStaffBusinesses((prev) => {
+        const byId = new Map<string, Business>();
+        for (const b of prev) byId.set(b.id, b);
+        for (const b of claimedBiz) byId.set(b.id, b);
+        return Array.from(byId.values());
+      });
+    }
+    if (claimedCount > 0) {
+      notify(`Invitation accepted! Joined ${claimedCount} business workspace(s).`, "success");
+    }
+    return claimedCount > 0 ? claimedCount : claimedBiz.length;
   }, [db, firebaseUser, notify]);
 
   useEffect(() => {
@@ -821,7 +866,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     configured,
     db,
     authLoading,
-    businessesLoaded: ownedLoaded && grantsLoaded,
+    businessesLoaded: ownedLoaded && grantsLoaded && staffClaimsDone,
     syncing,
     isOnline,
     firebaseUser,

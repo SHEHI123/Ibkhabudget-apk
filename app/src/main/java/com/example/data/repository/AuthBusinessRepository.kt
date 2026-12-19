@@ -191,6 +191,31 @@ class AuthBusinessRepository(
         return Result.success(refreshed)
     }
 
+    suspend fun resolveCloudBusinessesFast(
+        firebaseUser: FirebaseUser
+    ): Result<Pair<Int, Int>> {
+        val email = firebaseUser.email?.trim()?.lowercase()
+            ?: return Result.success(0 to 0)
+        val pendingName = com.example.core.auth.GoogleAuthHelper.peekPendingFullName(email)
+        val displayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: pendingName
+            ?: email.substringBefore("@")
+        val localRes = upsertLocalUserAccount(
+            userId = firebaseUser.uid,
+            fullName = displayName,
+            email = email,
+            phone = firebaseUser.phoneNumber.orEmpty(),
+            avatarUri = firebaseUser.photoUrl?.toString(),
+            emailVerified = firebaseUser.isEmailVerified
+        )
+        if (localRes.isFailure) return Result.failure(localRes.exceptionOrNull()!!)
+
+        val fastRes = firestoreSync?.resolveAccessibleBusinessesFast(firebaseUser)
+            ?: Result.success(0 to 0)
+        ensureActiveBusinessSelected(firebaseUser.uid)
+        return fastRes
+    }
+
     suspend fun refreshStaffClaims(firebaseUser: FirebaseUser?): Result<Int> {
         if (firebaseUser == null) return Result.success(0)
         val claimRes = firestoreSync?.claimStaffInvites(firebaseUser) ?: Result.success(0)
