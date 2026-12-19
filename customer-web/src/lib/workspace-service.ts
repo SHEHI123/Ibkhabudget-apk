@@ -1770,8 +1770,20 @@ export async function fetchOwnedMultiShopMetrics(
     ownedBusinesses.map(async (biz) => {
       try {
         const [salesSnap, expSnap] = await Promise.all([
-          getDocs(query(collection(db, "sales"), where("businessId", "==", biz.id))),
-          getDocs(query(collection(db, "expenses"), where("businessId", "==", biz.id)))
+          getDocs(
+            query(
+              collection(db, "sales"),
+              where("businessId", "==", biz.id),
+              where("ownerUserId", "==", biz.ownerUserId)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, "expenses"),
+              where("businessId", "==", biz.id),
+              where("ownerUserId", "==", biz.ownerUserId)
+            )
+          )
         ]);
         let salesCount = 0;
         let revenueMinor = 0;

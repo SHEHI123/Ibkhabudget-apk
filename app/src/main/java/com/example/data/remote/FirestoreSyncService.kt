@@ -451,16 +451,24 @@ class FirestoreSyncService(
         }
     }
 
-    private suspend fun pullForBusinesses(collection: String, businessIds: List<String>): List<DocumentSnapshot> {
-        if (businessIds.isEmpty()) return emptyList()
+    private suspend fun pullForBusinesses(
+        collection: String,
+        businessOwnerMap: Map<String, String>
+    ): List<DocumentSnapshot> {
+        if (businessOwnerMap.isEmpty()) return emptyList()
         val dedup = LinkedHashMap<String, DocumentSnapshot>()
-        for (bid in businessIds) {
+        for ((bid, ownerId) in businessOwnerMap) {
             val docs = runCatching {
-                firestore.collection(collection)
+                val baseQuery = firestore.collection(collection)
                     .whereEqualTo("businessId", bid)
-                    .get()
-                    .await()
-                    .documents
+                val scopedQuery = if (ownerId.isNotBlank()) {
+                    baseQuery.whereEqualTo("ownerUserId", ownerId)
+                } else {
+                    baseQuery
+                }
+                scopedQuery.get().await().documents
+            }.onFailure { err ->
+                FirebaseErrorHandler.handleFirestoreError(err, OperationType.LIST, "$collection/$bid")
             }.getOrDefault(emptyList())
             docs.forEach { dedup[it.id] = it }
         }
@@ -507,12 +515,14 @@ class FirestoreSyncService(
                 }
 
             val bizDocs = bizMap.values.toList()
-            val accessibleBusinessIds = bizDocs.map { it.id }
+            val businessOwnerMap = bizDocs.associate { d ->
+                d.id to (d.getString("ownerUserId")?.takeIf { it.isNotBlank() } ?: userId)
+            }
 
-            if (accessibleBusinessIds.isNotEmpty()) {
-                val branches = pullForBusinesses("branches", accessibleBusinessIds)
-                val settings = pullForBusinesses("business_settings", accessibleBusinessIds)
-                val members = pullForBusinesses("business_members", accessibleBusinessIds)
+            if (businessOwnerMap.isNotEmpty()) {
+                val branches = pullForBusinesses("branches", businessOwnerMap)
+                val settings = pullForBusinesses("business_settings", businessOwnerMap)
+                val members = pullForBusinesses("business_members", businessOwnerMap)
 
                 val pendingBiz = govDao.getPendingRecordIdsForTable("businesses").toSet()
                 val pendingBranches = govDao.getPendingRecordIdsForTable("branches").toSet()
@@ -635,33 +645,35 @@ class FirestoreSyncService(
                 }
 
             val bizDocs = bizMap.values.toList()
-            val accessibleBusinessIds = bizDocs.map { it.id }
+            val businessOwnerMap = bizDocs.associate { d ->
+                d.id to (d.getString("ownerUserId")?.takeIf { it.isNotBlank() } ?: userId)
+            }
 
-            val branches = pullForBusinesses("branches", accessibleBusinessIds)
-            val settings = pullForBusinesses("business_settings", accessibleBusinessIds)
-            val members = pullForBusinesses("business_members", accessibleBusinessIds)
-            val categories = pullForBusinesses("categories", accessibleBusinessIds)
-            val expCats = pullForBusinesses("expense_categories", accessibleBusinessIds)
-            val products = pullForBusinesses("products", accessibleBusinessIds)
-            val customers = pullForBusinesses("customers", accessibleBusinessIds)
-            val suppliers = pullForBusinesses("suppliers", accessibleBusinessIds)
-            val sales = pullForBusinesses("sales", accessibleBusinessIds)
-            val saleItems = pullForBusinesses("sale_items", accessibleBusinessIds)
-            val salePayments = pullForBusinesses("sale_payments", accessibleBusinessIds)
-            val purchases = pullForBusinesses("purchases", accessibleBusinessIds)
-            val purchaseItems = pullForBusinesses("purchase_items", accessibleBusinessIds)
-            val supPayments = pullForBusinesses("supplier_payments", accessibleBusinessIds)
-            val debts = pullForBusinesses("customer_debts", accessibleBusinessIds)
-            val debtPayments = pullForBusinesses("debt_payments", accessibleBusinessIds)
-            val movements = pullForBusinesses("stock_movements", accessibleBusinessIds)
-            val expenses = pullForBusinesses("expenses", accessibleBusinessIds)
-            val cashTx = pullForBusinesses("cash_transactions", accessibleBusinessIds)
-            val returns = pullForBusinesses("returns", accessibleBusinessIds)
-            val notifications = pullForBusinesses("notifications", accessibleBusinessIds)
-            val audits = pullForBusinesses("audit_logs", accessibleBusinessIds)
-            val branchTransfers = pullForBusinesses("branch_transfers", accessibleBusinessIds)
-            val cashShifts = pullForBusinesses("cash_shifts", accessibleBusinessIds)
-            val quotes = pullForBusinesses("quotes", accessibleBusinessIds)
+            val branches = pullForBusinesses("branches", businessOwnerMap)
+            val settings = pullForBusinesses("business_settings", businessOwnerMap)
+            val members = pullForBusinesses("business_members", businessOwnerMap)
+            val categories = pullForBusinesses("categories", businessOwnerMap)
+            val expCats = pullForBusinesses("expense_categories", businessOwnerMap)
+            val products = pullForBusinesses("products", businessOwnerMap)
+            val customers = pullForBusinesses("customers", businessOwnerMap)
+            val suppliers = pullForBusinesses("suppliers", businessOwnerMap)
+            val sales = pullForBusinesses("sales", businessOwnerMap)
+            val saleItems = pullForBusinesses("sale_items", businessOwnerMap)
+            val salePayments = pullForBusinesses("sale_payments", businessOwnerMap)
+            val purchases = pullForBusinesses("purchases", businessOwnerMap)
+            val purchaseItems = pullForBusinesses("purchase_items", businessOwnerMap)
+            val supPayments = pullForBusinesses("supplier_payments", businessOwnerMap)
+            val debts = pullForBusinesses("customer_debts", businessOwnerMap)
+            val debtPayments = pullForBusinesses("debt_payments", businessOwnerMap)
+            val movements = pullForBusinesses("stock_movements", businessOwnerMap)
+            val expenses = pullForBusinesses("expenses", businessOwnerMap)
+            val cashTx = pullForBusinesses("cash_transactions", businessOwnerMap)
+            val returns = pullForBusinesses("returns", businessOwnerMap)
+            val notifications = pullForBusinesses("notifications", businessOwnerMap)
+            val audits = pullForBusinesses("audit_logs", businessOwnerMap)
+            val branchTransfers = pullForBusinesses("branch_transfers", businessOwnerMap)
+            val cashShifts = pullForBusinesses("cash_shifts", businessOwnerMap)
+            val quotes = pullForBusinesses("quotes", businessOwnerMap)
 
             val pendingBiz = govDao.getPendingRecordIdsForTable("businesses").toSet()
             val pendingBranches = govDao.getPendingRecordIdsForTable("branches").toSet()

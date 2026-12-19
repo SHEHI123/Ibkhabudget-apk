@@ -637,7 +637,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const bid = activeBusiness.id;
+    const ownerUid = activeBusiness.ownerUserId;
     const unsubs: Array<() => void> = [];
+
+    const buildScopedQuery = (colName: string) =>
+      ownerUid
+        ? query(
+            collection(db, colName),
+            where("businessId", "==", bid),
+            where("ownerUserId", "==", ownerUid)
+          )
+        : query(collection(db, colName), where("businessId", "==", bid));
 
     const watchBiz = <T,>(
       colName: string,
@@ -645,7 +655,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setter: React.Dispatch<React.SetStateAction<T[]>>,
       sortDescField?: keyof T
     ) => {
-      const q = query(collection(db, colName), where("businessId", "==", bid));
+      const q = buildScopedQuery(colName);
       unsubs.push(
         onSnapshot(
           q,
@@ -656,7 +666,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             }
             setter(list);
           },
-          () => {}
+          (err) => {
+            console.warn(`[IBKHABUDGET] Snapshot error for ${colName}:`, err?.message || err);
+          }
         )
       );
     };
@@ -664,11 +676,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     watchBiz("branches", mapBranch, setBranches);
     unsubs.push(
       onSnapshot(
-        query(collection(db, "business_settings"), where("businessId", "==", bid)),
+        buildScopedQuery("business_settings"),
         (snap) => {
           setBusinessSettings(snap.docs[0] ? mapBusinessSettings(snap.docs[0]) : null);
         },
-        () => {}
+        (err) => {
+          console.warn(
+            "[IBKHABUDGET] Snapshot error for business_settings:",
+            err?.message || err
+          );
+        }
       )
     );
     watchBiz("business_members", mapBusinessMember, setMembers);
@@ -698,7 +715,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [db, firebaseUser, activeBusiness?.id]);
+  }, [db, firebaseUser, activeBusiness?.id, activeBusiness?.ownerUserId]);
 
   // Keep activeBranch valid for the active business & staff branch assignment
   const activeGrant = useMemo(

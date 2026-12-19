@@ -617,9 +617,12 @@ test("Multi-user staff invite claim, email verification guard, and role-based pe
     })
   );
 
-  // Cashier Charlie can read business doc & list products by businessId
+  // Cashier Charlie can read business doc & list products by businessId (with or without ownerUserId)
   await assertSucceeds(charlieDb.collection("businesses").doc(bizId).get());
   await assertSucceeds(charlieDb.collection("products").where("businessId", "==", bizId).get());
+  await assertSucceeds(
+    charlieDb.collection("products").where("businessId", "==", bizId).where("ownerUserId", "==", ALICE_UID).get()
+  );
 
   // Non-member Bob still gets denied
   await assertFails(bobDb.collection("businesses").doc(bizId).get());
