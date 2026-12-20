@@ -18,11 +18,10 @@ import {
   getFirebaseClient,
   hasBrowserFirebaseOverride
 } from "@/lib/firebase";
-import { upsertUserAndEnsureFreeSubscription } from "@/lib/workspace-service";
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { configured, db, firebaseUser, businesses, authLoading, businessesLoaded, notify } =
+  const { configured, firebaseUser, businesses, authLoading, businessesLoaded, notify } =
     useWorkspace();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -31,8 +30,11 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!authLoading && firebaseUser && businessesLoaded) {
-      router.replace(businesses.length > 0 ? "/app" : "/onboarding");
+    if (authLoading || !firebaseUser) return;
+    if (businesses.length > 0) {
+      router.replace("/app");
+    } else if (businessesLoaded) {
+      router.replace("/onboarding");
     }
   }, [authLoading, firebaseUser, businessesLoaded, businesses.length, router]);
 
@@ -54,7 +56,7 @@ export default function RegisterPage() {
   async function handleEmailRegister(e: React.FormEvent) {
     e.preventDefault();
     const client = getFirebaseClient();
-    if (!client.auth || !db) return;
+    if (!client.auth) return;
     if (password.length < 6) {
       setError("Password must be at least 6 characters.");
       return;
@@ -66,8 +68,8 @@ export default function RegisterPage() {
       if (fullName.trim()) {
         await updateProfile(cred.user, { displayName: fullName.trim() });
       }
-      await upsertUserAndEnsureFreeSubscription(db, cred.user, fullName.trim());
-      notify("Account created! Opening your workspace...", "success");
+      notify("Account created!", "success");
+      router.replace("/onboarding");
     } catch (err) {
       setError(friendlyFirebaseError(err));
     } finally {
@@ -88,14 +90,10 @@ export default function RegisterPage() {
         {!configured ? (
           <FirebaseNotConfiguredNotice />
         ) : firebaseUser ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-brand-border bg-white p-10 text-center shadow-lg dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-            <BrandLogoMark size={48} />
-            <div className="mt-4 flex items-center gap-2 text-sm font-semibold text-brand-deep dark:text-white">
-              <Loader2 className="h-4 w-4 animate-spin text-brand-emerald" />
-              Preparing your workspace...
-            </div>
-            <p className="mt-1 text-xs text-brand-muted dark:text-brand-darkMuted">
-              Checking your businesses and any pending team invitations
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <Loader2 className="h-7 w-7 animate-spin text-brand-emerald" />
+            <p className="mt-3 text-sm font-semibold text-brand-deep dark:text-white">
+              Opening your dashboard...
             </p>
           </div>
         ) : (

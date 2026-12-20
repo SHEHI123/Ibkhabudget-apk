@@ -310,7 +310,7 @@ export async function registerBusinessWithDefaults(
     maxBusinessesAllowed: number;
     currentBusinessCount: number;
   }
-): Promise<{ businessId: string; branchId: string }> {
+): Promise<{ businessId: string; branchId: string; business: Business }> {
   if (!params.name.trim()) throw new Error("Business name is required.");
   if (params.currentBusinessCount >= params.maxBusinessesAllowed) {
     throw new Error(
@@ -323,21 +323,32 @@ export async function registerBusinessWithDefaults(
   const settingsId = newUuid();
   const memberId = newUuid();
   const batch = writeBatch(db);
+  const nowMs = Date.now();
 
   const logo = cleanOptUri(params.logoUri);
+  const cleanName = params.name.trim().slice(0, 120);
+  const cleanCategory = (params.category.trim() || "General").slice(0, 80);
+  const cleanOwnerName = (params.ownerName.trim() || "Owner").slice(0, 120);
+  const cleanPhone = params.phone.trim().slice(0, 40);
+  const cleanEmail = (params.email.trim() || params.ownerEmail).slice(0, 200);
+  const cleanAddress = params.address.trim().slice(0, 300);
+  const cleanCountry = (params.country.trim() || "Nigeria").slice(0, 80);
+  const cleanCurrency = (params.currencyCode.trim() || "NGN").slice(0, 10);
+  const cleanTaxRate = params.taxEnabled ? Math.min(100, Math.max(0, params.taxRatePercent)) : 0;
+
   batch.set(doc(db, "businesses", businessId), {
     ownerUserId: params.ownerUserId,
-    name: params.name.trim().slice(0, 120),
-    category: (params.category.trim() || "General").slice(0, 80),
+    name: cleanName,
+    category: cleanCategory,
     ...(logo ? { logoUri: logo } : {}),
-    ownerName: (params.ownerName.trim() || "Owner").slice(0, 120),
-    phone: params.phone.trim().slice(0, 40),
-    email: (params.email.trim() || params.ownerEmail).slice(0, 200),
-    address: params.address.trim().slice(0, 300),
-    country: (params.country.trim() || "Nigeria").slice(0, 80),
-    currencyCode: (params.currencyCode.trim() || "NGN").slice(0, 10),
-    openingDate: Date.now(),
-    taxRatePercent: params.taxEnabled ? Math.min(100, Math.max(0, params.taxRatePercent)) : 0,
+    ownerName: cleanOwnerName,
+    phone: cleanPhone,
+    email: cleanEmail,
+    address: cleanAddress,
+    country: cleanCountry,
+    currencyCode: cleanCurrency,
+    openingDate: nowMs,
+    taxRatePercent: cleanTaxRate,
     taxEnabled: params.taxEnabled,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
@@ -422,7 +433,25 @@ export async function registerBusinessWithDefaults(
   });
 
   await batch.commit();
-  return { businessId, branchId };
+  const business: Business = {
+    id: businessId,
+    ownerUserId: params.ownerUserId,
+    name: cleanName,
+    category: cleanCategory,
+    logoUri: logo ?? null,
+    ownerName: cleanOwnerName,
+    phone: cleanPhone,
+    email: cleanEmail,
+    address: cleanAddress,
+    country: cleanCountry,
+    currencyCode: cleanCurrency,
+    openingDate: nowMs,
+    taxRatePercent: cleanTaxRate,
+    taxEnabled: params.taxEnabled,
+    createdAt: nowMs,
+    updatedAt: nowMs
+  };
+  return { businessId, branchId, business };
 }
 
 export async function updateBusinessProfileAndSettings(

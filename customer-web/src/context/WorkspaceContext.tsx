@@ -129,6 +129,7 @@ interface WorkspaceContextValue {
   branchFilterMode: "ACTIVE" | "ALL";
   setBranchFilterMode: (mode: "ACTIVE" | "ALL") => void;
   setActiveBusinessId: (businessId: string) => void;
+  addOwnedBusiness: (business: Business) => void;
   setActiveBranchId: (branchId: string) => void;
   branches: Branch[];
   businessSettings: BusinessSettings | null;
@@ -218,6 +219,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [staffClaimsDone, setStaffClaimsDone] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
+  const authEpochRef = React.useRef(0);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -352,6 +354,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const addOwnedBusiness = useCallback((business: Business) => {
+    setOwnedBusinesses((prev) => {
+      if (prev.some((b) => b.id === business.id)) return prev;
+      return [business, ...prev];
+    });
+    setOwnedLoaded(true);
+    setActiveBusinessIdState(business.id);
+    setActiveOperatorIdState("");
+    if (typeof window !== "undefined") {
+      localStorage.setItem(PREF_BIZ_KEY, business.id);
+      localStorage.removeItem(PREF_OPERATOR_KEY);
+    }
+  }, []);
+
   const setActiveBranchId = useCallback((branchId: string) => {
     setActiveBranchIdState(branchId);
     if (typeof window !== "undefined") localStorage.setItem(PREF_BRANCH_KEY, branchId);
@@ -372,7 +388,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const activeDb = client.db;
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearSafetyTimer = () => {
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+    };
+
     const unsub = onAuthStateChanged(client.auth, (user) => {
+      clearSafetyTimer();
+      const epoch = ++authEpochRef.current;
       setFirebaseUser(user);
       setAuthLoading(false);
 
@@ -384,40 +411,63 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setActiveSubscription(null);
         setOwnedLoaded(false);
         setGrantsLoaded(false);
-        setStaffClaimsDone(false);
+        // Unverified email accounts cannot claim staff invites yet — don't stall redirect on them
+        setStaffClaimsDone(!user.emailVerified);
         setSyncing(true);
+
+        // Safety timeout so slow networks never trap users on a loading screen
+        safetyTimer = setTimeout(() => {
+          if (authEpochRef.current !== epoch) return;
+          setOwnedLoaded(true);
+          setGrantsLoaded(true);
+          setStaffClaimsDone(true);
+        }, 3000);
+
         Promise.all([
           upsertUserAndEnsureFreeSubscription(activeDb, user).catch((err) => {
-            notify(friendlyFirebaseError(err), "error");
+            if (authEpochRef.current === epoch) {
+              notify(friendlyFirebaseError(err), "error");
+            }
           }),
-          claimStaffInvitesAndLoadGrants(activeDb, user)
-            .then(({ claimedCount, grants, businesses: claimedBiz }) => {
-              if (grants.length > 0) {
-                setStaffGrants((prev) => {
-                  const byId = new Map<string, StaffAccessGrant>();
-                  for (const g of prev) byId.set(g.id, g);
-                  for (const g of grants) byId.set(g.id, g);
-                  return Array.from(byId.values());
-                });
-              }
-              if (claimedBiz.length > 0) {
-                setStaffBusinesses((prev) => {
-                  const byId = new Map<string, Business>();
-                  for (const b of prev) byId.set(b.id, b);
-                  for (const b of claimedBiz) byId.set(b.id, b);
-                  return Array.from(byId.values());
-                });
-              }
-              if (claimedCount > 0) {
-                notify(`Invitation accepted! Joined ${claimedCount} team workspace(s).`, "success");
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              setStaffClaimsDone(true);
-            })
+          user.emailVerified
+            ? claimStaffInvitesAndLoadGrants(activeDb, user)
+                .then(({ claimedCount, grants, businesses: claimedBiz }) => {
+                  if (authEpochRef.current !== epoch) return;
+                  if (grants.length > 0) {
+                    setStaffGrants((prev) => {
+                      const byId = new Map<string, StaffAccessGrant>();
+                      for (const g of prev) byId.set(g.id, g);
+                      for (const g of grants) byId.set(g.id, g);
+                      return Array.from(byId.values());
+                    });
+                  }
+                  if (claimedBiz.length > 0) {
+                    setStaffBusinesses((prev) => {
+                      const byId = new Map<string, Business>();
+                      for (const b of prev) byId.set(b.id, b);
+                      for (const b of claimedBiz) byId.set(b.id, b);
+                      return Array.from(byId.values());
+                    });
+                  }
+                  if (claimedCount > 0) {
+                    notify(
+                      `Invitation accepted! Joined ${claimedCount} team workspace(s).`,
+                      "success"
+                    );
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  if (authEpochRef.current === epoch) {
+                    setStaffClaimsDone(true);
+                  }
+                })
+            : Promise.resolve()
         ]).finally(() => {
-          setSyncing(false);
+          if (authEpochRef.current === epoch) {
+            clearSafetyTimer();
+            setSyncing(false);
+          }
         });
       } else {
         setUserProfile(null);
@@ -431,7 +481,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }
     });
 
-    return () => unsub();
+    return () => {
+      clearSafetyTimer();
+      unsub();
+    };
   }, [notify]);
 
   // Listen for user's profile, owned businesses, staff_access grants, plans, billing & support
@@ -883,7 +936,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     configured,
     db,
     authLoading,
-    businessesLoaded: ownedLoaded && grantsLoaded && staffClaimsDone,
+    businessesLoaded:
+      businesses.length > 0 || (ownedLoaded && grantsLoaded && staffClaimsDone),
     syncing,
     isOnline,
     firebaseUser,
@@ -903,6 +957,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     branchFilterMode,
     setBranchFilterMode,
     setActiveBusinessId,
+    addOwnedBusiness,
     setActiveBranchId,
     branches,
     businessSettings,

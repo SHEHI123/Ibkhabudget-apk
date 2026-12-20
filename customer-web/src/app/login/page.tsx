@@ -25,8 +25,11 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!authLoading && firebaseUser && businessesLoaded) {
-      router.replace(businesses.length > 0 ? "/app" : "/onboarding");
+    if (authLoading || !firebaseUser) return;
+    if (businesses.length > 0) {
+      router.replace("/app");
+    } else if (businessesLoaded) {
+      router.replace("/onboarding");
     }
   }, [authLoading, firebaseUser, businessesLoaded, businesses.length, router]);
 
@@ -74,14 +77,10 @@ export default function LoginPage() {
         {!configured ? (
           <FirebaseNotConfiguredNotice />
         ) : firebaseUser ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-brand-border bg-white p-10 text-center shadow-lg dark:border-brand-darkBorder dark:bg-brand-darkSurface">
-            <BrandLogoMark size={48} />
-            <div className="mt-4 flex items-center gap-2 text-sm font-semibold text-brand-deep dark:text-white">
-              <Loader2 className="h-4 w-4 animate-spin text-brand-emerald" />
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <Loader2 className="h-7 w-7 animate-spin text-brand-emerald" />
+            <p className="mt-3 text-sm font-semibold text-brand-deep dark:text-white">
               Opening your dashboard...
-            </div>
-            <p className="mt-1 text-xs text-brand-muted dark:text-brand-darkMuted">
-              Checking your businesses and any pending team invitations
             </p>
           </div>
         ) : (

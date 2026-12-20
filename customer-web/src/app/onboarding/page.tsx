@@ -33,6 +33,7 @@ function OnboardingContent() {
     staffGrants,
     entitlements,
     setActiveBusinessId,
+    addOwnedBusiness,
     refreshStaffClaims,
     notify,
     logout
@@ -97,7 +98,7 @@ function OnboardingContent() {
     if (!db || !firebaseUser) return;
     setBusy(true);
     try {
-      const { businessId } = await registerBusinessWithDefaults(db, {
+      const { businessId, business } = await registerBusinessWithDefaults(db, {
         ownerUserId: firebaseUser.uid,
         ownerName: userProfile?.fullName || firebaseUser.displayName || "Owner",
         ownerEmail: firebaseUser.email || email,
@@ -114,6 +115,7 @@ function OnboardingContent() {
         maxBusinessesAllowed: maxBusinesses,
         currentBusinessCount: ownedCount
       });
+      addOwnedBusiness(business);
       setActiveBusinessId(businessId);
       notify("Business registered and synced to Firebase!", "success");
       router.replace("/app");
@@ -131,11 +133,8 @@ function OnboardingContent() {
           <BrandLogoMark size={48} />
           <div className="flex items-center gap-2 text-sm font-semibold text-brand-deep dark:text-white">
             <Loader2 className="h-4 w-4 animate-spin text-brand-emerald" />
-            Checking your workspace &amp; team invitations...
+            Opening your dashboard...
           </div>
-          <p className="text-xs text-brand-muted dark:text-brand-darkMuted">
-            You will be taken straight to your dashboard automatically.
-          </p>
         </div>
       </div>
     );
