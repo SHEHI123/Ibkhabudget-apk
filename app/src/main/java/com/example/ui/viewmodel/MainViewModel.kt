@@ -624,7 +624,7 @@ class MainViewModel(
                 var hasBizAfterSync = false
                 var newlyClaimedInvites = 0
                 if (firebaseUser != null && firebaseUser.uid == userId) {
-                    val fastOutcome = withTimeoutOrNull(15_000L) {
+                    val fastOutcome = withTimeoutOrNull(4_000L) {
                         authRepo.resolveCloudBusinessesFast(firebaseUser)
                     }
                     fastOutcome?.onSuccess { (_, claimed) ->

@@ -25,6 +25,11 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    router.prefetch("/app");
+    router.prefetch("/onboarding");
+  }, [router]);
+
+  useEffect(() => {
     if (authLoading || !firebaseUser) return;
     if (businesses.length > 0) {
       router.replace("/app");

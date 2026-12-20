@@ -53,6 +53,10 @@ function OnboardingContent() {
   const [checkingInvites, setCheckingInvites] = useState(false);
 
   useEffect(() => {
+    router.prefetch("/app");
+  }, [router]);
+
+  useEffect(() => {
     if (!authLoading && !firebaseUser) {
       router.replace("/login");
     }
