@@ -58,6 +58,23 @@ export function hasBrowserFirebaseOverride(): boolean {
   return Boolean(override.apiKey);
 }
 
+function cleanAuthDomain(raw?: unknown): string {
+  const cleaned = cleanConfigValue(raw)
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return "";
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.trim().toLowerCase();
+    const stripWww = (h: string) => h.replace(/^www\./, "");
+    if (host && stripWww(host) === stripWww(cleaned)) {
+      return host;
+    }
+  }
+  return cleaned;
+}
+
 function getEffectiveFirebaseConfig() {
   const override = readBrowserOverride();
   const envApiKey = cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_API_KEY);
@@ -65,7 +82,7 @@ function getEffectiveFirebaseConfig() {
   return {
     apiKey: envApiKey || override.apiKey || "",
     authDomain:
-      cleanConfigValue(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN) ||
+      cleanAuthDomain(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN) ||
       `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
     projectId: FIREBASE_PROJECT_ID,
     storageBucket:
