@@ -1224,6 +1224,133 @@ export async function addStaffMemberRecord(
   });
 }
 
+export async function createStaffMemberWithLoginAccount(
+  db: Firestore,
+  ownerUser: User,
+  params: {
+    ownerUserId: string;
+    businessId: string;
+    branchId: string;
+    staffName: string;
+    staffEmail: string;
+    staffPhone: string;
+    password: string;
+    roleCode: StaffRoleCode;
+    operatorPinHash?: string;
+    planCode: string;
+    activeStaffCount: number;
+    maxStaffAllowed?: number;
+  },
+  createSecondaryAuthUser: (name: string, email: string, password: string) => Promise<string>
+): Promise<{ staffUid: string; memberId: string }> {
+  const cleanName = params.staffName.trim().slice(0, 120);
+  const cleanEmail = params.staffEmail.trim().toLowerCase().slice(0, 200);
+  const cleanPhone = params.staffPhone.trim().slice(0, 40);
+  const cleanBranchId = params.branchId.trim().slice(0, 128);
+
+  if (!cleanName) throw new Error("Staff name is required.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Enter a valid staff email address.");
+  }
+  if (params.password.length < 6) {
+    throw new Error("Staff password must be at least 6 characters.");
+  }
+  if (params.roleCode === "OWNER") {
+    throw new Error("Cannot create another Owner account here.");
+  }
+
+  const fallbackMax =
+    params.planCode === "FREE"
+      ? 2
+      : params.planCode === "STARTER"
+        ? 5
+        : planLimit(params.planCode);
+  const maxStaff =
+    typeof params.maxStaffAllowed === "number" ? params.maxStaffAllowed : fallbackMax;
+  if (maxStaff > 0 && params.activeStaffCount >= maxStaff) {
+    throw new Error(
+      `Staff limit (${maxStaff} active members) reached on ${params.planCode} plan. Upgrade to add more staff.`
+    );
+  }
+
+  // Try privileged server API first (marks emailVerified: true and writes all docs atomically)
+  const idToken = await ownerUser.getIdToken();
+  let useClientFallback = false;
+  try {
+    const res = await fetch("/api/staff/create", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        businessId: params.businessId,
+        staffName: cleanName,
+        staffEmail: cleanEmail,
+        staffPhone: cleanPhone,
+        password: params.password,
+        roleCode: params.roleCode,
+        branchId: cleanBranchId,
+        operatorPinHash: params.operatorPinHash ?? ""
+      })
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      code?: string;
+      error?: string;
+      staffUid?: string;
+      memberId?: string;
+    };
+
+    if (res.ok && data.ok && data.staffUid && data.memberId) {
+      return { staffUid: data.staffUid, memberId: data.memberId };
+    }
+    if (res.status === 503 && data.code === "ADMIN_NOT_CONFIGURED") {
+      useClientFallback = true;
+    } else {
+      throw new Error(data.error || "Could not create staff login account.");
+    }
+  } catch (err) {
+    if (err instanceof TypeError) {
+      useClientFallback = true;
+    } else if (!useClientFallback) {
+      throw err;
+    }
+  }
+
+  // Fallback when server Admin credentials aren't configured: isolated secondary Firebase App
+  const staffUid = await createSecondaryAuthUser(cleanName, cleanEmail, params.password);
+  const memberId = newUuid();
+  const batch = writeBatch(db);
+  batch.set(doc(db, "business_members", memberId), {
+    ownerUserId: params.ownerUserId,
+    businessId: params.businessId,
+    userId: staffUid,
+    staffName: cleanName,
+    staffEmail: cleanEmail,
+    staffPhone: cleanPhone,
+    roleCode: params.roleCode,
+    ...(cleanBranchId ? { branchId: cleanBranchId } : {}),
+    ...(params.operatorPinHash ? { operatorPinHash: params.operatorPinHash.slice(0, 128) } : {}),
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  batch.set(doc(db, "staff_access", `${params.businessId}_${staffUid}`), {
+    businessId: params.businessId,
+    ownerUserId: params.ownerUserId,
+    staffUid,
+    memberId,
+    roleCode: params.roleCode,
+    ...(cleanBranchId ? { branchId: cleanBranchId } : {}),
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+  return { staffUid, memberId };
+}
+
 function planLimit(planCode: string): number {
   return planCode === "PROFESSIONAL" ? 20 : -1;
 }

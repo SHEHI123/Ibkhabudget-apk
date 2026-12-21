@@ -614,7 +614,8 @@ class AuthBusinessRepository(
         branchId: String?,
         actorName: String,
         pinCode: String = "",
-        actorRole: String = "OWNER"
+        actorRole: String = "OWNER",
+        linkedUserId: String? = null
     ): Result<Unit> {
         if (staffName.isBlank()) return Result.failure(IllegalArgumentException("Staff name is required"))
         val normalizedEmail = staffEmail.trim().lowercase()
@@ -626,6 +627,7 @@ class AuthBusinessRepository(
             return Result.failure(IllegalArgumentException("Operator PIN must be 4 to 6 digits"))
         }
         val pinHash = if (cleanPin.isNotEmpty()) SecurityUtils.sha256Hex(cleanPin) else null
+        val cleanLinkedUid = linkedUserId?.trim()?.takeIf { it.isNotEmpty() }
 
         val biz = authDao.getBusiness(businessId)
         val sub = biz?.let { govDao.getSubscriptionForUser(it.ownerUserId) }
@@ -644,6 +646,7 @@ class AuthBusinessRepository(
         val member = BusinessMemberEntity(
             id = SecurityUtils.newUuid(),
             businessId = businessId,
+            userId = cleanLinkedUid,
             staffName = staffName.trim(),
             staffEmail = normalizedEmail,
             staffPhone = staffPhone.trim(),
@@ -659,7 +662,11 @@ class AuthBusinessRepository(
             action = "STAFF_ADDED",
             entityType = "business_members",
             entityId = member.id,
-            details = "Added ${member.staffName} as $roleCode"
+            details = if (cleanLinkedUid != null) {
+                "Added ${member.staffName} as $roleCode with login account"
+            } else {
+                "Added ${member.staffName} as $roleCode"
+            }
         )
         db.withTransaction {
             authDao.insertMember(member)
@@ -671,6 +678,7 @@ class AuthBusinessRepository(
                 operation = "UPSERT",
                 payloadJson = buildJsonObject {
                     put("businessId", businessId)
+                    if (cleanLinkedUid != null) put("userId", cleanLinkedUid)
                     put("staffName", member.staffName)
                     put("staffEmail", member.staffEmail)
                     put("staffPhone", member.staffPhone)
@@ -694,6 +702,17 @@ class AuthBusinessRepository(
                     put("entityId", audit.entityId)
                     put("details", audit.details)
                 }.toString()
+            )
+        }
+        if (cleanLinkedUid != null && biz != null) {
+            firestoreSync?.syncStaffAccessGrant(
+                businessId = businessId,
+                ownerUserId = biz.ownerUserId,
+                staffUid = cleanLinkedUid,
+                memberId = member.id,
+                roleCode = roleCode,
+                branchId = branchId,
+                active = true
             )
         }
         onScheduleSync()

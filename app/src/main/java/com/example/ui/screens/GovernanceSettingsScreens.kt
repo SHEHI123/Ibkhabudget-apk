@@ -90,9 +90,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
+import com.example.core.auth.GoogleAuthHelper
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -356,10 +358,22 @@ fun StaffManagementScreen(
     var editingMember by remember { mutableStateOf<BusinessMemberEntity?>(null) }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
+    var loginPassword by remember { mutableStateOf("") }
+    var showLoginPassword by remember { mutableStateOf(false) }
     var phone by remember { mutableStateOf("") }
     var pinCode by remember { mutableStateOf("") }
     var clearPin by remember { mutableStateOf(false) }
     var roleCode by remember { mutableStateOf("CASHIER") }
+    var savingStaff by remember { mutableStateOf(false) }
+
+    // Ephemeral in-memory credentials shown once after creation (never stored in DB)
+    var createdStaffName by remember { mutableStateOf<String?>(null) }
+    var createdStaffEmail by remember { mutableStateOf("") }
+    var createdStaffPassword by remember { mutableStateOf("") }
+    var createdStaffRole by remember { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     var showShiftDialog by remember { mutableStateOf(false) }
     var pinPromptMember by remember { mutableStateOf<BusinessMemberEntity?>(null) }
@@ -393,6 +407,8 @@ fun StaffManagementScreen(
                         editingMember = null
                         name = ""
                         email = ""
+                        loginPassword = ""
+                        showLoginPassword = false
                         phone = ""
                         pinCode = ""
                         clearPin = false
@@ -628,11 +644,33 @@ fun StaffManagementScreen(
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        label = { Text("Google Email (for cloud invite)") },
+                        label = { Text(if (isEditing) "Login Email" else "Login Email *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("staff_email_input")
                     )
+                    if (!isEditing) {
+                        OutlinedTextField(
+                            value = loginPassword,
+                            onValueChange = { loginPassword = it },
+                            label = { Text("Login Password (min 6 chars, optional)") },
+                            supportingText = {
+                                Text("Creates an instant login so staff can sign in right away on phone or web. Leave blank for Google invite.")
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = if (showLoginPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { showLoginPassword = !showLoginPassword },
+                                    modifier = Modifier.testTag("toggle_staff_password_visibility")
+                                ) {
+                                    Text(if (showLoginPassword) "Hide" else "Show")
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("staff_password_input")
+                        )
+                    }
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { phone = it },
@@ -683,51 +721,157 @@ fun StaffManagementScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val bizId = biz?.id ?: return@Button
-                    val target = editingMember
-                    scope.launch {
-                        val res = if (target == null) {
-                            viewModel.authRepo.addStaffMember(
-                                businessId = bizId,
-                                staffName = name,
-                                staffEmail = email,
-                                staffPhone = phone,
-                                roleCode = roleCode,
-                                branchId = branches.firstOrNull()?.id,
-                                actorName = activeOperatorName,
-                                pinCode = pinCode,
-                                actorRole = currentRoleCode
-                            )
-                        } else {
-                            viewModel.authRepo.updateStaffMember(
-                                businessId = bizId,
-                                memberId = target.id,
-                                staffName = name,
-                                staffEmail = email,
-                                staffPhone = phone,
-                                roleCode = roleCode,
-                                branchId = target.branchId ?: branches.firstOrNull()?.id,
-                                pinCode = pinCode,
-                                clearPin = clearPin,
-                                actorName = activeOperatorName,
-                                actorRole = currentRoleCode
-                            )
-                        }
-                        withContext(Dispatchers.Main) {
-                            res.onSuccess {
-                                name = ""; email = ""; phone = ""; pinCode = ""; clearPin = false
-                                editingMember = null
-                                showStaffDialog = false
-                                viewModel.showMessage(if (target == null) "Staff member added" else "Staff member updated")
-                            }.onFailure { err ->
-                                viewModel.showMessage(err.message ?: "Failed to save staff member")
+                Button(
+                    enabled = !savingStaff,
+                    onClick = {
+                        val bizId = biz?.id ?: return@Button
+                        val target = editingMember
+                        val rawPassword = loginPassword
+                        val rawName = name.trim()
+                        val rawEmail = email.trim().lowercase()
+                        val rawRole = roleCode
+                        if (target == null && rawPassword.isNotEmpty()) {
+                            if (rawEmail.isBlank()) {
+                                viewModel.showMessage("Enter the staff member's login email address.")
+                                return@Button
+                            }
+                            if (rawPassword.length < 6) {
+                                viewModel.showMessage("Staff password must be at least 6 characters.")
+                                return@Button
+                            }
+                            if (members.size >= maxStaff) {
+                                viewModel.showMessage("Staff limit ($maxStaff) reached on your ${entitlements.effectivePlan.name}. Upgrade to add more staff.")
+                                return@Button
                             }
                         }
-                    }
-                }) { Text(if (isEditing) "Save" else "Add") }
+                        savingStaff = true
+                        scope.launch {
+                            var linkedUid: String? = null
+                            if (target == null && rawPassword.isNotEmpty()) {
+                                val authRes = GoogleAuthHelper.createStaffAuthAccount(
+                                    context = context,
+                                    fullName = rawName,
+                                    email = rawEmail,
+                                    password = rawPassword
+                                )
+                                if (authRes.isFailure) {
+                                    withContext(Dispatchers.Main) {
+                                        savingStaff = false
+                                        viewModel.showMessage(authRes.exceptionOrNull()?.message ?: "Could not create staff login account")
+                                    }
+                                    return@launch
+                                }
+                                linkedUid = authRes.getOrNull()
+                            }
+                            val res = if (target == null) {
+                                viewModel.authRepo.addStaffMember(
+                                    businessId = bizId,
+                                    staffName = rawName,
+                                    staffEmail = rawEmail,
+                                    staffPhone = phone,
+                                    roleCode = rawRole,
+                                    branchId = branches.firstOrNull()?.id,
+                                    actorName = activeOperatorName,
+                                    pinCode = pinCode,
+                                    actorRole = currentRoleCode,
+                                    linkedUserId = linkedUid
+                                )
+                            } else {
+                                viewModel.authRepo.updateStaffMember(
+                                    businessId = bizId,
+                                    memberId = target.id,
+                                    staffName = rawName,
+                                    staffEmail = rawEmail,
+                                    staffPhone = phone,
+                                    roleCode = rawRole,
+                                    branchId = target.branchId ?: branches.firstOrNull()?.id,
+                                    pinCode = pinCode,
+                                    clearPin = clearPin,
+                                    actorName = activeOperatorName,
+                                    actorRole = currentRoleCode
+                                )
+                            }
+                            withContext(Dispatchers.Main) {
+                                savingStaff = false
+                                res.onSuccess {
+                                    if (target == null && linkedUid != null) {
+                                        createdStaffName = rawName
+                                        createdStaffEmail = rawEmail
+                                        createdStaffPassword = rawPassword
+                                        createdStaffRole = rawRole
+                                    }
+                                    name = ""; email = ""; loginPassword = ""; showLoginPassword = false
+                                    phone = ""; pinCode = ""; clearPin = false
+                                    editingMember = null
+                                    showStaffDialog = false
+                                    viewModel.showMessage(
+                                        when {
+                                            target != null -> "Staff member updated"
+                                            linkedUid != null -> "$rawName's login account is ready!"
+                                            else -> "Staff member added"
+                                        }
+                                    )
+                                }.onFailure { err ->
+                                    viewModel.showMessage(err.message ?: "Failed to save staff member")
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("save_staff_button")
+                ) { Text(if (savingStaff) "Saving..." else if (isEditing) "Save" else "Add") }
             },
-            dismissButton = { TextButton(onClick = { showStaffDialog = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(enabled = !savingStaff, onClick = { showStaffDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (createdStaffName != null) {
+        val sName = createdStaffName.orEmpty()
+        val clearCreated = {
+            createdStaffName = null
+            createdStaffEmail = ""
+            createdStaffPassword = ""
+            createdStaffRole = ""
+        }
+        AlertDialog(
+            onDismissRequest = clearCreated,
+            title = { Text("Staff Login Ready!") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Share these details with $sName so they can sign in right away on the Android app or website. For security, this password is not saved in the database and is shown only once.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("Name: $sName", fontWeight = FontWeight.SemiBold)
+                    Text("Role: ${createdStaffRole.replace("_", " ")}", fontWeight = FontWeight.SemiBold)
+                    Text("Email: $createdStaffEmail", fontWeight = FontWeight.SemiBold)
+                    Text("Password: $createdStaffPassword", fontWeight = FontWeight.Bold)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val shareText = buildString {
+                            appendLine("IBKHABUDGET Staff Login (${biz?.name ?: "Workspace"})")
+                            appendLine("Name: $sName")
+                            appendLine("Role: ${createdStaffRole.replace("_", " ")}")
+                            appendLine("Email: $createdStaffEmail")
+                            appendLine("Password: $createdStaffPassword")
+                            append("Website: https://www.ibkhabudget.com.ng/login")
+                        }
+                        clipboard.setText(AnnotatedString(shareText))
+                        viewModel.showMessage("Staff login details copied!")
+                    },
+                    modifier = Modifier.testTag("copy_staff_login_button")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy Details")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = clearCreated) { Text("Done") }
+            }
         )
     }
 

@@ -1,14 +1,17 @@
-import { FirebaseApp, getApp, getApps, initializeApp } from "firebase/app";
+import { FirebaseApp, deleteApp, getApp, getApps, initializeApp } from "firebase/app";
 import {
   Auth,
   GoogleAuthProvider,
   browserLocalPersistence,
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   indexedDBLocalPersistence,
   setPersistence,
   signInWithPopup,
-  signInWithRedirect
+  signInWithRedirect,
+  signOut,
+  updateProfile
 } from "firebase/auth";
 import {
   Firestore,
@@ -270,6 +273,40 @@ export async function consumeGoogleRedirectResult(auth: Auth): Promise<string | 
     return null;
   } catch (err) {
     return friendlyFirebaseError(err);
+  }
+}
+
+/**
+ * Creates a Firebase Auth email/password account for a staff member using an isolated
+ * secondary Firebase App instance so the currently signed-in owner is never logged out.
+ * Never persists the password anywhere in Firestore or browser storage.
+ */
+export async function createStaffAuthUserSecondary(
+  staffName: string,
+  staffEmail: string,
+  password: string
+): Promise<string> {
+  const firebaseConfig = getEffectiveFirebaseConfig();
+  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+    throw new Error("Firebase is not configured.");
+  }
+  const tempAppName = `ibkha-staff-creator-${Date.now()}`;
+  const secondaryApp = initializeApp(firebaseConfig, tempAppName);
+  try {
+    const secondaryAuth = getAuth(secondaryApp);
+    const cred = await createUserWithEmailAndPassword(
+      secondaryAuth,
+      staffEmail.trim().toLowerCase(),
+      password
+    );
+    const uid = cred.user.uid;
+    if (staffName.trim()) {
+      await updateProfile(cred.user, { displayName: staffName.trim().slice(0, 120) }).catch(() => {});
+    }
+    await signOut(secondaryAuth).catch(() => {});
+    return uid;
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
   }
 }
 

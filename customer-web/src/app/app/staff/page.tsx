@@ -5,7 +5,11 @@ import Link from "next/link";
 import {
   AlertTriangle,
   Building2,
+  Check,
+  Copy,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Plus,
@@ -19,11 +23,16 @@ import {
 import { StatusPill } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { formatQuotaValue, isUnlimitedQuota } from "@/lib/entitlements";
-import { friendlyFirebaseError, hashPinSha256 } from "@/lib/firebase";
+import {
+  createStaffAuthUserSecondary,
+  friendlyFirebaseError,
+  hashPinSha256
+} from "@/lib/firebase";
 import { getRoleLabel, getRoleSummary } from "@/lib/rbac";
 import { BusinessMember, StaffRoleCode } from "@/lib/types";
 import {
   addStaffMemberRecord,
+  createStaffMemberWithLoginAccount,
   deleteStaffMemberRecord,
   toggleStaffActiveRecord,
   updateStaffMemberRecord
@@ -41,6 +50,7 @@ const ROLES: StaffRoleCode[] = [
 export default function StaffPage() {
   const {
     db,
+    firebaseUser,
     tenantOwnerId,
     isBusinessOwner,
     activeBusiness,
@@ -72,12 +82,23 @@ export default function StaffPage() {
   const [editingMember, setEditingMember] = useState<BusinessMember | null>(null);
   const [staffName, setStaffName] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
+  const [staffPassword, setStaffPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [staffPhone, setStaffPhone] = useState("");
   const [roleCode, setRoleCode] = useState<StaffRoleCode>("CASHIER");
   const [branchId, setBranchId] = useState(activeBranchId);
   const [pinInput, setPinInput] = useState("");
   const [clearPin, setClearPin] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Ephemeral in-memory credentials confirmation card (cleared on close)
+  const [createdLoginInfo, setCreatedLoginInfo] = useState<{
+    name: string;
+    email: string;
+    password: string;
+    role: StaffRoleCode;
+  } | null>(null);
+  const [copiedLogin, setCopiedLogin] = useState(false);
 
   // Switch Operator PIN prompt state
   const [pinPromptMember, setPinPromptMember] = useState<BusinessMember | null>(null);
@@ -102,11 +123,15 @@ export default function StaffPage() {
     setEditingMember(null);
     setStaffName("");
     setStaffEmail("");
+    setStaffPassword("");
+    setShowPassword(false);
     setStaffPhone("");
     setRoleCode("CASHIER");
     setBranchId(activeBranchId);
     setPinInput("");
     setClearPin(false);
+    setCreatedLoginInfo(null);
+    setCopiedLogin(false);
     setModalOpen(true);
   }
 
@@ -114,11 +139,15 @@ export default function StaffPage() {
     setEditingMember(m);
     setStaffName(m.staffName);
     setStaffEmail(m.staffEmail);
+    setStaffPassword("");
+    setShowPassword(false);
     setStaffPhone(m.staffPhone);
     setRoleCode(m.roleCode);
     setBranchId(m.branchId || activeBranchId);
     setPinInput("");
     setClearPin(false);
+    setCreatedLoginInfo(null);
+    setCopiedLogin(false);
     setModalOpen(true);
   }
 
@@ -128,6 +157,16 @@ export default function StaffPage() {
     if (pinInput.trim() && !/^\d{4,6}$/.test(pinInput.trim())) {
       notify("Operator PIN must be 4 to 6 digits.", "error");
       return;
+    }
+    if (!editingMember && staffPassword) {
+      if (!staffEmail.trim()) {
+        notify("Enter the staff member's login email address.", "error");
+        return;
+      }
+      if (staffPassword.length < 6) {
+        notify("Staff password must be at least 6 characters.", "error");
+        return;
+      }
     }
 
     setSaving(true);
@@ -144,6 +183,43 @@ export default function StaffPage() {
           clearPin
         });
         notify(`${staffName} updated.`, "success");
+        setModalOpen(false);
+      } else if (staffPassword) {
+        if (!firebaseUser) {
+          throw new Error("Please sign in again before adding staff accounts.");
+        }
+        const savedName = staffName.trim();
+        const savedEmail = staffEmail.trim().toLowerCase();
+        const savedPassword = staffPassword;
+        await createStaffMemberWithLoginAccount(
+          db,
+          firebaseUser,
+          {
+            ownerUserId: tenantOwnerId,
+            businessId: activeBusiness.id,
+            branchId: branchId || activeBranchId,
+            staffName: savedName,
+            staffEmail: savedEmail,
+            staffPhone,
+            password: savedPassword,
+            roleCode,
+            operatorPinHash: pinHash,
+            planCode,
+            activeStaffCount,
+            maxStaffAllowed: maxStaff
+          },
+          createStaffAuthUserSecondary
+        );
+        setStaffPassword("");
+        setCreatedLoginInfo({
+          name: savedName,
+          email: savedEmail,
+          password: savedPassword,
+          role: roleCode
+        });
+        setCopiedLogin(false);
+        setModalOpen(false);
+        notify(`${savedName}'s login account is ready!`, "success");
       } else {
         await addStaffMemberRecord(db, {
           ownerUserId: tenantOwnerId,
@@ -159,12 +235,31 @@ export default function StaffPage() {
           maxStaffAllowed: maxStaff
         });
         notify("Staff member added & invite ready.", "success");
+        setModalOpen(false);
       }
-      setModalOpen(false);
     } catch (err) {
       notify(friendlyFirebaseError(err), "error");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleCopyCreatedLogin() {
+    if (!createdLoginInfo) return;
+    const text = [
+      `IBKHABUDGET Staff Login (${activeBusiness?.name ?? "Workspace"})`,
+      `Name: ${createdLoginInfo.name}`,
+      `Role: ${getRoleLabel(createdLoginInfo.role)}`,
+      `Email: ${createdLoginInfo.email}`,
+      `Password: ${createdLoginInfo.password}`,
+      `Login URL: ${typeof window !== "undefined" ? `${window.location.origin}/login` : "https://www.ibkhabudget.com.ng/login"}`
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLogin(true);
+      notify("Staff login details copied!", "success");
+    } catch {
+      notify("Could not copy automatically. Please copy the details manually.", "error");
     }
   }
 
@@ -239,10 +334,11 @@ export default function StaffPage() {
         <div className="mt-4 flex items-start gap-2.5 rounded-xl bg-brand-bg p-3 text-xs dark:bg-brand-darkBg">
           <Users className="mt-0.5 h-4 w-4 shrink-0 text-brand-emerald" />
           <p className="text-brand-muted dark:text-brand-darkMuted">
-            <strong className="text-brand-text dark:text-white">Two Ways Staff Can Work:</strong>{" "}
-            (1) Enter a staff member&apos;s verified email so they can sign in on their own phone or
-            browser with <strong>{activeBusiness?.name}</strong> auto-linked; or (2) Switch Operator
-            Shift right on this counter device using their optional 4-digit PIN.
+            <strong className="text-brand-text dark:text-white">Easy Staff Login:</strong>{" "}
+            Click <strong>Add Staff Member</strong> and enter their <strong>Name</strong>,{" "}
+            <strong>Email</strong>, and <strong>Password</strong> so they can sign in right away on
+            their phone or browser and open <strong>{activeBusiness?.name}</strong> automatically.
+            You can also switch shifts on this device with an optional 4-digit PIN.
           </p>
         </div>
       </div>
@@ -414,16 +510,47 @@ export default function StaffPage() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">
-                  Google / Login Email (for cross-device sign-in)
+                  Login Email {editingMember ? "" : "*"}
                 </label>
                 <input
                   type="email"
+                  required={!editingMember && Boolean(staffPassword)}
                   value={staffEmail}
                   onChange={(e) => setStaffEmail(e.target.value)}
                   placeholder="staff@example.com"
                   className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
                 />
               </div>
+              {!editingMember && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    Login Password (min 6 chars — creates instant login)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Set a password for this staff member"
+                      className="w-full rounded-xl border border-brand-border bg-brand-bg px-3 py-2 pr-10 text-sm outline-none dark:border-brand-darkBorder dark:bg-brand-darkBg"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-brand-muted hover:text-brand-text"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-brand-muted">
+                    Staff can sign in right away on Web or Android with this email and password.
+                    Leave blank if they already have a Google account.
+                  </p>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-semibold">Phone</label>
                 <input
@@ -545,6 +672,66 @@ export default function StaffPage() {
               {switching ? "Verifying..." : "Unlock Shift"}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Ephemeral Staff Login Created Confirmation Modal */}
+      {createdLoginInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl dark:bg-brand-darkSurface">
+            <div className="flex items-center justify-between pb-3">
+              <h2 className="font-display text-base font-bold text-brand-emerald">
+                Staff Login Ready!
+              </h2>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setCreatedLoginInfo(null)}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-brand-muted">
+              Share these login details with <strong>{createdLoginInfo.name}</strong> so they can sign
+              in immediately on the website or Android app. For security, this password is not saved
+              in our database and will only be shown once.
+            </p>
+            <div className="mt-3 space-y-1.5 rounded-xl border border-brand-border bg-brand-bg p-3.5 text-xs dark:border-brand-darkBorder dark:bg-brand-darkBg">
+              <p>
+                <span className="text-brand-muted">Name:</span>{" "}
+                <strong>{createdLoginInfo.name}</strong>
+              </p>
+              <p>
+                <span className="text-brand-muted">Role:</span>{" "}
+                <strong>{getRoleLabel(createdLoginInfo.role)}</strong>
+              </p>
+              <p>
+                <span className="text-brand-muted">Email:</span>{" "}
+                <strong className="break-all">{createdLoginInfo.email}</strong>
+              </p>
+              <p>
+                <span className="text-brand-muted">Password:</span>{" "}
+                <strong className="font-mono">{createdLoginInfo.password}</strong>
+              </p>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyCreatedLogin()}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-emerald py-2.5 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                {copiedLogin ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copiedLogin ? "Copied!" : "Copy Login Details"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreatedLoginInfo(null)}
+                className="rounded-xl border border-brand-border px-4 py-2.5 text-xs font-semibold dark:border-brand-darkBorder"
+              >
+                Done
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -38,7 +38,9 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -160,6 +162,66 @@ object GoogleAuthHelper {
         } catch (e: Exception) {
             clearPendingFullName()
             Result.failure(IllegalStateException(friendlyAuthError(e), e))
+        }
+    }
+
+    /**
+     * Creates a Firebase Auth email/password account for a staff member using an isolated
+     * secondary FirebaseApp instance so the signed-in owner is never logged out.
+     * Never stores or logs the password.
+     */
+    suspend fun createStaffAuthAccount(
+        context: Context,
+        fullName: String,
+        email: String,
+        password: String
+    ): Result<String> {
+        val cleanName = fullName.trim().take(120)
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter the staff member's full name."))
+        }
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            return Result.failure(IllegalArgumentException("Enter a valid staff email address."))
+        }
+        if (password.length < 6) {
+            return Result.failure(IllegalArgumentException("Staff password must be at least 6 characters."))
+        }
+
+        val options = runCatching { FirebaseApp.getInstance().options }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firebase is not initialized yet. Please try again."))
+
+        val appName = "ibkha-staff-creator-${System.currentTimeMillis()}"
+        var secondaryApp: FirebaseApp? = null
+        return try {
+            secondaryApp = FirebaseApp.initializeApp(context.applicationContext, options, appName)
+            val secondaryAuth = FirebaseAuth.getInstance(secondaryApp)
+            val authResult = secondaryAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val staffUser = authResult.user
+                ?: return Result.failure(IllegalStateException("Staff account could not be created."))
+            val staffUid = staffUser.uid
+            if (cleanName.isNotEmpty()) {
+                runCatching {
+                    staffUser.updateProfile(
+                        UserProfileChangeRequest.Builder()
+                            .setDisplayName(cleanName)
+                            .build()
+                    ).await()
+                }
+            }
+            runCatching { secondaryAuth.signOut() }
+            Result.success(staffUid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = if (e is FirebaseAuthUserCollisionException) {
+                "An account with this email already exists. Leave the password blank to invite them so they can sign in with their existing password or Google."
+            } else {
+                friendlyAuthError(e)
+            }
+            Result.failure(IllegalStateException(msg, e))
+        } finally {
+            runCatching { secondaryApp?.delete() }
         }
     }
 
