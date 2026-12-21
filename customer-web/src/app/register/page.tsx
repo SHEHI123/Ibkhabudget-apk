@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   createUserWithEmailAndPassword,
-  signInWithPopup,
   updateProfile
 } from "firebase/auth";
 import { ArrowLeft, Loader2, UserPlus } from "lucide-react";
@@ -13,10 +12,10 @@ import { BrandLogoMark, FirebaseNotConfiguredNotice } from "@/components/BrandMa
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
   clearBrowserFirebaseConfig,
-  createGoogleProvider,
   friendlyFirebaseError,
   getFirebaseClient,
-  hasBrowserFirebaseOverride
+  hasBrowserFirebaseOverride,
+  signInWithGoogle
 } from "@/lib/firebase";
 
 export default function RegisterPage() {
@@ -49,7 +48,7 @@ export default function RegisterPage() {
     setError(null);
     setBusy(true);
     try {
-      await signInWithPopup(client.auth, createGoogleProvider());
+      await signInWithGoogle(client.auth);
       notify("Google account connected!", "success");
     } catch (err) {
       setError(friendlyFirebaseError(err));

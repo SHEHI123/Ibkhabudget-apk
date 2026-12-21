@@ -13,7 +13,12 @@ import {
   query,
   where
 } from "firebase/firestore";
-import { friendlyFirebaseError, getFirebaseClient, hashPinSha256 } from "@/lib/firebase";
+import {
+  consumeGoogleRedirectResult,
+  friendlyFirebaseError,
+  getFirebaseClient,
+  hashPinSha256
+} from "@/lib/firebase";
 import {
   EffectiveEntitlements,
   isUnlimitedQuota,
@@ -434,6 +439,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const activeDb = client.db;
+    void consumeGoogleRedirectResult(client.auth);
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearSafetyTimer = () => {

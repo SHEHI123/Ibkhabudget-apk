@@ -4,7 +4,11 @@ import {
   GoogleAuthProvider,
   browserLocalPersistence,
   getAuth,
-  setPersistence
+  getRedirectResult,
+  indexedDBLocalPersistence,
+  setPersistence,
+  signInWithPopup,
+  signInWithRedirect
 } from "firebase/auth";
 import {
   Firestore,
@@ -117,7 +121,12 @@ export function getFirebaseClient(): {
   }
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);
-    setPersistence(cachedAuth, browserLocalPersistence).catch(() => {});
+    // Prefer IndexedDB persistence with localStorage fallback for mobile/partitioned browsers
+    setPersistence(cachedAuth, indexedDBLocalPersistence).catch(() => {
+      if (cachedAuth) {
+        setPersistence(cachedAuth, browserLocalPersistence).catch(() => {});
+      }
+    });
   }
   if (!cachedDb) {
     try {
@@ -176,6 +185,42 @@ export function createGoogleProvider(): GoogleAuthProvider {
   return provider;
 }
 
+export function isAuthDomainSameOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  const authDomain = getEffectiveFirebaseConfig().authDomain.trim().toLowerCase();
+  return Boolean(authDomain && authDomain === window.location.hostname.trim().toLowerCase());
+}
+
+/**
+ * Signs in with Google using popup first, falling back to redirect ONLY when the
+ * auth handler is proxied same-origin (so storage-partitioned browsers never
+ * fail with "missing initial state").
+ */
+export async function signInWithGoogle(auth: Auth): Promise<void> {
+  const provider = createGoogleProvider();
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code ?? "")
+        : "";
+    if (code === "auth/popup-blocked" && isAuthDomainSameOrigin()) {
+      await signInWithRedirect(auth, provider);
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function consumeGoogleRedirectResult(auth: Auth): Promise<void> {
+  try {
+    await getRedirectResult(auth);
+  } catch {
+    // Redirect errors are handled when user retries sign-in explicitly
+  }
+}
+
 export function friendlyFirebaseError(err: unknown): string {
   const code =
     typeof err === "object" && err !== null && "code" in err
@@ -187,11 +232,18 @@ export function friendlyFirebaseError(err: unknown): string {
     return "Invalid Firebase Web API key. Check that NEXT_PUBLIC_FIREBASE_API_KEY in Vercel is the unrestricted Web API key (starts with AIza...) without quotes, then Redeploy.";
   }
 
+  if (
+    code === "auth/missing-initial-state" ||
+    message.toLowerCase().includes("missing initial state")
+  ) {
+    return "Your browser cleared or blocked the sign-in session. Please disable strict tracking protection for ibkhabudget.com.ng, open the site directly in Chrome or Safari (not inside WhatsApp/in-app browser), or sign in with Email & Password.";
+  }
+
   switch (code) {
     case "auth/popup-closed-by-user":
       return "Sign-in window was closed before completing.";
     case "auth/popup-blocked":
-      return "Browser blocked the Google sign-in popup. Please allow popups or try again.";
+      return "Browser blocked the Google sign-in popup. Please allow popups for ibkhabudget.com.ng and try again.";
     case "auth/unauthorized-domain":
       return "This domain is not yet listed under Firebase Console -> Authentication -> Authorized domains.";
     case "auth/operation-not-allowed":

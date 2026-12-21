@@ -3,16 +3,16 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signInWithEmailAndPassword, signInWithPopup } from "firebase/auth";
+import { signInWithEmailAndPassword } from "firebase/auth";
 import { ArrowLeft, Loader2, LogIn } from "lucide-react";
 import { BrandLogoMark, FirebaseNotConfiguredNotice } from "@/components/BrandMark";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
   clearBrowserFirebaseConfig,
-  createGoogleProvider,
   friendlyFirebaseError,
   getFirebaseClient,
-  hasBrowserFirebaseOverride
+  hasBrowserFirebaseOverride,
+  signInWithGoogle
 } from "@/lib/firebase";
 
 export default function LoginPage() {
@@ -44,7 +44,7 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      await signInWithPopup(client.auth, createGoogleProvider());
+      await signInWithGoogle(client.auth);
       notify("Signed in with Google!", "success");
     } catch (err) {
       setError(friendlyFirebaseError(err));
