@@ -12,7 +12,9 @@ import {
   friendlyFirebaseError,
   getFirebaseClient,
   hasBrowserFirebaseOverride,
-  signInWithGoogle
+  isAuthDomainSameOrigin,
+  signInWithGoogle,
+  signInWithGoogleRedirect
 } from "@/lib/firebase";
 
 export default function LoginPage() {
@@ -23,6 +25,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
 
   useEffect(() => {
     router.prefetch("/app");
@@ -42,13 +45,39 @@ export default function LoginPage() {
     const client = getFirebaseClient();
     if (!client.auth) return;
     setError(null);
+    setShowRedirectFallback(false);
     setBusy(true);
     try {
-      await signInWithGoogle(client.auth);
-      notify("Signed in with Google!", "success");
+      const completed = await signInWithGoogle(client.auth);
+      if (completed) {
+        notify("Signed in with Google!", "success");
+      }
     } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code ?? "")
+          : "";
+      if (
+        isAuthDomainSameOrigin() &&
+        (code === "auth/popup-closed-by-user" || code === "auth/popup-blocked")
+      ) {
+        setShowRedirectFallback(true);
+      }
       setError(friendlyFirebaseError(err));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleRedirectLogin() {
+    const client = getFirebaseClient();
+    if (!client.auth) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await signInWithGoogleRedirect(client.auth);
+    } catch (err) {
+      setError(friendlyFirebaseError(err));
       setBusy(false);
     }
   }
@@ -105,6 +134,16 @@ export default function LoginPage() {
             {error && (
               <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
                 <p>{error}</p>
+                {showRedirectFallback && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleGoogleRedirectLogin}
+                    className="mt-2 font-bold text-brand-emerald underline disabled:opacity-60"
+                  >
+                    Use full-page Google Sign-In instead
+                  </button>
+                )}
                 {hasBrowserFirebaseOverride() && (
                   <button
                     type="button"
@@ -112,7 +151,7 @@ export default function LoginPage() {
                       clearBrowserFirebaseConfig();
                       window.location.reload();
                     }}
-                    className="mt-2 font-bold underline"
+                    className="mt-2 block font-bold underline"
                   >
                     Reset saved browser keys
                   </button>

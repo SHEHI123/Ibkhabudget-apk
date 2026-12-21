@@ -439,7 +439,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const activeDb = client.db;
-    void consumeGoogleRedirectResult(client.auth);
+    void consumeGoogleRedirectResult(client.auth).then((redirectError) => {
+      if (redirectError) {
+        notify(redirectError, "error");
+      }
+    });
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearSafetyTimer = () => {

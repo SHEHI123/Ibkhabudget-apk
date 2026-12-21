@@ -101,6 +101,7 @@ export function isFirebaseWebConfigured(): boolean {
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
+let authPersistenceReady: Promise<void> = Promise.resolve();
 
 export function getFirebaseClient(): {
   configured: boolean;
@@ -122,11 +123,10 @@ export function getFirebaseClient(): {
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);
     // Prefer IndexedDB persistence with localStorage fallback for mobile/partitioned browsers
-    setPersistence(cachedAuth, indexedDBLocalPersistence).catch(() => {
-      if (cachedAuth) {
-        setPersistence(cachedAuth, browserLocalPersistence).catch(() => {});
-      }
-    });
+    const authInstance = cachedAuth;
+    authPersistenceReady = setPersistence(authInstance, indexedDBLocalPersistence)
+      .catch(() => setPersistence(authInstance, browserLocalPersistence))
+      .catch(() => {});
   }
   if (!cachedDb) {
     try {
@@ -191,33 +191,68 @@ export function isAuthDomainSameOrigin(): boolean {
   return Boolean(authDomain && authDomain === window.location.hostname.trim().toLowerCase());
 }
 
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /Android|iPhone|iPad|iPod|Mobile|SamsungBrowser|CriOS|FxiOS|WhatsApp|FBAN|FBAV|Instagram/i.test(
+    ua
+  );
+}
+
 /**
- * Signs in with Google using popup first, falling back to redirect ONLY when the
- * auth handler is proxied same-origin (so storage-partitioned browsers never
- * fail with "missing initial state").
+ * Starts full-page Google Sign-In redirect (safe against "missing initial state"
+ * when authDomain is proxied same-origin on the website's own domain).
  */
-export async function signInWithGoogle(auth: Auth): Promise<void> {
+export async function signInWithGoogleRedirect(auth: Auth): Promise<void> {
+  await authPersistenceReady;
   const provider = createGoogleProvider();
+  await signInWithRedirect(auth, provider);
+}
+
+/**
+ * Signs in with Google:
+ * - On mobile browsers with same-origin authDomain: uses full-page redirect directly
+ *   (avoids mobile Chrome/Safari popup-closed-by-user errors and avoids missing initial state).
+ * - Otherwise: uses popup first, falling back to redirect on popup-blocked/cancelled
+ *   when authDomain is proxied same-origin.
+ * Returns true if sign-in completed immediately (popup), false if page is redirecting.
+ */
+export async function signInWithGoogle(auth: Auth): Promise<boolean> {
+  await authPersistenceReady;
+  const provider = createGoogleProvider();
+  const sameOrigin = isAuthDomainSameOrigin();
+
+  if (sameOrigin && isMobileBrowser()) {
+    await signInWithRedirect(auth, provider);
+    return false;
+  }
+
   try {
     await signInWithPopup(auth, provider);
+    return true;
   } catch (err) {
     const code =
       typeof err === "object" && err !== null && "code" in err
         ? String((err as { code?: unknown }).code ?? "")
         : "";
-    if (code === "auth/popup-blocked" && isAuthDomainSameOrigin()) {
+    if (
+      sameOrigin &&
+      (code === "auth/popup-blocked" || code === "auth/cancelled-popup-request")
+    ) {
       await signInWithRedirect(auth, provider);
-      return;
+      return false;
     }
     throw err;
   }
 }
 
-export async function consumeGoogleRedirectResult(auth: Auth): Promise<void> {
+export async function consumeGoogleRedirectResult(auth: Auth): Promise<string | null> {
+  await authPersistenceReady;
   try {
     await getRedirectResult(auth);
-  } catch {
-    // Redirect errors are handled when user retries sign-in explicitly
+    return null;
+  } catch (err) {
+    return friendlyFirebaseError(err);
   }
 }
 
@@ -241,7 +276,9 @@ export function friendlyFirebaseError(err: unknown): string {
 
   switch (code) {
     case "auth/popup-closed-by-user":
-      return "Sign-in window was closed before completing.";
+      return isAuthDomainSameOrigin()
+        ? "Sign-in window was closed before completing. Tap 'Use full-page Google Sign-In' below instead, or sign in with Email & Password."
+        : "Sign-in window was closed before completing. If you are on a phone browser, set NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=ibkhabudget.com.ng in Vercel (after adding the redirect URI in Google Cloud) and redeploy, or sign in with Email & Password.";
     case "auth/popup-blocked":
       return "Browser blocked the Google sign-in popup. Please allow popups for ibkhabudget.com.ng and try again.";
     case "auth/unauthorized-domain":
