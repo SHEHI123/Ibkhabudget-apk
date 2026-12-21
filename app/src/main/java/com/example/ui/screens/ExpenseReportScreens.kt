@@ -116,8 +116,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun ExpenseListScreen(
@@ -131,7 +133,7 @@ fun ExpenseListScreen(
     val currentRoleCode by viewModel.currentRoleCode.collectAsStateWithLifecycle()
     val canAddExpense = RolePermissionHelper.hasPermission(currentRoleCode, AppPermission.EXPENSES)
     val currency = biz?.currencyCode ?: "NGN"
-    val fmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+    val fmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
     var selectedCategory by remember { mutableStateOf("ALL") }
 
     val cats = remember(expenses) { listOf("ALL") + expenses.map { it.categoryName }.distinct() }
@@ -379,7 +381,7 @@ fun ExpenseDetailScreen(viewModel: MainViewModel, expenseId: String, onBack: () 
     val bizId = biz?.id ?: return
     val currency = biz?.currencyCode ?: "NGN"
     val expense by viewModel.opsRepo.observeExpense(expenseId, bizId).collectAsStateWithLifecycle(initialValue = null)
-    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
     Scaffold(topBar = { IbkhaTopBar(title = "Expense Details", onBack = onBack) }) { innerPadding ->
         val exp = expense ?: return@Scaffold
@@ -479,7 +481,7 @@ fun ReportsHubScreen(
 
     val slowMoving = remember(products, saleItems) {
         val soldIds = saleItems.map { it.productId }.toSet()
-        products.filter { it.id !in soldIds && it.quantity > 0.0 }.take(5)
+        products.filter { !it.isArchived && it.id !in soldIds && it.quantity > 0.0 }.take(5)
     }
 
     val expenseBreakdown = remember(periodExpenses) {
@@ -774,7 +776,7 @@ fun ReportsHubScreen(
                                         listOf("Net Cash Position", FinanceEngine.minorToEditableString(summary.cashPositionMinor).ifBlank { "0" }),
                                         listOf("Customer Receivables", FinanceEngine.minorToEditableString(summary.customerOutstandingDebtMinor).ifBlank { "0" }),
                                         listOf("Supplier Payables", FinanceEngine.minorToEditableString(summary.supplierOutstandingDebtMinor).ifBlank { "0" })
-                                    ) + topSelling.map { listOf("Top Item: ${it.first} (${it.second.toInt()} sold)", it.second.toInt().toString()) }
+                                    ) + topSelling.map { listOf("Top Item: ${it.first} (${it.second.toInt()} sold)", "") }
 
                                     val file = ReportExporter.exportExcelXlsx(
                                         context = context,
@@ -1146,10 +1148,10 @@ fun ReportsHubScreen(
                                                     ),
                                                     ExcelSheetInput(
                                                         sheetTitle = "Stock Valuation",
-                                                        subtitle = "${products.size} products",
+                                                        subtitle = "${products.count { !it.isArchived }} active products",
                                                         headers = listOf("Product", "SKU", "Qty", "Unit Cost ($currency)", "Cost Valuation ($currency)"),
-                                                        rows = products.map { p ->
-                                                            val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+                                                        rows = products.filter { !it.isArchived }.map { p ->
+                                                            val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity.coerceAtLeast(0.0))
                                                             listOf(
                                                                 p.name,
                                                                 p.sku,
@@ -1325,10 +1327,28 @@ fun ReportsHubScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val start = pickerState.selectedStartDateMillis
-                        val end = pickerState.selectedEndDateMillis ?: start
-                        if (start != null && end != null) {
-                            viewModel.setCustomDateRange(start, end + 86_399_999L)
+                        val startUtc = pickerState.selectedStartDateMillis
+                        val endUtc = pickerState.selectedEndDateMillis ?: startUtc
+                        if (startUtc != null && endUtc != null) {
+                            // Convert Material 3 UTC midnight millis to local device day boundaries
+                            fun utcToLocalDayBoundary(utcMs: Long, endOfDay: Boolean): Long {
+                                val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                    timeInMillis = utcMs
+                                }
+                                return Calendar.getInstance().apply {
+                                    set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                                    set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                                    set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                                    set(Calendar.HOUR_OF_DAY, if (endOfDay) 23 else 0)
+                                    set(Calendar.MINUTE, if (endOfDay) 59 else 0)
+                                    set(Calendar.SECOND, if (endOfDay) 59 else 0)
+                                    set(Calendar.MILLISECOND, if (endOfDay) 999 else 0)
+                                }.timeInMillis
+                            }
+                            viewModel.setCustomDateRange(
+                                utcToLocalDayBoundary(startUtc, false),
+                                utcToLocalDayBoundary(endUtc, true)
+                            )
                         }
                         showCustomPicker = false
                     },
@@ -1489,9 +1509,10 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val products by viewModel.products.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
+    val activeProducts = remember(products) { products.filter { !it.isArchived } }
     val currency = biz?.currencyCode ?: "NGN"
-    val totalCost = products.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity) }
-    val totalRetail = products.sumOf { FinanceEngine.computeLineTotalMinor(it.sellingPriceMinor, it.quantity) }
+    val totalCost = activeProducts.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity.coerceAtLeast(0.0)) }
+    val totalRetail = activeProducts.sumOf { FinanceEngine.computeLineTotalMinor(it.sellingPriceMinor, it.quantity.coerceAtLeast(0.0)) }
 
     Scaffold(
         topBar = {
@@ -1501,8 +1522,8 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 actions = {
                     IconButton(onClick = {
                         viewModel.runWithExportQuota {
-                            val rows = products.map { p ->
-                                val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+                            val rows = activeProducts.map { p ->
+                                val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity.coerceAtLeast(0.0))
                                 listOf(
                                     p.name,
                                     p.sku,
@@ -1515,7 +1536,7 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                                 context = context,
                                 business = biz,
                                 title = "Inventory Stock Valuation",
-                                subtitle = "${products.size} active products • Currency: $currency",
+                                subtitle = "${activeProducts.size} active products • Currency: $currency",
                                 headers = listOf("Product", "SKU", "Stock Qty", "Unit Cost", "Total Value"),
                                 rows = rows,
                                 summaryHighlights = listOf(
@@ -1531,9 +1552,9 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     }) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Stock PDF") }
                     IconButton(onClick = {
                         viewModel.runWithExportQuota {
-                            val rows = products.map { p ->
-                                val costVal = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
-                                val retailVal = FinanceEngine.computeLineTotalMinor(p.sellingPriceMinor, p.quantity)
+                            val rows = activeProducts.map { p ->
+                                val costVal = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity.coerceAtLeast(0.0))
+                                val retailVal = FinanceEngine.computeLineTotalMinor(p.sellingPriceMinor, p.quantity.coerceAtLeast(0.0))
                                 listOf(
                                     p.name,
                                     p.sku,
@@ -1551,7 +1572,7 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                                 fileNamePrefix = "IBKHA_Stock_Valuation",
                                 sheetTitle = "Stock Valuation",
                                 businessName = biz?.name ?: "IBKHABUDGET",
-                                subtitle = "${products.size} products • Currency: $currency",
+                                subtitle = "${activeProducts.size} active products • Currency: $currency",
                                 headers = listOf("Product", "SKU", "Category", "Quantity", "Unit", "Unit Cost ($currency)", "Selling Price ($currency)", "Cost Value ($currency)", "Retail Value ($currency)"),
                                 rows = rows,
                                 numericColumns = setOf(3, 5, 6, 7, 8)
@@ -1573,8 +1594,8 @@ fun StockValuationScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            items(products, key = { it.id }) { p ->
-                val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity)
+            items(activeProducts, key = { it.id }) { p ->
+                val valMinor = FinanceEngine.computeLineTotalMinor(p.purchasePriceMinor, p.quantity.coerceAtLeast(0.0))
                 Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
@@ -1594,20 +1615,28 @@ fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val cashTx by viewModel.cashTransactions.collectAsStateWithLifecycle()
+    val filter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val customRange by viewModel.customRange.collectAsStateWithLifecycle()
     val biz by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val currency = biz?.currencyCode ?: "NGN"
     val s = metrics.periodSummary
     val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+    val (startMs, endMs) = remember(filter, customRange) {
+        viewModel.resolveBounds(filter, customRange)
+    }
+    val periodCashTx = remember(cashTx, startMs, endMs) {
+        cashTx.filter { it.createdAt in startMs..endMs }
+    }
 
     Scaffold(
         topBar = {
             IbkhaTopBar(
-                title = "Cash Flow & Liquidity",
+                title = "Cash Flow (${filter.label})",
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
                         viewModel.runWithExportQuota {
-                            val rows = cashTx.take(100).map { tx ->
+                            val rows = periodCashTx.take(100).map { tx ->
                                 val sign = if (tx.direction == "INFLOW") "+" else "-"
                                 listOf(
                                     fmt.format(Date(tx.createdAt)),
@@ -1621,7 +1650,7 @@ fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                                 context = context,
                                 business = biz,
                                 title = "Cash Flow Ledger",
-                                subtitle = "Currency: $currency • ${rows.size} transactions",
+                                subtitle = "Period: ${filter.label} • Currency: $currency • ${rows.size} transactions",
                                 headers = listOf("Date", "Description", "Source", "Method", "Amount"),
                                 rows = rows,
                                 summaryHighlights = listOf(
@@ -1637,7 +1666,7 @@ fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     }) { Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Cash Flow PDF") }
                     IconButton(onClick = {
                         viewModel.runWithExportQuota {
-                            val rows = cashTx.map { tx ->
+                            val rows = periodCashTx.map { tx ->
                                 val signedMinor = if (tx.direction == "INFLOW") tx.amountMinor else -tx.amountMinor
                                 listOf(
                                     fmt.format(Date(tx.createdAt)),
@@ -1650,10 +1679,10 @@ fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                             }
                             val file = ReportExporter.exportExcelXlsx(
                                 context = context,
-                                fileNamePrefix = "IBKHA_Cash_Flow",
+                                fileNamePrefix = "IBKHA_Cash_Flow_${filter.name}",
                                 sheetTitle = "Cash Flow",
                                 businessName = biz?.name ?: "IBKHABUDGET",
-                                subtitle = "Currency: $currency • ${rows.size} entries",
+                                subtitle = "Period: ${filter.label} • Currency: $currency • ${rows.size} entries",
                                 headers = listOf("Date", "Direction", "Source", "Method", "Description", "Signed Amount ($currency)"),
                                 rows = rows,
                                 numericColumns = setOf(5)
@@ -1679,20 +1708,31 @@ fun CashFlowScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            items(cashTx.take(40), key = { it.id }) { tx ->
-                val inflow = tx.direction == "INFLOW"
-                Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text(tx.description, style = MaterialTheme.typography.titleMedium)
-                            Text("${tx.sourceType} • ${tx.paymentMethod}", style = MaterialTheme.typography.labelSmall)
+            if (periodCashTx.isEmpty()) {
+                item {
+                    Text(
+                        "No cash transactions recorded for ${filter.label}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+            } else {
+                items(periodCashTx.take(40), key = { it.id }) { tx ->
+                    val inflow = tx.direction == "INFLOW"
+                    Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text(tx.description, style = MaterialTheme.typography.titleMedium)
+                                Text("${tx.sourceType} • ${tx.paymentMethod}", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "${if (inflow) "+" else "-"}${FinanceEngine.formatMoney(tx.amountMinor, currency)}",
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (inflow) EmeraldGreen else DangerRed
+                            )
                         }
-                        Text(
-                            "${if (inflow) "+" else "-"}${FinanceEngine.formatMoney(tx.amountMinor, currency)}",
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = if (inflow) EmeraldGreen else DangerRed
-                        )
                     }
                 }
             }

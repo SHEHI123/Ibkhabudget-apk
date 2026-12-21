@@ -527,10 +527,11 @@ class MainViewModel(
         val (todayStart, todayEnd) = resolveBounds(DateRangeFilter.TODAY, custom)
         val (monthStart, monthEnd) = resolveBounds(DateRangeFilter.THIS_MONTH, custom)
 
-        val stockValuation = prods.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity) }
-        val totalStockUnits = prods.sumOf { it.quantity }
-        val lowStockCount = prods.count { it.quantity > 0.0 && it.quantity <= it.minStockLevel }
-        val outOfStockCount = prods.count { it.quantity <= 0.0 }
+        val activeProds = prods.filter { !it.isArchived }
+        val stockValuation = activeProds.sumOf { FinanceEngine.computeLineTotalMinor(it.purchasePriceMinor, it.quantity.coerceAtLeast(0.0)) }
+        val totalStockUnits = activeProds.sumOf { it.quantity.coerceAtLeast(0.0) }
+        val lowStockCount = activeProds.count { it.quantity > 0.0 && it.quantity <= it.minStockLevel }
+        val outOfStockCount = activeProds.count { it.quantity <= 0.0 }
 
         val periodSummary = buildSummaryForRange(
             startMs, endMs, allSales, allExpenses, allCash,
@@ -730,7 +731,7 @@ class MainViewModel(
         val reversedSales = periodSales.filter { it.status == "REVERSED" }
 
         val grossSales = periodSales.sumOf { it.subtotalMinor + it.taxMinor }
-        val discounts = activeSales.sumOf { it.discountMinor }
+        val discounts = periodSales.sumOf { it.discountMinor }
         val refunds = reversedSales.sumOf { it.totalMinor }
         val cogs = activeSales.sumOf { it.totalCostMinor }
 

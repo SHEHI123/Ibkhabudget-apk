@@ -273,7 +273,7 @@ export function computePeriodFinancialSummary(params: {
 
   // Gross revenue is subtotal + tax across period sales BEFORE subtracting discounts or reversals
   const grossSalesMinor = params.sales.reduce((a, s) => a + s.subtotalMinor + s.taxMinor, 0);
-  const discountsMinor = activeSales.reduce((a, s) => a + s.discountMinor, 0);
+  const discountsMinor = params.sales.reduce((a, s) => a + s.discountMinor, 0);
   const refundsMinor = reversedSales.reduce((a, s) => a + s.totalMinor, 0);
   const cogsMinor = activeSales.reduce((a, s) => a + s.totalCostMinor, 0);
   const operatingExpensesMinor = params.expenses.reduce((a, e) => a + e.amountMinor, 0);
