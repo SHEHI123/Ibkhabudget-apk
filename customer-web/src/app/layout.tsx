@@ -37,8 +37,14 @@ export const metadata: Metadata = {
     canonical: "/"
   },
   icons: {
-    icon: "/ibkha-logo.jpg",
-    apple: "/ibkha-logo.jpg"
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/icon-48.png", sizes: "48x48", type: "image/png" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" }
+    ],
+    shortcut: "/favicon.ico",
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }]
   },
   openGraph: {
     type: "website",
@@ -49,7 +55,9 @@ export const metadata: Metadata = {
     description: SITE_DESCRIPTION,
     images: [
       {
-        url: "/ibkha-logo.jpg",
+        url: "/icon-512.png",
+        width: 512,
+        height: 512,
         alt: `${SITE_NAME} — Smart Business. Better Control.`
       }
     ]
@@ -58,7 +66,7 @@ export const metadata: Metadata = {
     card: "summary",
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
-    images: ["/ibkha-logo.jpg"]
+    images: ["/icon-512.png"]
   },
   robots: {
     index: true,
