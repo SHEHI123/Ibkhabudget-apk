@@ -1,0 +1,21 @@
+import type { MetadataRoute } from "next";
+import { SITE_DESCRIPTION, SITE_NAME } from "@/lib/seo";
+
+export default function manifest(): MetadataRoute.Manifest {
+  return {
+    name: `${SITE_NAME} — Smart Business. Better Control.`,
+    short_name: SITE_NAME,
+    description: SITE_DESCRIPTION,
+    start_url: "/",
+    display: "standalone",
+    background_color: "#F8FAF9",
+    theme_color: "#047857",
+    icons: [
+      {
+        src: "/ibkha-logo.jpg",
+        sizes: "any",
+        type: "image/jpeg"
+      }
+    ]
+  };
+}
